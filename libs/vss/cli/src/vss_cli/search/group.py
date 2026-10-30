@@ -157,6 +157,10 @@ class AttributeInput(_Common):
     max_hits_per_source: int | None = Field(
         None, ge=1, le=1000, description="Cap returned matches per source; preserve global rank."
     )
+    frames_only: bool = Field(
+        False,
+        description="Search raw object-frame vectors directly without behavior candidates.",
+    )
     attributes: list[str] = Field(
         ...,
         description="Appearance/metadata attribute, e.g. 'white jacket'; repeatable.",
@@ -207,6 +211,10 @@ class FusionInput(_Common):
     )
     max_hits_per_source: int | None = Field(
         None, ge=1, le=1000, description="Cap attribute matches per source before weighted_rrf union fusion."
+    )
+    frames_only: bool = Field(
+        False,
+        description="Fuse independent global embed and raw-frame searches without behavior candidates.",
     )
 
     @model_validator(mode="after")

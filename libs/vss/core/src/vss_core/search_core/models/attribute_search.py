@@ -58,6 +58,7 @@ class AttributeSearchInput(BaseModel):
     top_k: int | None = Field(default=None, ge=1, le=1000)
     min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)
     fuse_multi_attribute: bool = True
+    frames_only: bool = False
     exclude_videos: list[dict[str, str]] = Field(default_factory=list)
     # Precomputed query embeddings, parallel to :meth:`normalized_queries` (NVBug 6781021). When
     # supplied, attribute search reuses these vectors instead of re-embedding the

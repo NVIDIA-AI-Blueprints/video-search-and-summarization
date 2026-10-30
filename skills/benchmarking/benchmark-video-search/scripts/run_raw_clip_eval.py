@@ -28,7 +28,7 @@ from flows import clip_metrics, routing
 from flows.base import REPO_ROOT
 from flows.decompose import MAX_TOKENS, LiveDecomposer
 
-MODES = ("embed-only", "attribute-only", "live-routed")
+MODES = ("embed-only", "attribute-only", "live-routed", "oracle-routed", "fusion-only")
 
 
 def read(path: Path) -> Any:
@@ -128,11 +128,16 @@ def live_routing_plan(text: str, decomposition: dict[str, Any], profile: str):
 def build_request(
     text: str, mode: str, plan: dict[str, Any], scope: dict[str, str], args
 ):
-    path = (
-        plan["path"]
-        if mode == "live-routed"
-        else {"embed-only": "embed", "attribute-only": "attribute"}[mode]
-    )
+    if mode == "live-routed":
+        path = plan["path"]
+    elif mode == "oracle-routed":
+        path = "embed" if plan["query_domain"] == "event" else "attribute"
+    else:
+        path = {
+            "embed-only": "embed",
+            "attribute-only": "attribute",
+            "fusion-only": "fusion",
+        }[mode]
     if path not in {"embed", "attribute", "fusion"}:
         raise ValueError(
             f"Unsupported live route {path!r}; raw evaluation never silently falls back"
@@ -147,7 +152,14 @@ def build_request(
             min_cosine_similarity=args.min_cosine_similarity,
         )
     if path in {"attribute", "fusion"}:
-        payload["attributes"] = plan["attributes"] if mode == "live-routed" else [text]
+        if mode == "live-routed":
+            payload["attributes"] = plan["attributes"]
+        elif mode == "oracle-routed":
+            payload["attributes"] = ["A photo of " + text.strip().rstrip(".") + "."]
+        else:
+            payload["attributes"] = [text]
+        if args.frames_only:
+            payload["frames_only"] = True
         if path == "attribute" and getattr(args, "attribute_frame_pool_size", 1) != 1:
             payload["attribute_frame_pool_size"] = args.attribute_frame_pool_size
     if mode == "live-routed" and plan.get("video_sources"):
@@ -579,6 +591,8 @@ async def run(args):
                         }
                         events.append(event)
                         append_json(args.output_dir / "phase-events.jsonl", event)
+                    elif mode == "oracle-routed":
+                        plan = {"query_domain": query["query_domain"]}
                     measured_index = (
                         index - min(args.warmup_queries, len(queries))
                         if not warming
@@ -851,6 +865,11 @@ def parse_args(argv=None):
         "--attribute-frame-pool-size", type=int, choices=range(1, 33), default=1
     )
     p.add_argument("--max-hits-per-source", type=int, default=1)
+    p.add_argument(
+        "--frames-only",
+        action="store_true",
+        help="Use raw frame vectors directly for every attribute leg and independent frame/embed fusion.",
+    )
     p.add_argument("--merge-adjacent", action="store_true")
     p.add_argument(
         "--embedding-cache-policy",

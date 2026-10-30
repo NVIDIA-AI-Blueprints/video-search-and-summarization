@@ -154,6 +154,7 @@ async def _run_attribute_only_search(
             "top_k": top_k,
             "min_similarity": min_similarity if min_similarity is not None else 0.3,
             "fuse_multi_attribute": False,
+            "frames_only": search_input.frames_only,
             "exclude_videos": exclude_videos,
         }
 
@@ -675,6 +676,39 @@ async def execute_core_search(
                 else EmbedSearchOutput.model_validate(output)
             )
             return _fusion.embed_output_to_search_results(validated)
+
+        if search_input.frames_only:
+            if not attribute_list or attribute_search_fn is None:
+                raise InvalidInputError("frames-only fusion requires at least one attribute")
+            yield AgentMessageChunk(
+                type=AgentMessageChunkType.TOOL_CALL,
+                content="Running independent embedding and raw-frame retrieval for fusion",
+            )
+            embed_results, frame_results = await asyncio.gather(
+                _embed_provider(),
+                _run_attribute_only_search(
+                    attribute_list=attribute_list,
+                    search_input=search_input,
+                    attribute_search_fn=attribute_search_fn,
+                    top_k=min(top_k, _DOWNSTREAM_MAX_TOP_K),
+                    min_similarity=0.0,
+                    search_messages=search_messages,
+                ),
+            )
+            with TimeMeasure(_FUSION_TIMER_NAME):
+                search_results = _fusion.fuse_ranked_union(
+                    {"embed": embed_results, "attribute": frame_results},
+                    method="rrf",
+                    weights={"embed": 1.0, "attribute": 1.0},
+                    rrf_k=config.rrf_k,
+                )
+            search_results = _fusion.apply_top_percent_filter(
+                search_results, getattr(config, "top_percent_filter", None)
+            )
+            if getattr(config, "merge_adjacent", True):
+                search_results = _fusion.merge_consecutive_results(search_results)
+            yield SearchOutput(data=search_results[:original_top_k], search_messages=search_messages)
+            return
 
         if config.fusion_method == "rrf":
             if search_input.max_hits_per_source is not None:

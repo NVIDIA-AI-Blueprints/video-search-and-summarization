@@ -1004,6 +1004,114 @@ async def _extend_clip_to_one_second(
 # =============================================================================
 
 
+async def _search_frames_only(
+    *,
+    queries: list[str],
+    embeddings: list[list[float]] | None,
+    search_input: AttributeSearchInput,
+    embed_client: TextEmbedder,
+    frames_index: str | list[str],
+    es: ElasticIndex,
+    vst_internal_url: str | None,
+    vst_external_url: str,
+) -> list[AttributeSearchResult]:
+    """Search raw nested object-frame vectors directly, without behavior candidates."""
+    assert search_input.top_k is not None
+    index = frames_index if isinstance(frames_index, str) else ",".join(frames_index)
+    filters: list[dict[str, Any]] = []
+    if search_input.timestamp_start or search_input.timestamp_end:
+        bounds = {}
+        if search_input.timestamp_start:
+            bounds["gte"] = datetime_to_iso8601(search_input.timestamp_start)
+        if search_input.timestamp_end:
+            bounds["lte"] = datetime_to_iso8601(search_input.timestamp_end)
+        filters.append({"range": {"timestamp": bounds}})
+    if search_input.video_sources:
+        filters.append({"terms": {"sensorId.keyword": search_input.video_sources}})
+
+    async def one(query: str, supplied_embedding: list[float] | None) -> list[AttributeSearchResult]:
+        if supplied_embedding is None:
+            with TimeMeasure("frames_only: generate text embedding"):
+                vector = await embed_client.get_text_embedding(query)
+        else:
+            vector = supplied_embedding
+        prepared = _prepare_frame_query(vector)
+        nested_query = {
+            "script_score": {
+                "query": {"exists": {"field": "objects.embedding.vector"}},
+                "script": {
+                    "source": (
+                        "if (doc['objects.embedding.vector'].size() == 0 || params.query_norm == 0.0) return 0.0; "
+                        "double norm = l2norm(params.zero_vector, 'objects.embedding.vector'); "
+                        "if (norm == 0.0) return 0.0; "
+                        "double cosine = dotProduct(params.query_vector, 'objects.embedding.vector') / "
+                        "(params.query_norm * norm); "
+                        "return (Math.max(-1.0, Math.min(1.0, cosine)) + 1.0) / 2.0;"
+                    ),
+                    "params": prepared,
+                },
+            }
+        }
+        parent_query: dict[str, Any] = {
+            "nested": {"path": "objects", "score_mode": "max", "query": nested_query}
+        }
+        if filters:
+            parent_query = {"bool": {"filter": filters, "must": [parent_query]}}
+        body = {
+            "query": parent_query,
+            "collapse": {"field": "sensorId.keyword"},
+            "size": search_input.top_k,
+            "_source": ["id", "timestamp", "sensorId"],
+            "track_total_hits": False,
+        }
+        with TimeMeasure("frames_only: exact frame-vector search"):
+            response = await es.search(index=index, body=body)
+        results = []
+        for hit in response.get("hits", {}).get("hits", []):
+            source = hit.get("_source") or {}
+            sensor_id = _coerce_str(source.get("sensorId"))
+            timestamp = _coerce_str(source.get("timestamp"))
+            if not sensor_id:
+                continue
+            score = float(hit.get("_score") or 0.0)
+            results.append(
+                AttributeSearchResult(
+                    metadata=AttributeSearchMetadata(
+                        sensor_id=sensor_id,
+                        object_type="",
+                        frame_timestamp=timestamp or None,
+                        start_time=timestamp or None,
+                        end_time=timestamp or None,
+                        frame_score=score,
+                        video_name=sensor_id,
+                    )
+                )
+            )
+        return results
+
+    outcomes = await asyncio.gather(
+        *(
+            one(query, embeddings[index] if embeddings is not None else None)
+            for index, query in enumerate(queries)
+        )
+    )
+    by_sensor: dict[str, AttributeSearchResult] = {}
+    for result in (item for outcome in outcomes for item in outcome):
+        previous = by_sensor.get(result.metadata.sensor_id)
+        if previous is None or (result.metadata.frame_score or 0.0) > (previous.metadata.frame_score or 0.0):
+            by_sensor[result.metadata.sensor_id] = result
+    results = sorted(by_sensor.values(), key=lambda item: item.metadata.frame_score or 0.0, reverse=True)
+    results = results[: search_input.top_k]
+    await enrich_attribute_results(
+        results,
+        vst_internal_url,
+        vst_external_url,
+        timestamp_start=search_input.timestamp_start,
+        timestamp_end=search_input.timestamp_end,
+    )
+    return results
+
+
 def _safe_hit_to_result(
     hit: dict[str, Any],
     frame_result: FrameLookupResult | None,
@@ -1244,6 +1352,20 @@ async def search_attributes(
         search_frames_index = frames_index_wildcard
 
     logger.info(f"Search index(es): {search_index} (source_type={source_type})")
+
+    if search_input.frames_only:
+        if not search_frames_index:
+            raise ConfigurationError("frames-only attribute search requires the raw frame index")
+        return await _search_frames_only(
+            queries=queries,
+            embeddings=embeddings,
+            search_input=search_input,
+            embed_client=embed_client,
+            frames_index=search_frames_index,
+            es=es,
+            vst_internal_url=vst_internal_url,
+            vst_external_url=vst_external_url,
+        )
 
     if search_input.fuse_multi_attribute:
         return await _fuse_multi_attribute(

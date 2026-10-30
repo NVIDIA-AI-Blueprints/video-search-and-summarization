@@ -60,6 +60,7 @@ class SearchInput(BaseModel):
     search_mode: Literal["embed", "attribute", "fusion", "object", "tag"] = "embed"
     max_hits_per_source: StrictInt | None = Field(default=None, ge=1, le=1000)
     attribute_frame_pool_size: StrictInt = Field(default=1, ge=1, le=32)
+    frames_only: bool = False
     attributes: list[str] = Field(default_factory=list)
     object_ids: list[int] | None = None
     # Cosine similarity is in [-1, 1]; the UI sends negative thresholds for
@@ -75,6 +76,8 @@ class SearchInput(BaseModel):
         """
         if self.attribute_frame_pool_size != 1 and self.search_mode != "attribute":
             raise InvalidInputError("attribute_frame_pool_size is supported only for attribute search")
+        if self.frames_only and self.search_mode not in {"attribute", "fusion"}:
+            raise InvalidInputError("frames_only is supported only for attribute or fusion search")
         if self.search_mode in {"embed", "fusion", "tag"} and not self.query.strip():
             raise InvalidInputError(f"SearchInput.query must be non-empty for search_mode={self.search_mode!r}")
         if self.timestamp_start and self.timestamp_end and self.timestamp_start > self.timestamp_end:
