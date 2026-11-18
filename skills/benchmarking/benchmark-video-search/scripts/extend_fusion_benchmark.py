@@ -77,6 +77,7 @@ def main(args):
             "learn-fusion-video-v2": "fresh-fusion-video-v2.json",
             "learn-fusion-color-regions": "fresh-fusion-color-regions.json",
             "learn-fusion-captioned-video": "fresh-fusion-captioned-video.json",
+            "learn-fusion-8b": "fresh-fusion-8b.json",
         }
         mixed = max(("learn-fusion-multimodal", "learn-fusion-multimodal-plan"),
                     key=lambda name: json.loads((run / name / "report.json").read_text())["selected"]["validation_map"])
@@ -98,8 +99,11 @@ def main(args):
                         "selection_fields": ["validation_mAP", "gate", "mean_probe_s"]}, indent=2)
         )
         if selected[1] != "learn-fusion-text":
+            result = run / "fresh-fusion-full-selected.json"
             invoke("run_fresh_fusion.py", "--run", run, "--gate", run / selected[1],
-                   "--out", run / "fresh-fusion-full-selected.json", "--full")
+                   "--out", result, "--full")
+            invoke("audit_fresh_fusion.py", "--report", result, "--truth",
+                   run / "offline-legs/matrices.npz", "--out", run / "fresh-fusion-full-audit.json")
     else:
         wait_for_rows(run / "person-annotations-video.sqlite", "SELECT COUNT(*) FROM people", npeople,
                       "vss-fusion-person-video-20261119")
