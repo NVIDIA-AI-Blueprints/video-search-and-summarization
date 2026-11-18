@@ -69,6 +69,8 @@ def main(args):
     elif args.stage == "qualify":
         wait_for_file(run / "fresh-fusion-full-text.json", "vss-fusion-fresh-full-text-20261119")
         wait_for_file(run / "fresh-fusion-multimodal.json", "vss-fusion-extend-combined-20261119")
+        wait_for_file(run / "fresh-fusion-captioned-video.json", "vss-fusion-extend-mixed-20261119")
+        wait_for_file(run / "fresh-fusion-color-regions.json", "vss-fusion-extend-regions-20261119")
         probes = {
             "learn-fusion-text": "fresh-fusion-text.json",
             "learn-fusion-plan": "fresh-fusion-plan.json",
