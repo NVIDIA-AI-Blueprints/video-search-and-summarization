@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-from semantic_index import DIMENSION, read_only, write_json
+from semantic_index import CROP_INDEX, DIMENSION, read_only, write_json
 from semantic_retrieval import SemanticRetriever, query_features
 
 
@@ -20,6 +20,7 @@ NORMALIZATIONS = ("z", "minmax")
 BASE_WEIGHTS = (0., .1, .25, .4, .5, .6, .75, .9, 1.)
 CAPTION_WEIGHTS = (.05, .1, .2, .35, .5, .7, 1.)
 PARTS = ("dev", "validation", "test", "all")
+CROP_BENCHMARK_COUNT = 1590
 VECTOR_LEGS = {"video", "frame_max", "parent_vector"}
 QUERY_GROUPS = {
     "fixed": ("All queries",),
@@ -263,7 +264,7 @@ def render(report):
     )
     if report.get("crop_coverage"):
         crop = report["crop_coverage"]
-        corpus += (f'. Crop coverage was {crop["annotation_rows"]}/{crop["expected_annotations"]} observations '
+        corpus += (f'. Video contact-sheet coverage was {crop["annotation_rows"]}/{crop["expected_annotations"]} observations '
                    f'and {crop["clips_with_documents"]} clips')
     method_names = {
         "video": "Exact whole-video", "frame_max": "Frame max", "caption_only": "Dev-selected captions",
@@ -352,14 +353,17 @@ def render(report):
 def main(run, include_crops):
     base = run / "semantic-index"
     out = base / "with-crops" if include_crops else base
-    out.mkdir(exist_ok=True)
     gallery_file = run / "gallery" / "gallery.json"
     queries_file = run / "queries.json"
     labels_file = run / "offline-legs" / "matrices.npz"
     caption_file = base / "caption-index.json"
     manifest = json.loads(caption_file.read_text())
-    crop_file = base / "crop-index.json"
+    crop_file = base / CROP_INDEX
     crops = json.loads(crop_file.read_text()) if include_crops else None
+    if crops is not None and (
+        crops["expected_annotations"] != CROP_BENCHMARK_COUNT or crops["annotation_rows"] != CROP_BENCHMARK_COUNT
+    ):
+        raise ValueError(f"Full crop benchmark requires all {CROP_BENCHMARK_COUNT:,} video annotations")
     clip_ids = np.array([clip["dataset_id"] for clip in json.loads(gallery_file.read_text())["clips"]])
     if manifest["gallery_sha256"] != hash_file(gallery_file):
         raise ValueError("Caption index gallery order differs from gallery manifest")
@@ -374,6 +378,7 @@ def main(run, include_crops):
     vectors = ordered_query_vectors(run / "query-embeddings.sqlite", queries)
     vector_scores, provenance = load_vector_scores(run, query_ids, clip_ids)
     retriever = SemanticRetriever(base, include_crops=include_crops)
+    out.mkdir(exist_ok=True)
     chunks = {}
     started = time.perf_counter()
     for start in range(0, len(texts), 256):
@@ -438,6 +443,6 @@ def main(run, include_crops):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
-    parser.add_argument("--crops", action="store_true", help="Require and include the complete crop index")
+    parser.add_argument("--crops", action="store_true", help="Require all 1,590 video contact-sheet annotations")
     args = parser.parse_args()
     main(args.run, args.crops)

@@ -20,6 +20,9 @@ import numpy as np
 ENDPOINT = "http://172.31.8.248:7777/rtvi-embed/v1/generate_text_embeddings"
 MODEL = "cosmos_embed1_448p_lora8_vitlora20_2stage_6640iter_hf"
 DIMENSION = 768
+CROP_DATABASE = "person-annotations-video.sqlite"
+CROP_INDEX = "crop-index-video.json"
+CROP_TRANSPORT = "video_url-contact-sheet-v2"
 DECODER = json.JSONDecoder()
 FILLER = re.compile(
     r"\b(?:unknown|unclear|uncertain|indeterminate|not applicable|not (?:clearly |"
@@ -298,23 +301,29 @@ def build_crops(run, batch_size, allow_partial):
     expected = {item["image"]: (item["clip_index"], str(item["track_id"])) for item in people}
     if len(expected) != len(people):
         raise ValueError("Duplicate images in person evidence manifest")
-    with closing(read_only(run / "person-annotations.sqlite")) as annotations:
+    with closing(read_only(run / CROP_DATABASE)) as annotations:
         rows = list(annotations.execute(
-            "SELECT image,clip_index,track_id,response,seconds,image_sha256,prompt_sha256 FROM people "
+            "SELECT image,clip_index,track_id,response,seconds,image_sha256,prompt_sha256,"
+            "media_sha256,transport FROM people "
             "ORDER BY clip_index,track_id,image"
         ))
+    if not rows:
+        raise ValueError("Video crop collection is empty")
     if len(rows) != len(expected) and not allow_partial:
-        raise ValueError(f"Crop collection incomplete ({len(rows)}/{len(expected)})")
+        raise ValueError(f"Video crop collection incomplete ({len(rows)}/{len(expected)})")
     documents, sources = [], []
-    for image, clip, track, response, seconds, image_hash, prompt_hash in rows:
+    for image, clip, track, response, seconds, image_hash, prompt_hash, media_hash, transport in rows:
         if not 0 <= clip < len(gallery) or expected.get(image) != (clip, str(track)):
             raise ValueError("Crop database and evidence manifest differ")
+        if transport != CROP_TRANSPORT or not re.fullmatch(r"[0-9a-f]{64}", media_hash or ""):
+            raise ValueError(f"Missing or incompatible video crop provenance for clip {clip}, track {track}")
         status, document = crop_document(response, clip)
         if document:
             documents.append(document)
         sources.append({
             "clip": clip, "track": str(track), "image_sha256": image_hash, "response_sha256": digest(response),
-            "prompt_sha256": prompt_hash, "captioning_seconds": seconds, "parse": status,
+            "prompt_sha256": prompt_hash, "media_sha256": media_hash,
+            "captioning_seconds": seconds, "parse": status,
         })
     with (closing(sqlite3.connect(out / "caption-embeddings.sqlite")) as cache,
           httpx.Client(timeout=90) as client):
@@ -322,6 +331,7 @@ def build_crops(run, batch_size, allow_partial):
         unique_embeddings = cache_documents(client, cache, documents, batch_size)
     manifest = {
         "gallery_sha256": hashlib.sha256(gallery_raw).hexdigest(),
+        "source_database": CROP_DATABASE, "transport": CROP_TRANSPORT,
         "expected_annotations": len(expected), "annotation_rows": len(rows),
         "clips_with_documents": len({doc["clip"] for doc in documents}),
         "parsed_rows": Counter(source["parse"] for source in sources),
@@ -329,7 +339,7 @@ def build_crops(run, batch_size, allow_partial):
         "unique_embedding_chunks": unique_embeddings,
         "model": MODEL, "endpoint": ENDPOINT, "sources": sources, "documents": documents,
     }
-    write_json(out / "crop-index.json", manifest)
+    write_json(out / CROP_INDEX, manifest)
     print(json.dumps({key: value for key, value in manifest.items()
                       if key not in {"sources", "documents"}}), flush=True)
 

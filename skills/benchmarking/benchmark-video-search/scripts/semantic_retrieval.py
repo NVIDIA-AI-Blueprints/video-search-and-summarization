@@ -10,7 +10,7 @@ import re
 
 import numpy as np
 
-from semantic_index import DIMENSION, MODEL, read_only
+from semantic_index import CROP_DATABASE, CROP_INDEX, CROP_TRANSPORT, DIMENSION, MODEL, read_only
 
 
 WORD = re.compile(r"[a-z]+")
@@ -272,7 +272,9 @@ class SemanticRetriever:
         self.clip_count = manifest["expected_clips"]
         documents = manifest["documents"]
         if include_crops:
-            crops = json.loads((directory / "crop-index.json").read_text())
+            crops = json.loads((directory / CROP_INDEX).read_text())
+            if crops.get("source_database") != CROP_DATABASE or crops.get("transport") != CROP_TRANSPORT:
+                raise ValueError("Crop index requires the video contact-sheet transport")
             if not allow_partial_crops and crops["annotation_rows"] != crops["expected_annotations"]:
                 raise ValueError("Crop index is incomplete")
             if manifest["gallery_sha256"] != crops["gallery_sha256"] or crops["model"] != MODEL:
