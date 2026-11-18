@@ -44,7 +44,7 @@ def audit(report, ground_truth):
             "held_out_queries": int(held.sum()), "held_out_mAP": float(aps[held].mean() * 100),
             "held_out_gain_points": float((aps - baseline)[held].mean() * 100),
             "mean_seconds": float(latency.mean()), "p95_seconds": float(np.quantile(latency, .95)),
-            "subsecond_mean": bool(latency.mean() < 1), "approximate_80_mAP": bool(aps.mean() >= .79),
+            "subsecond_mean": bool(latency.mean() < 1), "gap_to_80_points": float(80 - aps.mean() * 100),
             "verified_rankings": True, "critic": False, "reranker": False}
 
 

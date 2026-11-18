@@ -21,7 +21,6 @@ from fusion_vector_engine import FusionVectorEngine
 from learn_retrieval_fusion import gate_features, planner_features
 from qwen_semantic_fusion import TextEmbedder, score_documents
 from qwen_visual_fusion import VisualEmbedder
-from semantic_experiment import score_ap
 from semantic_retrieval import query_features
 
 
@@ -151,7 +150,7 @@ class FusionSearch:
         order = self.tie_order[np.argsort(-scores[self.tie_order], kind="stable")]
         result = [{"sensor_id": self.gallery[i]["sensor_id"], "score": float(scores[i])} for i in order]
         json.dumps(result)
-        return scores, order
+        return order
 
 
 async def main(args):
@@ -180,12 +179,15 @@ async def main(args):
             if item["query_id"] in completed:
                 continue
             started = perf_counter()
-            scores, gallery_ranking = await search.score(client, item["query"])
+            gallery_ranking = await search.score(client, item["query"])
             elapsed = perf_counter() - started
             row = label_rows[item["query_id"]]
-            ap = float(score_ap(scores[None, to_label_order], labels["relevant"][row:row+1])[0])
+            ranking = to_label_index[gallery_ranking]
+            hits = labels["relevant"][row, ranking]
+            eligible = np.cumsum(hits) / np.arange(1, len(ranking)+1)
+            ap = float(np.sum(eligible[hits]) / labels["relevant"][row].sum())
             timing.append({"query_id": item["query_id"], "time_s": elapsed, "ap": ap,
-                           "ranking": to_label_index[gallery_ranking].tolist(),
+                           "ranking": ranking.tolist(),
                            "domain": str(labels["domains"][row]), "split": str(labels["split"][row])})
             with checkpoint.open("a") as stream:
                 stream.write(json.dumps(timing[-1]) + "\n")
