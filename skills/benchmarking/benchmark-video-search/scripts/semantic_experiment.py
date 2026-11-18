@@ -21,6 +21,14 @@ BASE_WEIGHTS = (0., .1, .25, .4, .5, .6, .75, .9, 1.)
 CAPTION_WEIGHTS = (.05, .1, .2, .35, .5, .7, 1.)
 PARTS = ("dev", "validation", "test", "all")
 VECTOR_LEGS = {"video", "frame_max", "parent_vector"}
+QUERY_GROUPS = {
+    "fixed": ("All queries",),
+    "appearance": ("No recognized appearance phrase", "Recognized appearance phrase"),
+    "specificity": ("No recognized appearance phrase", "Appearance with up to two other terms",
+                    "Appearance with more than two other terms"),
+    "person_action": ("Other queries without appearance", "Appearance with up to two other terms",
+                      "Appearance with more than two other terms", "Short action and little extra context"),
+}
 
 
 def hash_file(path):
@@ -131,10 +139,7 @@ def select(dev_scores, dev_features, dev_relevance):
         profiles = caption_profiles(caption)
         vectors = {key: normalize(dev_scores[key], norm) for key in VECTOR_LEGS & dev_scores.keys()}
         frames = vectors["frame_max"]
-        memberships = {
-            route: strata(route, dev_features)
-            for route in ("fixed", "appearance", "specificity", "person_action")
-        }
+        memberships = {route: strata(route, dev_features) for route in QUERY_GROUPS}
         subsets = {
             (route, int(code)): np.flatnonzero(groups == code)
             for route, groups in memberships.items() for code in np.unique(groups)
@@ -314,8 +319,23 @@ def render(report):
         "",
         "## Chosen configuration", "",
         f'{report["chosen_family"]} with {select_["normalization"]} normalization and '
-        f'{select_["route"]} query grouping. Full branch weights and dev trials are in the JSON artifacts.',
-        'Within each query-text group, selection uses the mean AP of dev queries in that group.',
+        f'{select_["route"]} query grouping. The sweep evaluated {report["dev_trials"]:,} scoring '
+        'configurations on dev. Within each query group, selection uses mean AP on that group’s dev rows.',
+        "",
+        "| Query text group | Vector weight | Frame weight | Caption weight | Caption scores |",
+        "|---|---:|---:|---:|---|",
+    ]
+    for code, branch in select_["branches"].items():
+        caption_weight = branch["caption_weight"]
+        vector_weight = (1 - caption_weight) * branch["video_weight"]
+        frame_weight = (1 - caption_weight) * (1 - branch["video_weight"])
+        lines.append(
+            f'| {QUERY_GROUPS[select_["route"]][int(code)]} | {vector_weight:.3f} | {frame_weight:.3f} '
+            f'| {caption_weight:.3f} | {branch["caption"] or "—"} |'
+        )
+    lines += [
+        "",
+        f'The vector column uses {select_["vector_leg"]}. The JSON artifacts record every dev trial.',
         "",
         'Retrieval evaluation joins query IDs and clip IDs explicitly to the label matrix and vector scores. '
         'The whole-video, frame, and parent-selected vector scores come from the exact replay. Historical AP '
