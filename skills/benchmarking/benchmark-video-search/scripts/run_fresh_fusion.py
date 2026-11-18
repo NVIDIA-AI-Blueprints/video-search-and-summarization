@@ -94,13 +94,19 @@ class FusionSearch:
             result.raise_for_status()
             return result.json()["data"][0]
         async def plan():
-            response = await client.post(host + "/llm/v1/chat/completions", json={
+            payload = {
                 "model": "nvidia/nemotron-3.5-lightning-30b-a3b", "temperature": 0,
                 "max_tokens": 240, "chat_template_kwargs": {"enable_thinking": False},
                 "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
-            })
-            response.raise_for_status()
-            return parse_plan(response.json()["choices"][0]["message"]["content"])
+            }
+            for attempt in range(3):
+                response = await client.post(host + "/llm/v1/chat/completions", json=payload)
+                response.raise_for_status()
+                try:
+                    return parse_plan(response.json()["choices"][0]["message"]["content"])
+                except (ValueError, KeyError, TypeError):
+                    if attempt == 2:
+                        raise
 
         tasks = [
             request("/rtvi-cv/api/v1/generate_text_embeddings", {"text_input": "A photo of " + text, "model": ""}),
