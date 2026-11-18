@@ -99,6 +99,62 @@ def train(features, scores, relevant, dev, validation, *, hidden, decay, device,
     return best
 
 
+def template_rewards(scores, relevant, rows, device):
+    """Compute actual development AP for a fixed bank of weight mixtures."""
+    leg_count = scores.shape[1]
+    rng = np.random.default_rng(431)
+    basis = np.eye(leg_count, dtype=np.float32)
+    recipes = np.concatenate((
+        basis,
+        .8 * basis + .2 / leg_count,
+        rng.dirichlet(np.full(leg_count, .3), 80),
+        rng.dirichlet(np.ones(leg_count), 80),
+    )).astype(np.float32)
+    templates = torch.as_tensor(recipes, device=device)
+    cutoffs = torch.arange(1, scores.shape[2] + 1, device=device)
+    utility = []
+    for batch in np.array_split(rows, 40):
+        leg_scores = torch.as_tensor(scores[batch], device=device)
+        target = torch.as_tensor(relevant[batch], device=device)
+        orders = torch.einsum("tl,qlg->qtg", templates, leg_scores).argsort(dim=-1, descending=True, stable=True)
+        hits = target[:, None, :].expand_as(orders).gather(2, orders)
+        utility.append(((hits.cumsum(2) * hits / cutoffs).sum(2) /
+                        target.sum(1, keepdim=True)).cpu().numpy())
+    return recipes, np.concatenate(utility)
+
+
+def train_templates(features, scores, relevant, dev, validation, recipes, utility, *, hidden, device):
+    torch.manual_seed(19)
+    rng = np.random.default_rng(19)
+    x = torch.as_tensor(features, device=device, dtype=torch.float32)
+    z = torch.as_tensor(scores, device=device)
+    rows = np.flatnonzero(dev)
+    templates = torch.as_tensor(recipes, device=device)
+    objective = torch.as_tensor(utility, device=device)
+    # Near ties should not teach the gate to overcommit to an arbitrary winner.
+    objective = ((objective - objective.max(1, keepdim=True).values) / .035).softmax(1)
+    gate = (nn.Linear(x.shape[1], len(recipes)) if not hidden else
+            nn.Sequential(nn.Linear(x.shape[1], hidden), nn.GELU(), nn.Linear(hidden, len(recipes)))).to(device)
+    optimizer = torch.optim.AdamW(gate.parameters(), lr=.006, weight_decay=.05)
+    best = None
+    for epoch in range(33):
+        for indices in np.array_split(rng.permutation(len(rows)), 40):
+            logits = gate(x[rows[indices]])
+            loss = -(objective[indices] * logits.log_softmax(1)).sum(1).mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+        if epoch % 4 == 0:
+            with torch.no_grad():
+                weights = gate(x).softmax(-1) @ templates
+                fused = torch.einsum("ql,qlg->qg", weights, z).cpu().numpy()
+            value = float(score_ap(fused[validation], relevant[validation]).mean())
+            if best is None or value > best[0]:
+                best = (value, epoch + 1, fused, weights.cpu().numpy(),
+                        {name: v.detach().cpu().clone() for name, v in gate.state_dict().items()})
+    return best
+
+
 def main(args):
     run = args.run
     out = args.out
@@ -113,7 +169,7 @@ def main(args):
         with np.load(source) as data:
             axes = np.ix_(join_order(data["query_ids"], ids), join_order(data["clip_ids"], clips))
             for name in data.files:
-                is_retrieval_leg = name in ("video", "frame_max", "track_lme0.01") or name.startswith("qwen_")
+                is_retrieval_leg = name in ("video", "frame_max", "track_lme0.01", "color_regions") or name.startswith("qwen_")
                 if is_retrieval_leg and name not in by_leg:
                     by_leg[name] = data[name][axes]
     legs, matrices = list(by_leg), list(by_leg.values())
@@ -128,6 +184,8 @@ def main(args):
         text_features = np.column_stack((text_features, [plans[query_id] for query_id in ids]))
     features, scores = gate_features(text_features, matrices)
     trials, selected = [], None
+    recipes, utility = (template_rewards(scores, labels["relevant"], np.flatnonzero(dev), args.device)
+                        if args.objective == "templates" else (None, None))
     for dim in (0, 16, 48):
         original = features
         projection = {}
@@ -141,8 +199,12 @@ def main(args):
         mean, std = original[dev].mean(0), original[dev].std(0).clip(1e-6)
         standardized = ((original - mean) / std).clip(-8, 8)
         for hidden in (0, 32):
-            result = train(standardized, scores, labels["relevant"], dev, validation,
-                           hidden=hidden, decay=.05, device=args.device, seed=19)
+            if recipes is None:
+                result = train(standardized, scores, labels["relevant"], dev, validation,
+                               hidden=hidden, decay=.05, device=args.device, seed=19)
+            else:
+                result = train_templates(standardized, scores, labels["relevant"], dev, validation,
+                                         recipes, utility, hidden=hidden, device=args.device)
             summary = {"query_text_pca_dims": dim, "hidden": hidden, "epochs": result[1],
                        "validation_map": result[0]*100}
             trials.append(summary)
@@ -150,9 +212,11 @@ def main(args):
             if selected is None or result[0] > selected[0][0]:
                 selected = (result, summary, {"mean": mean, "std": std, **projection})
     (_, _, fused, weights, state), config, preprocessing = selected
+    if recipes is not None:
+        preprocessing["recipes"] = recipes
     aps = score_ap(fused, labels["relevant"])
     report = {"selected": config, "trials": trials, "legs": legs,
-              "planner": args.planner, "atomic_crop": args.atomic_crop, "metrics": metrics(aps, labels["split"], labels["domains"]),
+              "objective": args.objective, "planner": args.planner, "atomic_crop": args.atomic_crop, "metrics": metrics(aps, labels["split"], labels["domains"]),
               "original_routed": metrics(labels["native_ap393"][2], labels["split"], labels["domains"]),
               "mean_weights": dict(zip(legs, weights.mean(0).tolist())),
               "critic": False, "reranker": False, "latency_measured": False}
@@ -169,6 +233,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--input", type=Path, nargs="+", required=True)
     parser.add_argument("--device", default="cuda:1")
+    parser.add_argument("--objective", choices=["pairs", "templates"], default="pairs")
     parser.add_argument("--planner", action="store_true")
     parser.add_argument("--atomic-crop", action="store_true")
     main(parser.parse_args())

@@ -54,6 +54,50 @@ def main(args):
         gate = run / "learn-fusion-video-v2"
         invoke("learn_retrieval_fusion.py", "--run", run, "--input", videos / "scores.npz", "--out", gate, "--planner")
         invoke("run_fresh_fusion.py", "--run", run, "--gate", gate, "--out", run / "fresh-fusion-video-v2.json")
+    elif args.stage == "regions":
+        wait_for_file(run / "qwen-visual-v2/report.json", "vss-fusion-qwen-visual-20261119")
+        inputs = [run / "qwen-visual-v2/scores.npz", run / "color-region-scores-v2.npz"]
+        gate = run / "learn-fusion-color-regions"
+        invoke("learn_retrieval_fusion.py", "--run", run, "--input", *inputs, "--out", gate, "--planner")
+        invoke("run_fresh_fusion.py", "--run", run, "--gate", gate, "--out", run / "fresh-fusion-color-regions.json")
+    elif args.stage == "mixed":
+        wait_for_file(run / "qwen-visual-mixed-2b/report.json", "vss-fusion-qwen-visual-mixed-20261119")
+        gate = run / "learn-fusion-captioned-video"
+        sources = [run / part / "scores.npz" for part in ("qwen-visual-v2", "qwen-visual-mixed-2b")]
+        invoke("learn_retrieval_fusion.py", "--run", run, "--input", *sources, "--out", gate, "--planner")
+        invoke("run_fresh_fusion.py", "--run", run, "--gate", gate, "--out", run / "fresh-fusion-captioned-video.json")
+    elif args.stage == "qualify":
+        wait_for_file(run / "fresh-fusion-full-text.json", "vss-fusion-fresh-full-text-20261119")
+        wait_for_file(run / "fresh-fusion-multimodal.json", "vss-fusion-extend-combined-20261119")
+        probes = {
+            "learn-fusion-text": "fresh-fusion-text.json",
+            "learn-fusion-plan": "fresh-fusion-plan.json",
+            "learn-fusion-video-v2": "fresh-fusion-video-v2.json",
+            "learn-fusion-color-regions": "fresh-fusion-color-regions.json",
+            "learn-fusion-captioned-video": "fresh-fusion-captioned-video.json",
+        }
+        mixed = max(("learn-fusion-multimodal", "learn-fusion-multimodal-plan"),
+                    key=lambda name: json.loads((run / name / "report.json").read_text())["selected"]["validation_map"])
+        probes[mixed] = "fresh-fusion-multimodal.json"
+        candidates = []
+        for name, probe in probes.items():
+            path = run / probe
+            if not path.exists():
+                continue
+            timing = json.loads(path.read_text())
+            metrics = json.loads((run / name / "report.json").read_text())
+            if timing["queries"] == 100 and timing["mean_s"] < 1:
+                candidates.append((metrics["selected"]["validation_map"], name, timing["mean_s"]))
+        if not candidates:
+            raise RuntimeError("No fusion configuration passed the latency probe")
+        selected = max(candidates)
+        (run / "fusion-qualification-selection.json").write_text(
+            json.dumps({"selected": selected, "eligible": candidates,
+                        "selection_fields": ["validation_mAP", "gate", "mean_probe_s"]}, indent=2)
+        )
+        if selected[1] != "learn-fusion-text":
+            invoke("run_fresh_fusion.py", "--run", run, "--gate", run / selected[1],
+                   "--out", run / "fresh-fusion-full-selected.json", "--full")
     else:
         wait_for_rows(run / "person-annotations-video.sqlite", "SELECT COUNT(*) FROM people", npeople,
                       "vss-fusion-person-video-20261119")
@@ -81,5 +125,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--clips", type=Path, required=True)
-    parser.add_argument("--stage", choices=["video", "combined"], required=True)
+    parser.add_argument("--stage", choices=["video", "regions", "combined", "mixed", "qualify"], required=True)
     main(parser.parse_args())

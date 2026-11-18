@@ -38,7 +38,10 @@ class VisualEmbedder:
         prompts = []
         for item in items:
             instruction = QUERY_INSTRUCTION if kind == "text" else DOCUMENT_INSTRUCTION
-            content = [{"type": kind, kind: item if kind == "text" else "media"}]
+            if kind == "video_text":
+                content = [{"type": "video", "video": "media"}, {"type": "text", "text": item[2]}]
+            else:
+                content = [{"type": kind, kind: item if kind == "text" else "media"}]
             conversation = [
                 {"role": "system", "content": [{"type": "text", "text": instruction}]},
                 {"role": "user", "content": content},
@@ -49,9 +52,9 @@ class VisualEmbedder:
         media = {}
         if kind == "image":
             media["images"] = items
-        elif kind == "video":
-            media["videos"] = [frames for frames, _ in items]
-            media["video_metadata"] = [metadata for _, metadata in items]
+        elif kind in ("video", "video_text"):
+            media["videos"] = [item[0] for item in items]
+            media["video_metadata"] = [item[1] for item in items]
             media["do_sample_frames"] = False
         batch = self.processor(text=prompts, padding=True, return_tensors="pt", **media).to(self.device)
         hidden = self.model(**batch, use_cache=False).last_hidden_state[:, -1]
@@ -88,8 +91,15 @@ def index_documents(db, embedder, gallery, args):
         PRIMARY KEY(kind, item_index)
     )""")
     complete = {(kind, index) for kind, index in db.execute("SELECT kind,item_index FROM vectors")}
-    sources = [("video", [(index, args.clips / (clip["video_name"] + ".mp4"))
-                          for index, clip in enumerate(gallery[:args.limit])])]
+    descriptions = {}
+    if args.captioned_video:
+        export = json.loads((args.run / "semantic-index/caption-documents.json").read_text())
+        for entry in export["documents"]:
+            if entry["kind"] in ("scene", "event"):
+                descriptions.setdefault(entry["clip_index"], []).append(entry["text"])
+    kind = "video_text" if args.captioned_video else "video"
+    sources = [(kind, [(index, args.clips / (clip["video_name"] + ".mp4"))
+                      for index, clip in enumerate(gallery[:args.limit])])]
     if args.crops:
         manifest = json.loads((args.crops / "manifest.json").read_text())["people"]
         sources.append(("image", [(item["clip_index"], args.crops / item["image"]) for item in manifest]))
@@ -98,8 +108,10 @@ def index_documents(db, embedder, gallery, args):
         for index, (clip, path) in enumerate(documents):
             if (kind, index) in complete:
                 continue
-            if kind == "video":
+            if kind in ("video", "video_text"):
                 value = video_frames(path)
+                if kind == "video_text":
+                    value = (*value, " ".join(descriptions.get(clip, [])))
             else:
                 with Image.open(path) as image:
                     value = image.convert("RGB")
@@ -135,7 +147,7 @@ def evaluate(db, embedder, args, gallery):
     for kind, count in counts.items():
         if args.video_only and kind != "video":
             continue
-        if kind == "video" and count != len(gallery):
+        if kind in ("video", "video_text") and count != len(gallery):
             raise ValueError("Full video leg is incomplete")
         rows = list(db.execute("SELECT clip_index,vector FROM vectors WHERE kind=? ORDER BY item_index", (kind,)))
         indices = np.asarray([row[0] for row in rows])
@@ -180,6 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("--database", type=Path)
     parser.add_argument("--evaluate-only", action="store_true")
     parser.add_argument("--video-only", action="store_true")
+    parser.add_argument("--captioned-video", action="store_true")
     parser.add_argument("--leg-suffix", default="")
     parser.add_argument("--device", default="cuda:1")
     parser.add_argument("--limit", type=int, default=393)

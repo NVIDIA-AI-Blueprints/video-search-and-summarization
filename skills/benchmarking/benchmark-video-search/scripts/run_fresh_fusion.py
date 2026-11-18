@@ -15,6 +15,7 @@ import torch
 from torch import nn
 
 from atomic_semantic_fusion import AtomicSemanticIndex
+from attribute_color_leg import ColorIndex
 from collect_fusion_plans import SYSTEM, parse_plan
 from fusion_vector_engine import FusionVectorEngine
 from learn_retrieval_fusion import gate_features, planner_features
@@ -34,6 +35,10 @@ class FusionSearch:
         self.text = None
         self.visual = {}
         self.documents = {}
+        self.color = None
+        if "color_regions" in self.legs:
+            with np.load(run / "color-region-index.npz") as colors:
+                self.color = ColorIndex(colors["values"], colors["clips"], len(self.gallery))
         self.atomic = None
         if any(leg.startswith("qwen_atomic_") for leg in self.legs):
             if not self.planner:
@@ -47,8 +52,13 @@ class FusionSearch:
                 size = "8b" if kind.startswith("8b_") else "2b"
                 if size not in self.visual:
                     self.visual[size] = VisualEmbedder(run / "models" / ("qwen3-vl-embedding-" + size), device)
-                kind = kind.removeprefix("8b_")
-                db_path = run / ("qwen-visual-8b" if size == "8b" else "qwen-visual-v2") / "visual-vectors.sqlite"
+                if kind.startswith("mixed_"):
+                    index_dir = "qwen-visual-mixed-2b"
+                    kind = kind.removeprefix("mixed_")
+                else:
+                    index_dir = "qwen-visual-8b" if size == "8b" else "qwen-visual-v2"
+                    kind = kind.removeprefix("8b_")
+                db_path = run / index_dir / "visual-vectors.sqlite"
                 with sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True) as db:
                     rows = db.execute("SELECT clip_index, vector FROM vectors WHERE kind=? ORDER BY item_index", (kind,)).fetchall()
                 self.documents[leg] = (np.asarray([x[0] for x in rows]), np.stack([np.frombuffer(x[1], "<f4") for x in rows]))
@@ -62,8 +72,9 @@ class FusionSearch:
         config = report["selected"]
         dimension = len(self.preprocess["mean"])
         hidden = config["hidden"]
-        self.gate = (nn.Sequential(nn.Linear(dimension, hidden), nn.GELU(), nn.Linear(hidden, len(self.legs)))
-                     if hidden else nn.Linear(dimension, len(self.legs)))
+        output_dimension = len(self.preprocess["recipes"]) if "recipes" in self.preprocess else len(self.legs)
+        self.gate = (nn.Sequential(nn.Linear(dimension, hidden), nn.GELU(), nn.Linear(hidden, output_dimension))
+                     if hidden else nn.Linear(dimension, output_dimension))
         self.gate.load_state_dict(torch.load(gate_dir / "gate.pt", weights_only=True, map_location="cpu"))
         self.gate.eval()
         self.tie_order = np.argsort([clip["sensor_id"] for clip in self.gallery], kind="stable")
@@ -102,6 +113,8 @@ class FusionSearch:
         cv, video, local, *planned = await asyncio.gather(*tasks)
         vector = self.engine.score(np.asarray(cv, dtype=np.float32),
                                    np.asarray(video["embeddings"], dtype=np.float32), variants=True)
+        if self.color:
+            vector["color_regions"] = self.color.score(text)[None]
         if self.atomic:
             atomic_scores = await asyncio.to_thread(self.atomic.fresh_score, planned[0], self.text)
             vector.update({key: value[None] for key, value in atomic_scores.items()})
@@ -126,6 +139,8 @@ class FusionSearch:
         features = ((features - pre["mean"]) / pre["std"]).clip(-8, 8)
         with torch.inference_mode():
             weights = self.gate(torch.from_numpy(features.astype(np.float32))).softmax(-1).numpy()
+        if "recipes" in pre:
+            weights = weights @ pre["recipes"]
         scores = np.einsum("ql,qlg->qg", weights, normalized)[0]
         order = self.tie_order[np.argsort(-scores[self.tie_order], kind="stable")]
         result = [{"sensor_id": self.gallery[i]["sensor_id"], "score": float(scores[i])} for i in order]
