@@ -256,6 +256,15 @@ def write_json(path, data):
     staging.replace(path)
 
 
+def publish_documents(path, gallery_hash, documents):
+    rows = [
+        {"clip_index": doc["clip"], "kind": doc["kind"], "text": doc["text"],
+         **{field: doc[field] for field in ("appearance", "action") if field in doc}}
+        for doc in documents
+    ]
+    write_json(path, {"gallery_sha256": gallery_hash, "documents": rows})
+
+
 def setup_cache(cache):
     cache.execute(
         "CREATE TABLE IF NOT EXISTS documents (model TEXT, content_hash TEXT, text TEXT, "
@@ -340,6 +349,8 @@ def build_crops(run, batch_size, allow_partial):
         "model": MODEL, "endpoint": ENDPOINT, "sources": sources, "documents": documents,
     }
     write_json(out / CROP_INDEX, manifest)
+    if len(rows) == len(expected):
+        publish_documents(out / "crop-documents-video.json", manifest["gallery_sha256"], documents)
     print(json.dumps({key: value for key, value in manifest.items()
                       if key not in {"sources", "documents"}}), flush=True)
 
@@ -390,6 +401,8 @@ def build(run, watch, batch_size):
                     "model": MODEL, "endpoint": ENDPOINT, "sources": sources, "documents": documents,
                 }
                 write_json(out / "caption-index.json", manifest)
+                if len(rows) == len(gallery):
+                    publish_documents(out / "caption-documents.json", manifest["gallery_sha256"], documents)
                 print(json.dumps({key: value for key, value in manifest.items()
                                   if key not in {"sources", "documents"}}), flush=True)
             if not watch or len(rows) == len(gallery):
