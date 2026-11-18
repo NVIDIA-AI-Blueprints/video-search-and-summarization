@@ -151,7 +151,7 @@ class FusionSearch:
         order = self.tie_order[np.argsort(-scores[self.tie_order], kind="stable")]
         result = [{"sensor_id": self.gallery[i]["sensor_id"], "score": float(scores[i])} for i in order]
         json.dumps(result)
-        return scores
+        return scores, order
 
 
 async def main(args):
@@ -165,6 +165,7 @@ async def main(args):
     label_rows = {qid: i for i, qid in enumerate(labels["query_ids"])}
     clip_rows = {clip["dataset_id"]: i for i, clip in enumerate(search.gallery)}
     to_label_order = [clip_rows[clip] for clip in labels["clip_ids"]]
+    to_label_index = np.argsort(to_label_order)
     checkpoint = args.out.with_suffix(".jsonl")
     timing = [json.loads(line) for line in checkpoint.read_text().splitlines()] if checkpoint.exists() else []
     completed = {record["query_id"] for record in timing}
@@ -179,11 +180,12 @@ async def main(args):
             if item["query_id"] in completed:
                 continue
             started = perf_counter()
-            scores = await search.score(client, item["query"])
+            scores, gallery_ranking = await search.score(client, item["query"])
             elapsed = perf_counter() - started
             row = label_rows[item["query_id"]]
             ap = float(score_ap(scores[None, to_label_order], labels["relevant"][row:row+1])[0])
             timing.append({"query_id": item["query_id"], "time_s": elapsed, "ap": ap,
+                           "ranking": to_label_index[gallery_ranking].tolist(),
                            "domain": str(labels["domains"][row]), "split": str(labels["split"][row])})
             with checkpoint.open("a") as stream:
                 stream.write(json.dumps(timing[-1]) + "\n")
@@ -195,9 +197,12 @@ async def main(args):
               "map": 100 * float(np.mean([x["ap"] for x in timing])),
               "latency_scope": "Fresh query through concurrent HTTP and local encoders, exact retrieval, learned fusion, clip sorting and JSON serialization",
               "excluded": "Cold model and index load, external ingress, thumbnails and media downloads",
-              "query_cache": False, "critic": False, "reranker": False, "per_query": timing}
-    args.out.write_text(json.dumps(report, indent=2))
-    print(json.dumps({k: v for k, v in report.items() if k != "per_query"}), flush=True)
+              "query_cache": False, "critic": False, "reranker": False,
+              "ranking_axis": labels["clip_ids"].tolist(), "per_query": timing}
+    temporary = args.out.with_suffix(".tmp.json")
+    temporary.write_text(json.dumps(report))
+    temporary.replace(args.out)
+    print(json.dumps({k: v for k, v in report.items() if k not in ("per_query", "ranking_axis")}), flush=True)
 
 
 if __name__ == "__main__":
