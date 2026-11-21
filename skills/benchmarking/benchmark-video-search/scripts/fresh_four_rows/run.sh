@@ -30,7 +30,7 @@ case "$action" in
     git -C "$VSS_SDK_REPO" diff --quiet HEAD -- libs/vss/core/src libs/vss/cli/src
     row=()
     if (($#)); then row=(--row "$1"); fi
-    "$VSS_PYTHON" -m fresh_four_rows.evaluate "$action" --config "$config" --queries "$queries" \
+    "$VSS_PYTHON" -u -c 'import runpy; runpy.run_module("fresh_four_rows.evaluate", run_name="__main__", alter_sys=True)' "$action" --config "$config" --queries "$queries" \
       --gallery "$gallery" --out "$results" --sdk-repo "$VSS_SDK_REPO" "${row[@]}"
     ;;
   score)
