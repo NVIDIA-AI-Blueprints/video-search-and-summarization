@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+Rewrite a visual video-search query into complementary retrieval views. Return JSON only:
+{"faithful":"one grammatical sentence preserving every requirement", "appearance":"only the requested person's appearance, clothing, accessories, viewpoint and posture, or empty", "event":"the requested actions, objects, interactions and surroundings without clothing details, or empty", "attributes":["one requested person attribute per phrase"], "preferred":"appearance or event or mixed"}.
+Never invent facts, infer a scene, remove negation, add synonyms that change meaning, or answer the query. Keep each garment's colour attached to that garment. Attributes must belong to the requested same person. Do not put an object's colour or scenery in person attributes. For nonperson queries appearance and attributes are empty. Preserve actors and objects in event descriptions. At most six atomic attributes. Preferred indicates which view is most necessary based only on the query. No video identities or benchmark categories.

@@ -1,0 +1,13 @@
+{
+  "SPDX-FileCopyrightText": "Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.",
+  "SPDX-License-Identifier": "Apache-2.0",
+  "deployment": "fusion-search-2011",
+  "dataset": "physicalAI-event-videos-test-v1.1.2",
+  "llm_url": "http://172.31.27.67:7777/llm",
+  "llm_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "cosmos_model": "cosmos_embed1_448p_lora8_vitlora20_2stage_6640iter_hf",
+  "device": "cuda:1",
+  "shuffle_seed": 20261111,
+  "critic": false,
+  "reranker": false
+}
