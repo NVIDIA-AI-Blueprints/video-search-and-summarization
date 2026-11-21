@@ -279,4 +279,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.action == "qualify" and args.row:
         parser.error("Qualification covers all four rows")
-    asyncio.run(main(args))
+    try:
+        asyncio.run(main(args))
+    except Exception:
+        # A CLI dependency may replace the default exception hook.
+        import traceback
+
+        traceback.print_exc()
+        raise SystemExit(1) from None
