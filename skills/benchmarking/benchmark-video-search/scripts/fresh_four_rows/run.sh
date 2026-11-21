@@ -25,12 +25,19 @@ case "$action" in
       --ingestion "${VSS_INGESTION:?set VSS_INGESTION to the completed fresh ingestion manifest}" --output "$gallery"
     ;;
   qualify|run)
-    : "${VSS_SDK_REPO:?set VSS_SDK_REPO to the clean committed VSS SDK checkout}"
+    : "${VSS_SDK_REPO:?set VSS_SDK_REPO to the pinned VSS SDK checkout}"
     : "${VSS_CONFIG_HOME:?set VSS_CONFIG_HOME to the fresh deployment CLI config directory}"
-    git -C "$VSS_SDK_REPO" diff --quiet HEAD -- libs/vss/core/src libs/vss/cli/src
+    sdk_paths=(libs/vss/core/src libs/vss/cli/src)
+    patch=$(git -C "$VSS_SDK_REPO" diff --binary HEAD -- "${sdk_paths[@]}" | sha256sum)
+    expected=${VSS_SDK_PATCH_SHA256:-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855}
+    if [[ ${patch%% *} != "$expected" ]] ||
+       [[ -n $(git -C "$VSS_SDK_REPO" ls-files --others --exclude-standard -- "${sdk_paths[@]}") ]]; then
+        echo 'SDK source differs from the pinned runtime patch' >&2
+        exit 1
+    fi
     row=()
     if (($#)); then row=(--row "$1"); fi
-    "$VSS_PYTHON" -u -c 'import runpy; runpy.run_module("fresh_four_rows.evaluate", run_name="__main__", alter_sys=True)' "$action" --config "$config" --queries "$queries" \
+    "$VSS_PYTHON" -u -m fresh_four_rows.evaluate "$action" --config "$config" --queries "$queries" \
       --gallery "$gallery" --out "$results" --sdk-repo "$VSS_SDK_REPO" "${row[@]}"
     ;;
   score)
