@@ -61,9 +61,15 @@ class AttributeSearch:
         owns_es: bool = False,
         owns_embed: bool = False,
         representative_weight: float = 0.0,
+        frame_query_offset: tuple[float, ...] = (),
     ) -> None:
         if not math.isfinite(representative_weight) or not 0 <= representative_weight <= 1:
             raise ConfigurationError("representative_weight must be finite and between 0 and 1")
+        if not all(math.isfinite(value) for value in frame_query_offset):
+            raise ConfigurationError("Frame query offset must contain finite values")
+        if frame_query_offset and representative_weight:
+            raise ConfigurationError("Frame query offset requires standard frame scoring")
+        self._frame_query_offset = tuple(frame_query_offset)
         self._es = es
         self._embed = embed
         self._behavior_index = behavior_index
@@ -89,7 +95,7 @@ class AttributeSearch:
 
     async def run(self, inp: AttributeSearchInput) -> AttributeSearchOutput:
         async with metadata_scope():
-            with _attribute_helpers.frame_query_scope():
+            with _attribute_helpers.frame_query_scope(self._frame_query_offset):
                 return await self._run_scoped(inp)
 
     async def _run_scoped(self, inp: AttributeSearchInput) -> AttributeSearchOutput:
@@ -100,7 +106,9 @@ class AttributeSearch:
             # Checked here: deeper per-attribute failures are skipped, which
             # would turn this conflict into a silently empty result.
             raise InvalidInputError("Representative weighting and frame pooling cannot be combined")
-        if self._representative_weight or pooled:
+        if self._frame_query_offset and inp.frames_only:
+            raise InvalidInputError("Frame query offset requires behavior candidates")
+        if self._representative_weight or pooled or self._frame_query_offset:
             mode = "Representative frame scoring" if self._representative_weight else "Frame pooling"
             has_frame_index = self._frames_index or (inp.source_type != "video_file" and self._frames_index_wildcard)
             if not self._enable_frame_lookup or not has_frame_index:
@@ -164,6 +172,7 @@ class AttributeSearch:
             owns_es=owns_es,
             owns_embed=owns_embed,
             representative_weight=rt.attribute_representative_weight,
+            frame_query_offset=rt.attribute_frame_query_offset,
         )
 
     async def aclose(self) -> None:

@@ -475,25 +475,38 @@ async def _search_behavior(
 _frame_query_preparations: ContextVar[dict | None] = ContextVar("frame_query_preparations", default=None)
 
 
+_frame_query_offset: ContextVar[tuple[float, ...]] = ContextVar("frame_query_offset", default=())
+
+
 @contextmanager
-def frame_query_scope():
+def frame_query_scope(offset: tuple[float, ...] = ()):
     """Share immutable query parameters only within the current search request."""
     token = _frame_query_preparations.set({}) if _frame_query_preparations.get() is None else None
+    offset_token = _frame_query_offset.set(offset)
     try:
         yield
     finally:
+        _frame_query_offset.reset(offset_token)
         if token is not None:
             _frame_query_preparations.reset(token)
 
 
 def _prepare_frame_query(query_embedding: list[float]) -> dict[str, Any]:
     cache = _frame_query_preparations.get()
-    key = tuple(query_embedding)
+    offset = _frame_query_offset.get()
+    key = (tuple(query_embedding), offset)
     if cache is not None and key in cache:
         return cache[key]
     norm = math.hypot(*query_embedding)
     if not math.isfinite(norm):
         raise ValueError("Frame query vector must contain finite values")
+    if offset:
+        if len(offset) != len(query_embedding) or norm == 0.0:
+            raise InvalidInputError("Frame query offset requires a nonzero matching embedding")
+        query_embedding = [value / norm + delta for value, delta in zip(query_embedding, offset, strict=True)]
+        norm = math.hypot(*query_embedding)
+        if not math.isfinite(norm) or norm == 0.0:
+            raise InvalidInputError("Frame query offset produced an invalid embedding")
     params = {"query_vector": query_embedding, "query_norm": norm, "zero_vector": [0.0] * len(query_embedding)}
     if cache is not None:
         cache[key] = params
@@ -525,8 +538,8 @@ def _indexed_frame_lookup_body(
     fallback. Compute the actual vector norm:
     cached cosine magnitudes can be 1.0 for vectors that are only nearly unit length.
     """
-    if isinstance(frame_pool_size, bool) or not isinstance(frame_pool_size, int) or not 1 <= frame_pool_size <= 32:
-        raise ValueError("frame_pool_size must be an integer between 1 and 32")
+    if isinstance(frame_pool_size, bool) or not isinstance(frame_pool_size, int) or not 1 <= frame_pool_size <= 64:
+        raise ValueError("frame_pool_size must be an integer between 1 and 64")
     object_filters = [{"term": {"objects.id.keyword": object_id}}]
     if frame_pool_size > 1 or require_embedding:
         # Missing embeddings are not zero-valued observations in an average.

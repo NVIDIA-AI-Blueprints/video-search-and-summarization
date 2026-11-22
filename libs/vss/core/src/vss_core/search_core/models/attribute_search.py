@@ -52,7 +52,7 @@ class AttributeSearchInput(BaseModel):
     attribute_frame_pool_size: StrictInt = Field(
         default=1,
         ge=1,
-        le=32,
+        le=64,
         description="Mean score of the strongest N embedded frames per object; the strongest frame supplies its screenshot.",
     )
     top_k: int | None = Field(default=None, ge=1, le=1000)

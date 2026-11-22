@@ -126,6 +126,9 @@ class SearchRuntime:
     frames_index_wildcard: str = "mdx-raw-*"
     enable_frame_lookup: bool = True  # mirrors attribute_search.py:190
     attribute_representative_weight: float = 0.0
+    # Optional signed offset in the indexed crop embedding space. Added to the
+    # unit text vector for frame scoring only. Keep empty for ordinary cosine.
+    attribute_frame_query_offset: tuple[float, ...] = ()
 
     # ---- Behavior knobs ----
     # Search orchestrator default from functions.search.default_max_results.
