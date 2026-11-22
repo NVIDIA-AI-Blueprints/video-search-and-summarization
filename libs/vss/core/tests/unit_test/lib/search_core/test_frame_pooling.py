@@ -56,15 +56,15 @@ def test_short_tracks_average_available_embeddings_without_zero_padding():
 
 def test_pooled_query_requires_matching_objects_embedding_only_when_enabled():
     default = h._frame_lookup_body("camera", "person", "start", "end", [1.0, 0.0])
-    pooled = h._frame_lookup_body("camera", "person", "start", "end", [1.0, 0.0], frame_pool_size=14)
-    assert default["size"] == 1 and pooled["size"] == 14
+    pooled = h._frame_lookup_body("camera", "person", "start", "end", [1.0, 0.0], frame_pool_size=40)
+    assert default["size"] == 1 and pooled["size"] == 40
     query = pooled["query"]["bool"]
     assert query["filter"][0] == {"term": {"sensorId.keyword": "camera"}}
     nested = query["must"][0]["nested"]["query"]["script_score"]["query"]["bool"]["filter"]
     assert nested == [{"term": {"objects.id.keyword": "person"}}, {"exists": {"field": "objects.embedding.vector"}}]
 
 
-@pytest.mark.parametrize("value", [0, 33, True, 1.5])
+@pytest.mark.parametrize("value", [0, 65, True, 1.5])
 def test_pool_size_is_strict_and_bounded(value):
     for model, kwargs in [
         (AttributeSearchInput, {"query": "person"}),
@@ -162,3 +162,16 @@ async def test_pooling_requires_frame_evidence_and_rejects_representative_confli
     callback.assert_not_awaited()
     await primitive.run(AttributeSearchInput(**pooled, timestamp_start=START, timestamp_end=END))
     callback.assert_awaited_once()
+
+
+def test_frame_query_offset_uses_unit_text_vector_and_resets_scope():
+    embedding = [3.0, 4.0]
+    with h.frame_query_scope():
+        original = h._prepare_frame_query(embedding)
+        with h.frame_query_scope((-0.1, 0.2)):
+            calibrated = h._prepare_frame_query(embedding)
+            assert calibrated["query_vector"] == pytest.approx([0.5, 1.0])
+            assert calibrated["query_norm"] == pytest.approx(1.25**0.5)
+            assert h._prepare_frame_query(embedding) is calibrated
+        assert h._prepare_frame_query(embedding) is original
+    assert original["query_vector"] == embedding
