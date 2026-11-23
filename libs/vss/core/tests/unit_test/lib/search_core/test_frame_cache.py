@@ -45,6 +45,7 @@ def es():
     return elastic
 
 
+@pytest.mark.asyncio
 async def test_exact_scope_object_isolation_and_best_evidence(cache, es):
     prepared = helpers._prepare_frame_query([1.0, 0.0])
     result = await cache.lookup(es, INDEX, BOUNDS, KEYS, prepared, 2)
@@ -61,6 +62,7 @@ async def test_exact_scope_object_isolation_and_best_evidence(cache, es):
     (INDEX, BOUNDS, [("sensor-a", "unknown")], 2),
     (INDEX, BOUNDS, KEYS, 1),
 ])
+@pytest.mark.asyncio
 async def test_unsupported_scope_uses_live_path(cache, es, index, bounds, keys, pool):
     assert await cache.lookup(es, index, bounds, keys, helpers._prepare_frame_query([1.0, 0.0]), pool) is None
     es.frame_index_revision.assert_not_awaited()
@@ -71,6 +73,7 @@ def response(frame_id, scores):
     return {"_shards": {"failed": 0}, "hits": {"hits": [{"_score": value, "_source": source} for value in scores]}}
 
 
+@pytest.mark.asyncio
 async def test_live_resolution_of_best_frame_tie(cache, es):
     es.msearch.return_value = {"responses": [response(1, [0.8535534, 0.8535534])]}
     prepared = helpers._prepare_frame_query([1.0, 1.0])
@@ -80,6 +83,7 @@ async def test_live_resolution_of_best_frame_tie(cache, es):
 
 
 @pytest.mark.parametrize("revisions", [[None], [PIN, {"uuid": "test", "seq_no": 3}]])
+@pytest.mark.asyncio
 async def test_revision_change_falls_back_through_live_frame_entrypoint(cache, es, revisions):
     es.frame_index_revision.side_effect = revisions
     live = response(9, [0.8, 0.6])
@@ -93,6 +97,7 @@ async def test_revision_change_falls_back_through_live_frame_entrypoint(cache, e
     es.msearch.assert_awaited_once()
 
 
+@pytest.mark.asyncio
 async def test_failed_tie_verification_does_not_return_cached_evidence(cache, es):
     es.msearch.return_value = {"responses": [{"timed_out": True}]}
     prepared = helpers._prepare_frame_query([1.0, 1.0])

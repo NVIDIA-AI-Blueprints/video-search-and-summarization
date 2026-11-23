@@ -39,6 +39,8 @@ class PinnedFrameCache:
         self.index = manifest["index"]
         self.bounds = tuple(manifest["bounds"])
         self.revision = manifest["revision"]
+        if not isinstance(self.revision, dict) or not self.revision:
+            raise ValueError("Frame cache has no index revision")
         rows, dimension = manifest["rows"], manifest["dimension"]
         if not (0 < rows <= _MAX_ROWS and 0 < dimension <= 2048):
             raise ValueError("Unsupported frame cache dimensions")
@@ -139,10 +141,10 @@ class PinnedFrameCache:
                 batch = checks[offset : offset + ah.FRAME_MSEARCH_BATCH_SIZE]
                 searches = []
                 for sensor, obj in batch:
-                    searches.extend(
-                        ({}, ah._frame_lookup_body(sensor, obj, *bounds, prepared["query_vector"],
-                                                   prepared=prepared, frame_pool_size=pool_size))
+                    body = ah._frame_lookup_body(
+                        sensor, obj, *bounds, prepared["query_vector"], prepared=prepared, frame_pool_size=pool_size
                     )
+                    searches.extend(({}, body))
                 response = await es.msearch(
                     index=index, searches=searches, max_concurrent_searches=ah.FRAME_LOOKUP_CONCURRENCY
                 )
