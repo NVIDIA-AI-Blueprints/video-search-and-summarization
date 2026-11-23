@@ -714,7 +714,7 @@ async def _perform_frame_lookups(
     unique_keys = list(dict.fromkeys(key for key in keys if key is not None))
     prepared = _prepare_frame_query(query_embedding)
     cache = _pinned_frames.get()
-    if cache is not None and unique_keys:
+    if cache is not None and unique_keys and None not in keys:
         cached = await cache.lookup(es, frames_index, (start_time, end_time), unique_keys, prepared, frame_pool_size)
         if cached is not None:
             return [cached.get(key) if key is not None else None for key in keys]

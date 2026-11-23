@@ -159,13 +159,13 @@ class PinnedFrameCache:
                 for key, item in zip(batch, responses, strict=True):
                     if item.get("error") or item.get("timed_out") or item["_shards"]["failed"]:
                         return None
+                    hits = item["hits"]["hits"]
+                    if len(hits) != min(pool_size, len(self.tracks[key])):
+                        return None
                     if key in evidence_ties:
                         exact = ah._parse_frame_lookup(item, key[1], pool_size)
                     else:
                         frame, bbox, _, timestamp = results[key]
-                        hits = item["hits"]["hits"]
-                        if not hits:
-                            return None
                         exact = (frame, bbox, ah._pool_frame_scores(hits, pool_size), timestamp)
                     if exact[2] is None or abs(exact[2] - results[key][2]) > _SCORE_GUARD:
                         return None

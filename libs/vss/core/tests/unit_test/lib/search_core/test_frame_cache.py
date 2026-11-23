@@ -150,3 +150,21 @@ async def test_close_pooled_scores_fetch_scores_without_replacing_evidence(cache
     result = await cache.lookup(es, INDEX, BOUNDS, KEYS, helpers._prepare_frame_query([1.0, 0.0]), 2)
     assert result[KEYS[0]][0] == 0 and result[KEYS[1]][0] == 2
     assert all(body["_source"] is False for body in es.msearch.await_args.kwargs["searches"][1::2])
+
+
+@pytest.mark.asyncio
+async def test_multiple_attributes_use_live_frame_path(cache, es):
+    from vss_core.search_core.models.attribute_search import AttributeSearchInput
+    from vss_core.search_core.primitives.attribute_search import AttributeSearch
+
+    search = AttributeSearch(
+        es=es, embed=AsyncMock(), behavior_index="behavior", behavior_index_wildcard="behavior-*", frames_index=INDEX
+    )
+    search._frame_cache = cache
+
+    async def scoped(_):
+        return helpers._pinned_frames.get()
+
+    search._run_scoped = scoped
+    assert await search.run(AttributeSearchInput(query="one")) is cache
+    assert await search.run(AttributeSearchInput(query=["one", "two"])) is None

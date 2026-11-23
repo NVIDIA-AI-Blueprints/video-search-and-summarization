@@ -105,8 +105,10 @@ class AttributeSearch:
         return self._embed
 
     async def run(self, inp: AttributeSearchInput) -> AttributeSearchOutput:
+        # Cross-attribute ordering can compare scores from separate frame calls.
+        cache = self._frame_cache if self._frame_cache is not None and len(inp.normalized_queries()) == 1 else None
         async with metadata_scope():
-            with _attribute_helpers.frame_query_scope(self._frame_query_offset, cache=self._frame_cache):
+            with _attribute_helpers.frame_query_scope(self._frame_query_offset, cache=cache):
                 return await self._run_scoped(inp)
 
     async def _run_scoped(self, inp: AttributeSearchInput) -> AttributeSearchOutput:
