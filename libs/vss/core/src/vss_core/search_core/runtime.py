@@ -129,6 +129,8 @@ class SearchRuntime:
     # Optional signed offset in the indexed crop embedding space. Added to the
     # unit text vector for frame scoring only. Keep empty for ordinary cosine.
     attribute_frame_query_offset: tuple[float, ...] = ()
+    # Optional local directory containing a verified raw-index frame export.
+    attribute_frame_cache_dir: str | None = None
 
     # ---- Behavior knobs ----
     # Search orchestrator default from functions.search.default_max_results.

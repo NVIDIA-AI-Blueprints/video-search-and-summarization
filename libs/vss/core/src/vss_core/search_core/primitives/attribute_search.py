@@ -62,6 +62,7 @@ class AttributeSearch:
         owns_embed: bool = False,
         representative_weight: float = 0.0,
         frame_query_offset: tuple[float, ...] = (),
+        frame_cache_dir: str | None = None,
     ) -> None:
         if not math.isfinite(representative_weight) or not 0 <= representative_weight <= 1:
             raise ConfigurationError("representative_weight must be finite and between 0 and 1")
@@ -70,6 +71,16 @@ class AttributeSearch:
         if frame_query_offset and representative_weight:
             raise ConfigurationError("Frame query offset requires standard frame scoring")
         self._frame_query_offset = tuple(frame_query_offset)
+        self._frame_cache = None
+        if frame_cache_dir:
+            from pathlib import Path
+
+            from ._frame_cache import PinnedFrameCache
+
+            try:
+                self._frame_cache = PinnedFrameCache(Path(frame_cache_dir))
+            except (OSError, ValueError, KeyError, TypeError):
+                logger.warning("Could not load the pinned frame cache; using live frame lookup", exc_info=True)
         self._es = es
         self._embed = embed
         self._behavior_index = behavior_index
@@ -95,7 +106,7 @@ class AttributeSearch:
 
     async def run(self, inp: AttributeSearchInput) -> AttributeSearchOutput:
         async with metadata_scope():
-            with _attribute_helpers.frame_query_scope(self._frame_query_offset):
+            with _attribute_helpers.frame_query_scope(self._frame_query_offset, cache=self._frame_cache):
                 return await self._run_scoped(inp)
 
     async def _run_scoped(self, inp: AttributeSearchInput) -> AttributeSearchOutput:
@@ -173,6 +184,7 @@ class AttributeSearch:
             owns_embed=owns_embed,
             representative_weight=rt.attribute_representative_weight,
             frame_query_offset=rt.attribute_frame_query_offset,
+            frame_cache_dir=rt.attribute_frame_cache_dir,
         )
 
     async def aclose(self) -> None:

@@ -478,14 +478,19 @@ _frame_query_preparations: ContextVar[dict | None] = ContextVar("frame_query_pre
 _frame_query_offset: ContextVar[tuple[float, ...]] = ContextVar("frame_query_offset", default=())
 
 
+_pinned_frames: ContextVar[Any] = ContextVar("pinned_frames", default=None)
+
+
 @contextmanager
-def frame_query_scope(offset: tuple[float, ...] = ()):
+def frame_query_scope(offset: tuple[float, ...] = (), *, cache: Any = None):
     """Share immutable query parameters only within the current search request."""
     token = _frame_query_preparations.set({}) if _frame_query_preparations.get() is None else None
     offset_token = _frame_query_offset.set(offset)
+    cache_token = _pinned_frames.set(cache)
     try:
         yield
     finally:
+        _pinned_frames.reset(cache_token)
         _frame_query_offset.reset(offset_token)
         if token is not None:
             _frame_query_preparations.reset(token)
@@ -608,17 +613,16 @@ def _parse_frame_lookup(response: Any, object_id: str, frame_pool_size: int = 1)
     best_bbox = None
     for obj in frame_source.get("objects", []):
         if obj.get("id") == object_id:
-            bbox_data = obj.get("bbox", {})
-            if bbox_data and bbox_data.get("leftX") is not None:
-                best_bbox = {
-                    "leftX": bbox_data.get("leftX", 0),
-                    "rightX": bbox_data.get("rightX", 0),
-                    "topY": bbox_data.get("topY", 0),
-                    "bottomY": bbox_data.get("bottomY", 0),
-                }
+            best_bbox = _frame_bbox(obj.get("bbox"))
             break
 
     return best_frame_id, best_bbox, best_score, best_timestamp
+
+
+def _frame_bbox(bbox: dict | None) -> dict | None:
+    if bbox and bbox.get("leftX") is not None:
+        return {key: bbox.get(key, 0) for key in ("leftX", "rightX", "topY", "bottomY")}
+    return None
 
 
 async def _get_frame_from_behavior(
@@ -705,6 +709,12 @@ async def _perform_frame_lookups(
         )
     unique_keys = list(dict.fromkeys(key for key in keys if key is not None))
     prepared = _prepare_frame_query(query_embedding)
+    cache = _pinned_frames.get()
+    if cache is not None and unique_keys:
+        cached = await cache.lookup(es, frames_index, (start_time, end_time), unique_keys, prepared, frame_pool_size)
+        if cached is not None:
+            return [cached.get(key) if key is not None else None for key in keys]
+
     by_key: dict[tuple[str, str], FrameLookupResult | None] = {}
     if isinstance(es, MultiSearchIndex):
         index = frames_index if isinstance(frames_index, str) else ",".join(frames_index)

@@ -91,6 +91,40 @@ def _redact_endpoint(endpoint: str) -> str:
     return scrub_log(urllib.parse.urlunsplit(parsed))
 
 
+def frame_index_revision(stats: Any, index: str) -> dict[str, Any] | None:
+    """Return a conservative pin for a concrete index with one started primary."""
+    if stats["_shards"]["failed"] or set(stats["indices"]) != {index}:
+        return None
+    detail = stats["indices"][index]
+    shards = detail["shards"]
+    if stats["_shards"]["successful"] != 1 or len(shards) != 1:
+        return None
+    copies = next(iter(shards.values()))
+    if len(copies) != 1:
+        return None
+    shard = copies[0]
+    routing = shard["routing"]
+    commit = shard["commit"]["user_data"]
+    sequence = shard["seq_no"]
+    if (
+        routing["state"] != "STARTED"
+        or not routing["primary"]
+        or routing["relocating_node"] is not None
+        or int(commit["max_seq_no"]) != sequence["max_seq_no"]
+        or sequence["local_checkpoint"] != sequence["max_seq_no"]
+    ):
+        return None
+    return {
+        "uuid": detail["uuid"],
+        "node": routing["node"],
+        "history": commit["history_uuid"],
+        "seq_no": sequence["max_seq_no"],
+        "visible_docs": shard["docs"]["count"],
+        "deleted_docs": shard["docs"]["deleted"],
+        "refresh": shard["refresh"]["external_total"],
+    }
+
+
 class ElasticClient:
     """Library-side wrapper around an endpoint-keyed AsyncElasticsearch.
 
@@ -340,6 +374,12 @@ class ElasticClient:
             raise IndexNotFoundError(index, e) from e
         except (ESConnectionError, ESApiError, ESTransportError) as e:
             raise BackendUnreachableError("elasticsearch", str(e), e) from e
+    async def frame_index_revision(self, index: str) -> dict[str, Any] | None:
+        """Read the current frame index identity and visibility generation."""
+        client = await self._client_for_active_loop()
+        stats = await client.indices.stats(index=index, metric="docs,refresh", level="shards")
+        return frame_index_revision(stats, index)
+
     async def exhaustive_vector_search(
         self,
         *,
