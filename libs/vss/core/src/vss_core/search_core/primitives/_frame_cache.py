@@ -6,15 +6,19 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from itertools import pairwise
 import json
 import logging
-from pathlib import Path
+from typing import TYPE_CHECKING
 from typing import Any
 
 import numpy as np
 
 from ..clients.elastic import ElasticClient
 from . import _attribute_helpers as ah
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +110,7 @@ class PinnedFrameCache:
 
         verify = evidence_ties.copy()
         ranked = sorted(results, key=lambda key: results[key][2])
-        for left, right in zip(ranked, ranked[1:]):
+        for left, right in pairwise(ranked):
             if results[right][2] - results[left][2] <= _SCORE_GUARD:
                 verify.update((left, right))
         return results, verify, evidence_ties

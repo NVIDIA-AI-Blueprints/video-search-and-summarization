@@ -374,6 +374,7 @@ class ElasticClient:
             raise IndexNotFoundError(index, e) from e
         except (ESConnectionError, ESApiError, ESTransportError) as e:
             raise BackendUnreachableError("elasticsearch", str(e), e) from e
+
     async def frame_index_revision(self, index: str) -> dict[str, Any] | None:
         """Read the current frame index identity and visibility generation."""
         client = await self._client_for_active_loop()

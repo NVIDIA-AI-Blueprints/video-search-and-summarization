@@ -16,7 +16,6 @@ from vss_core.search_core.clients.elastic import frame_index_revision
 from vss_core.search_core.primitives import _attribute_helpers as helpers
 from vss_core.search_core.primitives._frame_cache import PinnedFrameCache
 
-
 BOUNDS = ("2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z")
 INDEX = "frame-test"
 PIN = {"uuid": "test", "seq_no": 2}
@@ -31,9 +30,18 @@ def cache(tmp_path):
     )
     (tmp_path / "tracks.json").write_text(json.dumps({"keys": KEYS, "rows": [0, 0, 1, 1]}))
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.iterdir()}
-    (tmp_path / "manifest.json").write_text(json.dumps(dict(
-        bounds=BOUNDS, index=INDEX, revision=PIN, rows=4, dimension=2, sha256=hashes,
-    )))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "bounds": BOUNDS,
+                "index": INDEX,
+                "revision": PIN,
+                "rows": 4,
+                "dimension": 2,
+                "sha256": hashes,
+            }
+        )
+    )
     return PinnedFrameCache(tmp_path)
 
 
@@ -56,12 +64,15 @@ async def test_exact_scope_object_isolation_and_best_evidence(cache, es):
     es.msearch.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("index", "bounds", "keys", "pool"), [
-    ("other", BOUNDS, KEYS, 2),
-    (INDEX, BOUNDS[::-1], KEYS, 2),
-    (INDEX, BOUNDS, [("sensor-a", "unknown")], 2),
-    (INDEX, BOUNDS, KEYS, 1),
-])
+@pytest.mark.parametrize(
+    ("index", "bounds", "keys", "pool"),
+    [
+        ("other", BOUNDS, KEYS, 2),
+        (INDEX, BOUNDS[::-1], KEYS, 2),
+        (INDEX, BOUNDS, [("sensor-a", "unknown")], 2),
+        (INDEX, BOUNDS, KEYS, 1),
+    ],
+)
 @pytest.mark.asyncio
 async def test_unsupported_scope_uses_live_path(cache, es, index, bounds, keys, pool):
     assert await cache.lookup(es, index, bounds, keys, helpers._prepare_frame_query([1.0, 0.0]), pool) is None
@@ -112,11 +123,30 @@ def test_incomplete_or_uncommitted_index_cannot_be_pinned():
         "docs": {"count": 10, "deleted": 0},
         "refresh": {"external_total": 12},
     }
-    stats = {"_shards": {"failed": 0, "successful": 1}, "indices": {INDEX: {
-        "uuid": "index", "shards": {"0": [shard]},
-    }}}
+    stats = {
+        "_shards": {"failed": 0, "successful": 1},
+        "indices": {
+            INDEX: {
+                "uuid": "index",
+                "shards": {"0": [shard]},
+            }
+        },
+    }
     assert frame_index_revision(stats, INDEX)["seq_no"] == 2
     shard["seq_no"]["max_seq_no"] = 3
     assert frame_index_revision(stats, INDEX) is None
     stats["_shards"]["failed"] = 1
     assert frame_index_revision(stats, INDEX) is None
+
+
+@pytest.mark.asyncio
+async def test_close_pooled_scores_fetch_scores_without_replacing_evidence(cache, es):
+    # With similar, distinct normalized source scores, both pooled scores need
+    # live rank verification but each winning frame is unambiguous.
+    cache.vectors = np.asarray([[1, 0], [0, 1], [1, 0], [0, -1]], dtype=np.float32)
+    es.msearch.return_value = {
+        "responses": [{"_shards": {"failed": 0}, "hits": {"hits": [{"_score": 1.0}, {"_score": 0.5}]}}] * 2
+    }
+    result = await cache.lookup(es, INDEX, BOUNDS, KEYS, helpers._prepare_frame_query([1.0, 0.0]), 2)
+    assert result[KEYS[0]][0] == 0 and result[KEYS[1]][0] == 2
+    assert all(body["_source"] is False for body in es.msearch.await_args.kwargs["searches"][1::2])
