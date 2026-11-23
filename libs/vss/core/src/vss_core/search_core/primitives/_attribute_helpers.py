@@ -603,10 +603,7 @@ def _parse_frame_lookup(response: Any, object_id: str, frame_pool_size: int = 1)
     frame_source = best_hit["_source"]
     # The script already normalized cosine to (1 + cosine) / 2 in [0, 1];
     # average in that score space without transforming a second time.
-    scores = [float(hit["_score"]) for hit in hits[:frame_pool_size]]
-    if not all(math.isfinite(score) for score in scores):
-        raise ValueError("Frame scores must be finite")
-    best_score = math.fsum(scores) / len(scores)
+    best_score = _pool_frame_scores(hits, frame_pool_size)
     best_frame_id = frame_source.get("id")
     best_timestamp = frame_source.get("timestamp", "")
 
@@ -617,6 +614,13 @@ def _parse_frame_lookup(response: Any, object_id: str, frame_pool_size: int = 1)
             break
 
     return best_frame_id, best_bbox, best_score, best_timestamp
+
+
+def _pool_frame_scores(hits: list[dict[str, Any]], pool_size: int) -> float:
+    scores = [float(hit["_score"]) for hit in hits[:pool_size]]
+    if not all(math.isfinite(score) for score in scores):
+        raise ValueError("Frame scores must be finite")
+    return math.fsum(scores) / len(scores)
 
 
 def _frame_bbox(bbox: dict | None) -> dict | None:

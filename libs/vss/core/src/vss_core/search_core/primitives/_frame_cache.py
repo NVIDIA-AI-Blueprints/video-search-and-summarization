@@ -86,29 +86,30 @@ class PinnedFrameCache:
 
     def _score(
         self, keys: list[_Key], prepared: dict[str, Any], pool_size: int
-    ) -> tuple[dict[_Key, ah.FrameLookupResult], set[_Key]]:
+    ) -> tuple[dict[_Key, ah.FrameLookupResult], set[_Key], set[_Key]]:
         query = np.asarray(prepared["query_vector"], dtype=np.float32) / prepared["query_norm"]
         dots = np.einsum("ij,j->i", self.vectors, query)
         scores = (np.clip(dots, -1, 1) + 1) * 0.5
         results = {}
-        verify = set()
+        evidence_ties = set()
         for key in keys:
             indices = self.tracks[key]
             values = scores[indices]
             best = int(values.argmax())
             best_score = float(values[best])
             if np.count_nonzero(values >= best_score - _SCORE_GUARD) > 1:
-                verify.add(key)
+                evidence_ties.add(key)
             count = min(pool_size, len(values))
             pooled = np.partition(values, -count)[-count:] if count < len(values) else values
             frame_id, bbox, stamp = self.evidence[indices[best]]
             results[key] = (frame_id, ah._frame_bbox(bbox), float(pooled.mean(dtype=np.float64)), stamp)
 
+        verify = evidence_ties.copy()
         ranked = sorted(results, key=lambda key: results[key][2])
         for left, right in zip(ranked, ranked[1:]):
             if results[right][2] - results[left][2] <= _SCORE_GUARD:
                 verify.update((left, right))
-        return results, verify
+        return results, verify, evidence_ties
 
     async def lookup(
         self,
@@ -133,7 +134,7 @@ class PinnedFrameCache:
         try:
             if await es.frame_index_revision(index) != self.revision:
                 return None
-            results, verify = await asyncio.to_thread(self._score, keys, prepared, pool_size)
+            results, verify, evidence_ties = await asyncio.to_thread(self._score, keys, prepared, pool_size)
             if len(verify) > _MAX_VERIFY_TRACKS:
                 return None
             checks = [key for key in keys if key in verify]
@@ -144,6 +145,8 @@ class PinnedFrameCache:
                     body = ah._frame_lookup_body(
                         sensor, obj, *bounds, prepared["query_vector"], prepared=prepared, frame_pool_size=pool_size
                     )
+                    if (sensor, obj) not in evidence_ties:
+                        body["_source"] = False
                     searches.extend(({}, body))
                 response = await es.msearch(
                     index=index, searches=searches, max_concurrent_searches=ah.FRAME_LOOKUP_CONCURRENCY
@@ -152,7 +155,14 @@ class PinnedFrameCache:
                 for key, item in zip(batch, responses, strict=True):
                     if item.get("error") or item.get("timed_out") or item["_shards"]["failed"]:
                         return None
-                    exact = ah._parse_frame_lookup(item, key[1], pool_size)
+                    if key in evidence_ties:
+                        exact = ah._parse_frame_lookup(item, key[1], pool_size)
+                    else:
+                        frame, bbox, _, timestamp = results[key]
+                        hits = item["hits"]["hits"]
+                        if not hits:
+                            return None
+                        exact = (frame, bbox, ah._pool_frame_scores(hits, pool_size), timestamp)
                     if exact[2] is None or abs(exact[2] - results[key][2]) > _SCORE_GUARD:
                         return None
                     results[key] = exact
