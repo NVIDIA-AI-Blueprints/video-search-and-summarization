@@ -60,11 +60,18 @@ clip mAP@10 with denominator `min(R,10)` are diagnostics. Exit codes are
 invalid or missing evidence. The gate reuses the benchmark’s existing Python
 environment and offline scorer.
 
-For the full-depth SQLite capture from the pooled SDK benchmark, use
-`frozen-rankings`. The gate checks the submitted original texts, the linked
-media manifest and each complete ranking against the Direct TAO cohort.
+The pooled SDK benchmark uses the pinned 383-clip native gallery and
+frozen frame cache. It embeds both the original text and its photo
+template, applies the fixed gallery-mean correction, and combines
+independent clip scores from top-40 and top-5 track frame pooling.
+`frozen-rankings` independently scores its complete clip rankings.
+The capture uses live RT-CV text embeddings and has no critic or reranker.
 
 ```bash
+export PYTHONPATH="$PWD/libs/vss/core/src:$PWD/libs/vss/cli/src"
+"$PYTHON" "$SCRIPTS/run_pooled_pas.py" --runs-root "$RUNS" \
+  "$RUNS/20261123-1424-native-pas-followup/full-gallery/frozen-gallery.json" \
+  "$RUN/matched-pas" --concurrency 6
 "$PYTHON" "$SCRIPTS/check_pas_parity.py" frozen-rankings \
   --runs-root "$RUNS" --run-dir "$RUN/matched-pas"
 ```
