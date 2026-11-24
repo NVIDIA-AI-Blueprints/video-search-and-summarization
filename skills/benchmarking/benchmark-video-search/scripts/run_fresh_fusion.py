@@ -5,6 +5,7 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import sqlite3
 from time import perf_counter
@@ -25,7 +26,8 @@ from semantic_retrieval import query_features
 
 
 class FusionSearch:
-    def __init__(self, run, gate_dir, device):
+    def __init__(self, run, gate_dir, device, endpoint):
+        self.endpoint = endpoint.rstrip("/")
         report = json.loads((gate_dir / "report.json").read_text())
         self.legs = report["legs"]
         self.planner = report.get("planner", False)
@@ -87,9 +89,8 @@ class FusionSearch:
         return result
 
     async def score(self, client, text):
-        host = "http://172.31.8.248:7777"
         async def request(url, data):
-            result = await client.post(host + url, json=data)
+            result = await client.post(self.endpoint + url, json=data)
             result.raise_for_status()
             return result.json()["data"][0]
         async def plan():
@@ -99,7 +100,7 @@ class FusionSearch:
                 "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
             }
             for attempt in range(3):
-                response = await client.post(host + "/llm/v1/chat/completions", json=payload)
+                response = await client.post(self.endpoint + "/llm/v1/chat/completions", json=payload)
                 response.raise_for_status()
                 try:
                     return parse_plan(response.json()["choices"][0]["message"]["content"])
@@ -156,7 +157,7 @@ class FusionSearch:
 async def main(args):
     torch.set_num_threads(2)
     initialized = perf_counter()
-    search = FusionSearch(args.run, args.gate, args.device)
+    search = FusionSearch(args.run, args.gate, args.device, args.endpoint)
     load_s = perf_counter() - initialized
     timing_path = args.run / ("queries.json" if args.full else "fresh-timing-queries.json")
     queries = json.loads(timing_path.read_text())
@@ -212,5 +213,8 @@ if __name__ == "__main__":
     for key in ("run", "gate", "out"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--device", default="cuda:1")
+    endpoint = os.environ.get("VSS_FUSION_ENDPOINT")
+    parser.add_argument("--endpoint", default=endpoint, required=not endpoint,
+                        help="Deployment base URL serving RT-CV, RT-Embed and the planner")
     parser.add_argument("--full", action="store_true")
     asyncio.run(main(parser.parse_args()))
