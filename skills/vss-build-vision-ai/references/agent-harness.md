@@ -114,8 +114,9 @@ on every deployment (`vss vios add`; no agent gate).
 The sandbox needs `vss-haproxy-ingress` and a grant for `host.openshell.internal:7777`
 ([`services/ingress.md`](services/ingress.md)). Set
 `EXTERNAL_IP=host.openshell.internal` in `override.env` before resolve on most
-profiles; on `alerts`, extend `haproxy.cfg` instead of repointing `EXTERNAL_IP`
-(alert-bridge clip URLs). Removal makes any Q3 path a **delta build** unless the
+profiles (keeping `VSS_PUBLIC_HOST` on `${HOST_IP}` or the Brev FQDN so browser
+links never point at `host.openshell.internal`); on `alerts`, extend
+`haproxy.cfg` instead of repointing `EXTERNAL_IP` (alert-bridge clip URLs). Removal makes any Q3 path a **delta build** unless the
 request named `vss-agent`. Report GPU freed by dropping `llm_*` and, on yes,
 both UI chat and harness API entry points ([`brev.md`](brev.md) for origin links).
 
@@ -151,7 +152,7 @@ with no way to drive it.
 
 - **`docker`, `curl`, `tar` and `sha256sum` on `PATH`**, and outbound reach to
   GitHub releases. **Do not require the `openshell` CLI here**: a fresh host is
-  a supported starting point, and Quickstart step 0 installs `openshell` and
+  a supported starting point, and Quickstart step 1 installs `openshell` and
   `openshell-prover` under `~/.local/bin` at the gateway's release.
 - **An agent model provider**, and only the credential that provider needs. This
   is the harness's *own* LLM, unrelated to the build's `LLM_*` and `VLM_*` knobs.
@@ -209,7 +210,7 @@ covers the three choices, and only one is imported:
 | Endpoint | `HARNESS_PROVIDER` (profile under `services/openshell/providers/`) | `HARNESS_API_KEY` |
 |---|---|---|
 | (a) OpenAI-compatible endpoint — the skill default | `agent-inference` | the endpoint's key |
-| (b) a model served on this host, including the build's own LLM NIM | `agent-inference-local` | optional |
+| (b) a model served on this host, including the build's own LLM NIM | `agent-inference-local` | non-empty placeholder (e.g. `HARNESS_API_KEY=not-used`; no upstream secret needed) |
 | (c) build.nvidia.com | `agent-inference-build` | an `nvapi-…` key, the `NVIDIA_API_KEY` value when the build has one |
 
 Within a family the model id is free. Profile (b) declares `host.openshell.internal`
@@ -228,8 +229,10 @@ Other rows in the provider table name their own sources. Read exported
 a missing required key is a blocker — never substitute another provider.
 
 Profile (b) can reuse the build's LLM NIM when `LLM_MODE` is `local` or
-`local_shared`; add the NIM port to the local profile and expect KV contention
-with build traffic. Profile (c) needs an `nvapi-…` key from build.nvidia.com.
+`local_shared`: use `NIM_SERVED_MODEL_NAME` from `resolved.yml` as
+`HARNESS_MODEL` (never `LLM_NAME_SLUG`), add the NIM port to a copy of the
+local profile, and expect KV contention with build traffic. Profile (c) needs an
+`nvapi-…` key from build.nvidia.com.
 
 ## Bring-up
 
@@ -246,10 +249,16 @@ report already-exists on a shared host — run `openshell provider update
 "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait`. Before `sandbox
 create` on an approved replacement name, `openshell sandbox delete` first.
 
-**Operational Harbor evaluations:** when a caller sets
-`SKILLS_EVAL_OPERATIONAL_HARNESS=nemoclaw`, attach NemoClaw through
-`deploy/docker/scripts/deploy_nemoclaw.ipynb` and `.openclaw/`; do not
-substitute the OpenShell `hermes` sandbox.
+**Explicit NemoClaw evaluation requests:** only when the caller's prompt
+explicitly asks to attach **NemoClaw** (for example, operational Harbor
+evaluations whose prompt instructs you to onboard NemoClaw when
+`$SKILLS_EVAL_OPERATIONAL_HARNESS=nemoclaw` and supplies
+`$NEMOCLAW_SANDBOX_NAME`), onboard NemoClaw via
+`deploy/docker/scripts/run_setup_notebook.py --notebook deploy/docker/scripts/deploy_nemoclaw.ipynb`
+([`deploy/docker/scripts/nemoclaw/README.md`](../../../deploy/docker/scripts/nemoclaw/README.md))
+instead of this OpenShell `hermes` sandbox. Ignore an ambient
+`SKILLS_EVAL_OPERATIONAL_HARNESS` variable when the prompt asks for the default
+harness or OpenShell (`run_leg.py` exports it on build evaluations too).
 
 Write build overrides into gitignored `harness.env` (or export them only after
 sourcing `openshell.env`) so step 1 never clobbers build values. The commands
@@ -283,8 +292,10 @@ may hold a live sandbox and name it — the claim is on disk, so
 
 Only when SKILL.md's [Harness source ref](../SKILL.md#harness-source-ref)
 selected one. The build reads its context, so the ref is checked out into a
-worktree and the build runs from there. A ref that does not resolve is a
-blocker to report rather than a reason to fall back to the checkout:
+worktree and the build runs from there in place of Quickstart step 3 (then
+continue at Quickstart step 4 with `$HARNESS_IMAGE`). A ref that does not
+resolve is a blocker to report rather than a reason to fall back to the
+checkout:
 
 ```bash
 REPO="$(git rev-parse --show-toplevel)"
@@ -294,10 +305,11 @@ grep -q '^COPY \.hermes/plugin ' "$SRC/.hermes/Dockerfile" 2>/dev/null || {
   echo "$REF predates the OpenShell harness image; no sandbox can be built from it" >&2
   git -C "$REPO" worktree remove "$SRC"; false; }
 VERSION="$(cd "$SRC/libs/vss/cli" && uvx --with hatch-vcs hatch version)"
+HARNESS_IMAGE="openshell-hermes-vss:${VERSION//+/-}-from-source"
 docker build -f "$SRC/.hermes/Dockerfile" \
   ${HERMES_REF:+--build-arg HERMES_REF="$HERMES_REF"} \
   --build-arg VSS_PACKAGE_VERSION="$VERSION" \
-  -t "openshell-hermes-vss:${VERSION//+/-}-from-source" "$SRC"
+  -t "$HARNESS_IMAGE" "$SRC"
 git -C "$REPO" worktree remove "$SRC"
 ```
 
