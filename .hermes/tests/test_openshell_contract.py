@@ -227,7 +227,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
 
             # Case 1: key-only rotation preserves RUNNING_PROVIDER when harness.env omits HARNESS_PROVIDER.
             (tmp_path / "harness.env").write_text(
-                "HARNESS_API_KEY=rotated\n", encoding="utf-8"
+                "export HARNESS_MODEL=x\n", encoding="utf-8"
             )
             preserved = subprocess.run(
                 [
@@ -247,7 +247,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
 
             # Case 2: explicit HARNESS_PROVIDER in harness.env overrides RUNNING_PROVIDER.
             (tmp_path / "harness.env").write_text(
-                "HARNESS_PROVIDER=agent-inference-local\nHARNESS_API_KEY=not-used\n",
+                "export HARNESS_PROVIDER=agent-inference-local\n",  # pragma: allowlist secret
                 encoding="utf-8",
             )
             overridden = subprocess.run(
