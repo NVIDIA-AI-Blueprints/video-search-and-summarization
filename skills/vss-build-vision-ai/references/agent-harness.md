@@ -306,11 +306,13 @@ grep -q '^COPY \.hermes/plugin ' "$SRC/.hermes/Dockerfile" 2>/dev/null || {
   git -C "$REPO" worktree remove "$SRC"; false; }
 VERSION="$(cd "$SRC/libs/vss/cli" && uvx --with hatch-vcs hatch version)"
 HARNESS_IMAGE="openshell-hermes-vss:${VERSION//+/-}-from-source"
+rc=0
 docker build -f "$SRC/.hermes/Dockerfile" \
   ${HERMES_REF:+--build-arg HERMES_REF="$HERMES_REF"} \
   --build-arg VSS_PACKAGE_VERSION="$VERSION" \
-  -t "$HARNESS_IMAGE" "$SRC"
+  -t "$HARNESS_IMAGE" "$SRC" || rc=$?
 git -C "$REPO" worktree remove "$SRC"
+(exit "$rc")
 ```
 
 Both the Dockerfile and the context come from the worktree, so the ref builds
@@ -341,10 +343,12 @@ them, then confirm the two things a build adds:
    the service they wanted. A `403 CONNECT tunnel failed` is the egress policy
    (see [Prerequisites](#prerequisites)), not a deployment fault — the two have
    opposite fixes.
-2. **The Web UI reaches the sandbox**, when the adapter was wired: verify
-   through the ingress rather than the container, so the check covers the path
-   the browser takes (`/api/agent/connection` → `{"state":"connected"}`, per
-   the README's UI option).
+2. **The Web UI reaches the sandbox**, when the adapter was wired: on
+   `responses`, `/api/agent/connection` returns `{"state":"connected"}` without
+   dialing Hermes, so verify both the bridge forward (`curl -fs
+   "http://$HG:8642/health"`) and a real smoke turn through the ingress (`POST
+   /api/agent/runs` and follow its `events_url` to `run.completed`) so a
+   missing forward or mismatched `AGENT_BACKEND_TOKEN` fails readiness.
 
 ### Name the sandbox in the summary
 
