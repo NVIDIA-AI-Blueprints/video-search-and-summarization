@@ -70,7 +70,7 @@ global:
 infra:
   enabled: true
   phoenix:
-    enabled: true
+    enabled: false
     # Serve Phoenix behind ingress path prefix (http://<host>/phoenix).
     # Required so Phoenix emits asset URLs with /phoenix prefix.
     env:
@@ -246,9 +246,6 @@ vss-agent-ui:
       value: "VSS Agent"
     - name: NEXT_PUBLIC_SIDEBAR_CHAT_CHAT_API_CUSTOM_AGENT_PARAMS_JSON
       value: '{"params":[{"name":"llm_reasoning","label":"LLM Reasoning","type":"boolean","default-value":true,"changeable":true,"tooltip-info":"Improves tool-call planning and QA accuracy; adds latency on multi-turn conversations. Turn off for fastest multi-turn replies."},{"name":"vlm_reasoning","label":"VLM Reasoning","type":"boolean","default-value":false,"changeable":true,"tooltip-info":""}]}'
-    # No in-profile agent backs the chat sidebar; set "true" only when pointing the UI at an external harness.
-    - name: NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR
-      value: "false"
     - name: NEXT_PUBLIC_ENABLE_ALERTS_TAB
       value: "true"
     - name: NEXT_PUBLIC_SIDEBAR_CHAT_CHAT_UPLOAD_FILE_ENABLE
@@ -443,7 +440,7 @@ nims:
     authSecretName: ngc-api
     storageClass: ""
   nemotron35:
-    enabled: true
+    enabled: false
     image:
       repository: nvcr.io/nim/nvidia/nemotron-3.5-lightning-30b-a3b
       tag: "2.0.9-variant"

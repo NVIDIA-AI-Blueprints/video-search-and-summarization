@@ -45,7 +45,7 @@ nims:
   global:
     ngcApiKey: ""
   nemotron35:
-    enabled: true
+    enabled: false
   cosmos:
     enabled: false
   cosmos3:

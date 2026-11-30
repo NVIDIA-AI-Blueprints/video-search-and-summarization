@@ -63,7 +63,7 @@ global:
 infra:
   enabled: true
   phoenix:
-    enabled: true
+    enabled: false
     # Serve Phoenix behind ingress path prefix (http://<host>/phoenix).
     env:
       - name: PHOENIX_HOST_ROOT_PATH
@@ -269,9 +269,6 @@ vss-agent-ui:
       value: "true"
     - name: NEXT_PUBLIC_SIDEBAR_CHAT_ENABLE_INTERMEDIATE_STEPS
       value: "true"
-    # No in-profile agent backs the chat sidebar; set "true" only when pointing the UI at an external harness.
-    - name: NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR
-      value: "false"
     - name: NEXT_PUBLIC_CHAT_SIDEBAR_OPEN_DEFAULT
       value: "false"
     - name: NEXT_PUBLIC_SIDEBAR_CHAT_SIDE_CHATBAR_COLLAPSED
@@ -304,7 +301,7 @@ nims:
     authSecretName: ngc-api
     storageClass: ""
   nemotron35:
-    enabled: true
+    enabled: false
     image:
       repository: nvcr.io/nim/nvidia/nemotron-3.5-lightning-30b-a3b
       tag: "2.0.9-variant"

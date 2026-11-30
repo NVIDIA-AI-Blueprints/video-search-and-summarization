@@ -51,18 +51,12 @@ The critic agent is available by default and controlled per request with `use_cr
 | `vss-rtvi-vlm` (Cosmos3 checkpoint) | 1 | VLM used by the critic and `video_understanding` — enabled by default |
 | **Total** | **5** | **4** if the VLM is disabled (`rtvi.vss-rtvi-vlm.enabled=false`) |
 
+These counts include the Nemotron NIM, which is now off by default (`nims.nemotron35.enabled: false`).
+
 > **Note:** The VLM (used by the critic and `video_understanding`) is served in-pod by
 > `rtvi.vss-rtvi-vlm` (not the standalone `nvidia-cosmos3-reasoner` NIM, which is disabled by
 > default). It requests **1 full GPU** (`nvidia.com/gpu: "1"`), scheduled on any free GPU. To use
-> the standalone NIM instead, set all of the following. The three flags alone leave
-> `VLM_BASE_URL` on `http://vss-rtvi-vlm:8000` and `VLM_NAME` on the integrated RT-VLM id
-> after that workload is disabled. `configs/vss-agent/config.yml` appends `/v1` to
-> `VLM_BASE_URL` when `VLM_MODEL_TYPE=nim`.
->
-> - `nims.cosmos3.enabled=true` and `rtvi.vss-rtvi-vlm.enabled=false`
-> - `agent.vss-agent.vlmBaseUrl=http://nvidia-cosmos3-reasoner:8000` (release-prefixed when `global.useReleaseNamePrefix=true`)
-> - `agent.vss-agent.extraEnv` entry `VLM_MODEL_TYPE=nim` (the chart env list sets `rtvi`; `extraEnv` wins on the same name)
-> - `agent.vss-agent.vlmName` from `curl -sf http://nvidia-cosmos3-reasoner:8000/v1/models` — do not reuse the RT-VLM model id
+> the standalone NIM instead, set `nims.cosmos3.enabled=true` and `rtvi.vss-rtvi-vlm.enabled=false`.
 
 ### With Remote LLM and VLM Endpoints (Option B)
 
@@ -316,22 +310,17 @@ so critic verification and `video_understanding` fail if you leave the VLM point
 own OpenAI-compatible VLM — a self-hosted NIM, a shared service in another namespace, or any other
 OpenAI-compatible API — or use [Option A](#option-a-deploy-with-local-nims) instead.
 
-Set **`nims.enabled=false`** so this chart does not deploy in-cluster NIM workloads. The LLM and the
-VLM are then configured through different keys, because the agent calls the LLM directly but reaches
-the VLM through the RT-VLM proxy:
+Set **`nims.enabled=false`** so this chart does not deploy in-cluster NIM workloads. The VLM is
+reached through the RT-VLM proxy:
 
 | Key | Purpose |
 |-----|---------|
-| `global.vlmBaseUrl` / `global.vlmName` | The remote VLM that RT-VLM forwards to (`VIA_VLM_ENDPOINT`). Overriding only `agent.vss-agent.vlmBaseUrl` leaves the proxy pointed at this file's Cosmos3 default and the critic still fails. |
+| `global.vlmBaseUrl` / `global.vlmName` | The remote VLM that RT-VLM forwards to (`VIA_VLM_ENDPOINT`). |
 
-`configs/vss-agent/config.yml` appends `/v1` to `LLM_BASE_URL` (`nim_llm` / `openai_llm`) and to `VLM_BASE_URL` (`nim_vlm` / `openai_vlm`). Leave the trailing `/v1` off `agent.vss-agent.llmBaseUrl`. That file does not reference `EVAL_LLM_JUDGE_BASE_URL`, so the search agent does not append `/v1` to the judge URL. The benchmark client in `skills/benchmarking/vss-benchmark-vlm-qa/scripts/benchmark_vlm_qa.py` (`judge_completions_url`) keeps an existing `/v1` and adds `/v1` when the root has none, so a judge root with or without `/v1` both reach `/v1/chat/completions`. A URL that already ends in `/v1` is valid for that client and is not valid for `llmBaseUrl`. RT-VLM's `VIA_VLM_ENDPOINT` keeps a `/v1` suffix when `global.vlmBaseUrl` already has one, and adds `/v1` when it does not. The examples below use a root with no trailing `/v1`. Read the model id from each endpoint's `/v1/models` list.
-
-This profile lists the **full** **`agent.vss-agent.env`** block for Search deployments. Search behavior is driven by **`general.front_end.streaming_ingest`** in `configs/vss-agent/config.yml`; the chart wires the agent for remote VLM mode and the default Elasticsearch index **`mdx-embed-filtered-2025-01-01`**. Critic verification is controlled per request with `use_critic`. Override **`agent.vss-agent.elasticsearchUrl`** or **`agent.vss-agent.elasticsearchIndex`** when you need a different Elasticsearch endpoint or index.
+The benchmark client in `skills/benchmarking/vss-benchmark-vlm-qa/scripts/benchmark_vlm_qa.py` (`judge_completions_url`) keeps an existing `/v1` and adds `/v1` when the root has none, so a judge root with or without `/v1` both reach `/v1/chat/completions`. RT-VLM's `VIA_VLM_ENDPOINT` keeps a `/v1` suffix when `global.vlmBaseUrl` already has one, and adds `/v1` when it does not. The examples below use a root with no trailing `/v1`. Read the model id from each endpoint's `/v1/models` list.
 
 ```bash
 
-export LLM_BASE_URL='<REMOTE LLM ENDPOINT>'
-export LLM_MODEL_ID='<MODEL ID YOUR LLM ENDPOINT SERVES>'
 export VLM_BASE_URL='<YOUR OPENAI-COMPATIBLE VLM ENDPOINT>'
 export VLM_MODEL_ID='<MODEL ID YOUR VLM ENDPOINT SERVES>'
 
@@ -340,16 +329,10 @@ helm upgrade --install vss-search ./dev-profile-search \
   -n vss-search --create-namespace \
   --set global.externalHost=vss-search.$NODE_EXTERNAL_IP.nip.io \
   --set global.ngcApiKey=$NGC_CLI_API_KEY \
-  --set agent.vss-agent.apiKeys.nvidia=$NGC_CLI_API_KEY \
   --set global.storageClass=$STORAGE_CLASS \
   --set nims.enabled=false \
-  --set agent.vss-agent.llmName="$LLM_MODEL_ID" \
-  --set agent.vss-agent.llmBaseUrl="$LLM_BASE_URL" \
-  --set agent.vss-agent.evalLlmJudgeName="$LLM_MODEL_ID" \
-  --set agent.vss-agent.evalLlmJudgeBaseUrl="$LLM_BASE_URL" \
   --set global.vlmBaseUrl="$VLM_BASE_URL" \
   --set global.vlmName="$VLM_MODEL_ID" \
-  --set agent.vss-agent.vlmName="$VLM_MODEL_ID" \
   --wait=false
 ```
 
@@ -369,11 +352,15 @@ helm upgrade --install vss-search ./dev-profile-search \
 
 This single chart deploys all application components:
 
-- **Infrastructure**: PostgreSQL, Redis, Phoenix, Kafka
+- **Infrastructure**: PostgreSQL, Redis, Kafka (Phoenix when `infra.phoenix.enabled=true`)
 - **ELK Stack**: Elasticsearch, Kibana, Logstash
 - **VST Pipeline**: Sensor MS, Stream Processing, SDR Envoy, VST Ingress, VST MCP
 - **Search Pipeline**: NVStreamer, RTVI Embed (Cosmos), Search Analytics
-- **Agent Services**: VSS Agent (search mode), VSS UI
+- **UI**: VSS UI
+
+This chart ships no in-stack agent. To chat from the UI through an external agent harness, set
+`vss-agent-ui.agentAdapter.enabled=true` and `vss-agent-ui.agentAdapter.backendUrl=<harness URL>`; the
+chat sidebar turns on with the adapter.
 
 ### Webhook-based ingestion
 
@@ -413,7 +400,6 @@ Its VLM is served in-pod by **`rtvi.vss-rtvi-vlm`** (Cosmos3 checkpoint) in [Opt
 `helm template` and a successful `helm upgrade` do not mean the stack can search. The install examples use `--wait=false`, so Helm returns before workloads are ready. Use `<NAMESPACE>` on every command (the install examples use `vss-search`). `kubectl` otherwise uses the current-context namespace.
 
 ```bash
-kubectl rollout status deployment/vss-agent -n <NAMESPACE>
 kubectl rollout status deployment/vss-agent-ui -n <NAMESPACE>
 kubectl rollout status deployment/vss-rtvi-embed -n <NAMESPACE>
 kubectl get pods,pvc,nimservice -n <NAMESPACE>
@@ -424,12 +410,11 @@ With `global.useReleaseNamePrefix=true`, prefix those Deployment names with `<RE
 
 Then exercise the product, not only the resource list:
 
-1. Open the UI at the URL that matches how you exposed it (Ingress, NodePort, or port-forward). The browser must be calling the agent and VST URLs from the overlay for that mode.
+1. Open the UI at the URL that matches how you exposed it (Ingress, NodePort, or port-forward). The browser must be calling the VST URLs from the overlay for that mode.
 2. Upload a clip on **Video Management**.
-3. Run a search on the **Search** tab.
-4. Run one search with `use_critic` enabled and confirm the critic returns, and one with it disabled.
+3. Run a search with the `vss` CLI (`vss search run embed --query "<text>"`) after `vss configure --base-url <origin>`.
 
-A rollout that never becomes ready, a PVC stuck in `Pending`, or a search that cannot reach the agent is a failed deploy.
+A rollout that never becomes ready, a PVC stuck in `Pending`, or a search that returns an error is a failed deploy.
 
 ## Access the Services
 
@@ -440,16 +425,15 @@ When deployed with `vssIngress.enabled=true` (the default), services are accessi
 | Service           | URL                                                    |
 |-------------------|--------------------------------------------------------|
 | VSS UI (Search)   | `http://vss-search.<NODE_IP>.nip.io`                       |
-| VSS Agent API     | `http://vss-search.<NODE_IP>.nip.io/api`                   |
 | VST API           | `http://vss-search.<NODE_IP>.nip.io/vst/api`               |
 | RT-VLM (OpenAI)   | `http://vss-search.<NODE_IP>.nip.io/rtvi-vlm/v1`           |
 | RT-Embed          | `http://vss-search.<NODE_IP>.nip.io/rtvi-embed/v1`         |
 | RT-CV             | `http://vss-search.<NODE_IP>.nip.io/rtvi-cv/api/v1`        |
-| LLM (NIM, [Option A](#option-a-deploy-with-local-nims) only) | `http://vss-search.<NODE_IP>.nip.io/llm/v1` |
+| LLM (NIM, when `nims.nemotron35.enabled=true`) | `http://vss-search.<NODE_IP>.nip.io/llm/v1` |
 | Elasticsearch     | `http://vss-search.<NODE_IP>.nip.io/elasticsearch`         |
 | NVStreamer HTTP    | `http://streamer.<NODE_IP>.nip.io`                     |
 | Kibana Dashboards | `http://kibana.<NODE_IP>.nip.io`                       |
-| Phoenix Tracing   | `http://vss-search.<NODE_IP>.nip.io/phoenix`           |
+| Phoenix Tracing (when enabled) | `http://vss-search.<NODE_IP>.nip.io/phoenix` |
 
 Replace `<NODE_IP>` with the value of `$NODE_EXTERNAL_IP`. Phoenix is on the main host at `/phoenix`. A separate `phoenix.<NODE_IP>.nip.io` rule is added only when `vssIngress.hosts.phoenix` is set. The Phoenix Deployment sets `PHOENIX_HOST_ROOT_PATH=/phoenix`.
 
@@ -461,37 +445,23 @@ kubectl get ingress -n <NAMESPACE>
 
 ### Access via NodePort
 
-`values-nodeport.yaml` turns Ingress off and sets Service types to NodePort. It does not change the URLs the UI or the agent publish. With the install `--set global.externalHost=vss-search.$NODE_EXTERNAL_IP.nip.io`, the UI still renders `http://vss-search.<NODE_IP>.nip.io/api/v1` on port 80, and agent media and report URLs keep that origin. The NodePort table below is how you reach each Service. Pass this overlay as well so the browser and the agent use those ports. `chatBackendUrl` stays on the in-cluster agent; `chatCompletionUrl` is the browser URL and must not be the only chat setting, because an empty `chatBackendUrl` falls back to it.
+`values-nodeport.yaml` turns Ingress off and sets Service types to NodePort. It does not change the URLs the UI publishes. The NodePort table below is how you reach each Service. Pass this overlay as well so the browser uses those ports.
 
 ```yaml
 global:
   externalScheme: http
   externalHost: "<NODE_IP>"
   kibanaPublicUrl: "http://<NODE_IP>:31560"
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
-    vssAgentExternalUrl: "http://<NODE_IP>:30800"
-    reportsBaseUrl: "http://<NODE_IP>:30800/static/"
-    extraEnv:
-      - name: VST_EXTERNAL_URL
-        value: "http://<NODE_IP>:30888"
 vss-agent-ui:
-  agentApiUrlBase: "http://<NODE_IP>:30800/api/v1"
   viosApiUrl: "http://<NODE_IP>:30888/vst/api"
-  chatCompletionUrl: "http://<NODE_IP>:30800/v1/chat/stream"
-  chatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
-  sidebarChatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
-  websocketChatUrl: "ws://<NODE_IP>:30800/websocket"
   dashboardKibanaBaseUrl: "http://<NODE_IP>:31560"
 ```
 
-`vssAgentExternalUrl` is also the first choice for `VST_EXTERNAL_URL`, so the overlay sets that name again in `extraEnv` on port **30888**. `extraEnv` is applied last and replaces the agent-port value. In-cluster VST calls still use `VST_INTERNAL_URL` (`http://vss-vios-ingress:30888`). The UI uses `viosApiUrl`. Agent and report URLs stay on port **30800**.
+In-cluster VST calls still use `VST_INTERNAL_URL` (`http://vss-vios-ingress:30888`). The UI uses `viosApiUrl`.
 
 | Service           | URL                                    |
 |-------------------|----------------------------------------|
 | VSS UI (Search)   | `http://<NODE_IP>:32300`               |
-| VSS Agent API     | `http://<NODE_IP>:30800/api`           |
 | VST API           | `http://<NODE_IP>:30888/vst/api`       |
 | NVStreamer HTTP    | `http://<NODE_IP>:30900`               |
 | Kibana Dashboards | `http://<NODE_IP>:31560`               |
@@ -508,43 +478,27 @@ When using the default ClusterIP services (no Ingress or NodePort), use `kubectl
 
 These names match the default **`global.useReleaseNamePrefix=false`**. If you set it to **`true`**, prefix service names with **`<RELEASE_NAME>-`**.
 
-Run each forward in its own terminal. Add `-n <NAMESPACE>`. A port-forward does not change the URLs baked into the UI. Set the browser-facing keys to localhost and leave the server-side chat backends on the cluster Service, or the UI server will try to call `localhost` from inside the pod.
+Run each forward in its own terminal. Add `-n <NAMESPACE>`. A port-forward does not change the URLs baked into the UI. Set the browser-facing keys to localhost.
 
 ```yaml
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
-    vssAgentExternalUrl: "http://localhost:8000"
-    reportsBaseUrl: "http://localhost:8000/static/"
-    extraEnv:
-      - name: VST_EXTERNAL_URL
-        value: "http://localhost:30888"
 vss-agent-ui:
-  agentApiUrlBase: "http://localhost:8000/api/v1"
   viosApiUrl: "http://localhost:30888/vst/api"
-  chatCompletionUrl: "http://localhost:8000/v1/chat/stream"
-  chatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
-  sidebarChatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
   dashboardKibanaBaseUrl: "http://localhost:5601"
 global:
   kibanaPublicUrl: "http://localhost:5601"
 ```
 
-`extraEnv` sets `VST_EXTERNAL_URL` to the VST port-forward (`localhost:30888`). `vssAgentExternalUrl` would otherwise copy the agent port `8000` into that variable. Agent and report URLs stay on `8000`.
-
 ```bash
 kubectl port-forward -n <NAMESPACE> svc/vss-agent-ui 3000:3000
-kubectl port-forward -n <NAMESPACE> svc/vss-agent 8000:8000
 kubectl port-forward -n <NAMESPACE> svc/vss-vios-ingress 30888:30888
 kubectl port-forward -n <NAMESPACE> svc/vss-vios-nvstreamer 31000:31000
 kubectl port-forward -n <NAMESPACE> svc/kibana 5601:5601
-kubectl port-forward -n <NAMESPACE> svc/phoenix 6006:6006
+kubectl port-forward -n <NAMESPACE> svc/phoenix 6006:6006   # only when Phoenix is enabled
 ```
 
 | Service           | Port-Forward URL                     |
 |-------------------|--------------------------------------|
 | VSS UI (Search)   | `http://localhost:3000`              |
-| VSS Agent API     | `http://localhost:8000/api`          |
 | VST API           | `http://localhost:30888/vst/api`      |
 | NVStreamer HTTP    | `http://localhost:31000`              |
 | Kibana Dashboards | `http://localhost:5601`              |
@@ -584,11 +538,11 @@ The chart creates a Kubernetes Ingress resource when `vssIngress.enabled=true`. 
 
 When `hosts.main`, `hosts.streamer`, and `hosts.kibana` are empty, they are built as `vss-search.<IP>.nip.io`, `streamer.<IP>.nip.io`, and `kibana.<IP>.nip.io` from `global.externalHost`. `hosts.phoenix` is not. Kibana and streamer hosts are automatic. Phoenix stays on the main host until `hosts.phoenix` is set.
 
-Browser URLs do not follow `vssIngress.hosts.*`. With `agent.vss-agent.vstPublicBaseUseNipIo` left at its default `true`, agent public URLs are built as `http://vss-search.<IP>.nip.io` from `global.externalHost`. The UI uses `global.externalScheme` and `global.externalHost`. Kibana's public URL is `global.kibanaPublicUrl`, or `kibana.<global.externalHost>` when that is empty.
+Browser URLs do not follow `vssIngress.hosts.*`. The UI uses `global.externalScheme` and `global.externalHost`. Kibana's public URL is `global.kibanaPublicUrl`, or `kibana.<global.externalHost>` when that is empty.
 
 ### Custom Ingress Hostnames
 
-Set the Ingress hosts and the public URL keys together. Leaving `global.externalHost` as the bare node IP while only changing `vssIngress.hosts.*` updates the Ingress rules and leaves the UI on `http://<NODE_IP>/api/v1` and the agent on `vss-search.<NODE_IP>.nip.io`.
+Set the Ingress hosts and the public URL keys together. Leaving `global.externalHost` as the bare node IP while only changing `vssIngress.hosts.*` updates the Ingress rules and leaves the UI on `http://<NODE_IP>`.
 
 ```yaml
 global:
@@ -597,9 +551,6 @@ global:
   kibanaPublicUrl: http://kibana.example.com
   ngcApiKey: "<NGC_CLI_API_KEY>"
   storageClass: "<STORAGE_CLASS>"
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
 vssIngress:
   hosts:
     main: vss-search.example.com
@@ -636,9 +587,6 @@ global:
   externalScheme: https
   externalHost: vss-search.example.com
   kibanaPublicUrl: https://kibana.example.com
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
 vssIngress:
   hosts:
     main: vss-search.example.com

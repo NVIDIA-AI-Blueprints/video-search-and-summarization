@@ -18,6 +18,7 @@
 {{- $ingressEnabled := default false (index $vssIngress "enabled") }}
 {{- $mainHost := coalesce (index $vssIngress "host") (index $global "externalHost") "" }}
 {{- $phoenixHost := index $vssIngress "phoenixHost" | default "" | trim }}
+{{- $phoenixEnabled := default false (index (index (.Values.infra | default dict) "phoenix" | default dict) "enabled") }}
 
 =====================================================================
   NVIDIA Metropolis Base Profile - Developer Workflow
@@ -36,9 +37,11 @@ Chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 
   VSS UI:               http://{{ $mainHost }}
   VST API:              http://{{ $mainHost }}/vst/api
+{{- if $phoenixEnabled }}
   Phoenix Tracing Path: http://{{ $mainHost }}/phoenix
 {{- if ne $phoenixHost "" }}
   Phoenix Tracing Host: http://{{ $phoenixHost }}
+{{- end }}
 {{- end }}
 {{- else }}
   Ingress is ENABLED, but no host is configured.
@@ -51,7 +54,9 @@ Chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 
   kubectl port-forward svc/{{ include "vss.subchartFullname" (dict "Values" .Values "Release" .Release "depKey" "vss-agent-ui" "chartName" "vss-agent-ui") }} 3000:3000 -n {{ .Release.Namespace }}
   kubectl port-forward svc/{{ include "vss.subchartFullname" (dict "Values" .Values "Release" .Release "depKey" "vss-vios-ingress" "chartName" "vss-vios-ingress") }} 30888:30888 -n {{ .Release.Namespace }}
+{{- if $phoenixEnabled }}
   kubectl port-forward svc/{{ include "vss.subchartFullname" (dict "Values" .Values "Release" .Release "depKey" "phoenix" "chartName" "phoenix" "subchartValues" (index (.Values.infra | default dict) "phoenix" | default dict)) }} 6006:6006 -n {{ .Release.Namespace }}
+{{- end }}
 {{- end }}
 
 =====================================================================

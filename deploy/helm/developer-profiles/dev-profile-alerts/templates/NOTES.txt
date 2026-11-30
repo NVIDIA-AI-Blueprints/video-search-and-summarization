@@ -22,6 +22,7 @@
 {{- $mainHost := coalesce (index $vssIngress "host") (index $global "externalHost") "" }}
 {{- $kibanaHost := coalesce (index $vssIngress "kibanaHost") (ternary (printf "kibana.%s" $mainHost) "" (ne $mainHost "")) }}
 {{- $phoenixHost := index $vssIngress "phoenixHost" | default "" | trim }}
+{{- $phoenixEnabled := default false (index (index (.Values.infra | default dict) "phoenix" | default dict) "enabled") }}
 {{- $streamerHost := coalesce (index $vssIngress "streamerHost") (ternary (printf "streamer.%s" $mainHost) "" (ne $mainHost "")) }}
 
 =====================================================================
@@ -45,9 +46,11 @@ Profile Mode: {{ $modeDisplay }}
 {{- if ne $kibanaHost "" }}
   Kibana Dashboards:    http://{{ $kibanaHost }}
 {{- end }}
+{{- if $phoenixEnabled }}
   Phoenix Tracing Path: http://{{ $mainHost }}/phoenix
 {{- if ne $phoenixHost "" }}
   Phoenix Tracing Host: http://{{ $phoenixHost }}
+{{- end }}
 {{- end }}
 {{- if ne $streamerHost "" }}
   NVStreamer HTTP:      http://{{ $streamerHost }}

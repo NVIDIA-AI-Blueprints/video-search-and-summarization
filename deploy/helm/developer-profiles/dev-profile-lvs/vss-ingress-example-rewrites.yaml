@@ -40,8 +40,6 @@ metadata:
       /rtvi-vlm /
       /lvs/(.*) /\1
       /lvs /
-      /phoenix/(.*) /\1
-      /phoenix /
       /llm/(.*) /\1
       /llm /
 spec:
@@ -78,13 +76,6 @@ spec:
             name: <RELEASE_NAME>-vss-summarization
             port:
               number: 38111
-      - path: /phoenix
-        pathType: Prefix
-        backend:
-          service:
-            name: <RELEASE_NAME>-phoenix
-            port:
-              number: 6006
       # Only present when this profile runs its own LLM NIM (nims.nemotron35).
       # Point a hosted-LLM deployment at the provider directly and drop this
       # route rather than mounting it at a Service that does not exist.

@@ -310,7 +310,7 @@ Use the table below for additional keys. Order follows **`values.yaml`**. **`ngc
 | **`vios.vstStorage.vstData`** | **`size`:** **10Gi**, **`storageClass`:** **`""`** | Claim size for the shared **VST data** volume. Leave **`storageClass`** empty to inherit **`global.storageClass`**; set it only if this volume needs a different class than the rest of the chart. |
 | **`vios.vstStorage.vstVideo`** | **`size`:** **20Gi**, **`storageClass`:** **`""`** | Claim size for the shared **VST video** volume; same **`storageClass`** rules as **`vstData`**. |
 | **`vios.vstStorage.streamerVideos`** | **`size`:** **20Gi**, **`storageClass`:** **`""`** | Claim size for the shared **streamer upload** video volume; same **`storageClass`** rules as **`vstData`**. |
-| **`infra.phoenix.enabled`** | **`true`** | Set **`false`** to disable Phoenix ( **`infra`** subchart). |
+| **`infra.phoenix.enabled`** | **`false`** | Set **`true`** to deploy Phoenix ( **`infra`** subchart). |
 | **`infra.redis.enabled`** | **`true`** | Set **`false`** to disable Redis. |
 | **`vios.enabled`** | **`true`** | Master switch for the **`vios`** umbrella (all bundled **`vss-vios-*`** subcharts). Set **`false`** to omit the entire VST microservice stack from the release. |
 | **`vios.vss-vios-postgres.enabled`** | **`true`** | Set **`false`** to disable centralized DB. Storage sizing/class: subchart **`values.yaml`** or overrides under **`vios.vss-vios-postgres`**. |
@@ -511,7 +511,7 @@ The chart can create a Kubernetes **`Ingress`** (**`templates/vss-ingress.yaml`*
 
 - **`Ingress`** **`<RELEASE_NAME>-vss-ingress`** in the release namespace.
 - **`spec.ingressClassName`**: **`vssIngress.ingressClassName`** (default **`haproxy`**).
-- Main host, when the matching backend is deployed: **`/`**, **`/api/chat`**, **`/api/agent`**, **`/api/vss-chat`**, **`/api/proxy`** → **vss-agent-ui**; **`/api`**, **`/chat`**, **`/websocket`**, **`/static`**, **`/docs`**, **`/redoc`**, **`/generate`**, **`/openapi.json`** → **vss-agent**; **`/vst`** and **`/storage`** → **vss-vios-ingress**; **`/lvs`** → **vss-summarization** (readiness through the Ingress is **`/lvs/v1/ready`**); **`/rtvi-vlm`** → **vss-rtvi-vlm**; **`/llm`** → the in-cluster Nemotron NIM when enabled; **`/elasticsearch`** when Elasticsearch is enabled; **`/phoenix`** on this same host when Phoenix is enabled. HAProxy strips the prefixes that the [canonical route table](../../services/common/README.md) marks for rewrite.
+- Main host, when the matching backend is deployed: **`/`**, **`/api/chat`**, **`/api/agent`**, **`/api/vss-chat`**, **`/api/proxy`** → **vss-agent-ui**; **`/vst`** and **`/storage`** → **vss-vios-ingress**; **`/lvs`** → **vss-summarization** (readiness through the Ingress is **`/lvs/v1/ready`**); **`/rtvi-vlm`** → **vss-rtvi-vlm**; **`/llm`** → the in-cluster Nemotron NIM when enabled; **`/elasticsearch`** when Elasticsearch is enabled; **`/phoenix`** on this same host when Phoenix is enabled. HAProxy strips the prefixes that the [canonical route table](../../services/common/README.md) marks for rewrite.
 - If **Kibana** is enabled: host **`kibana.<main-host>`** (or **`vssIngress.kibanaHost`**) → **Kibana** (**`vssIngress.kibanaPort`**).
 - If **`vssIngress.phoenixHost`** is set: that host → **Phoenix**. Leaving it empty does not create **`phoenix.<main-host>`**.
 - If **VIOS** and **NVStreamer** are enabled: host **`streamer.<main-host>`** (or **`vssIngress.streamerHost`**) → **NVStreamer** HTTP (**`vios.vss-vios-nvstreamer.service.port`**, default **`31000`**).
