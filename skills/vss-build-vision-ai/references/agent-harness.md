@@ -244,10 +244,13 @@ through step 4, then
 [verify and point the sandbox at VSS](../../../services/openshell/README.md#5-verify-and-point-the-sandbox-at-vss).
 This section says only what a *build* changes about them.
 
-**OpenShell v0.1.6 idempotency:** `profile import` or `provider create` may
-report already-exists on a shared host — run `openshell provider update
-"$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait`. Before `sandbox
-create` on an approved replacement name, `openshell sandbox delete` first.
+**OpenShell v0.1.6 idempotency:** `profile import` may report already-exists on
+a shared host. If `provider create` reports already-exists, reuse it unchanged
+when the key matches, create a build-scoped provider (`--name
+"<build>-$HARNESS_PROVIDER" --type "$HARNESS_PROVIDER"` and pass that name to
+`--provider`), or get explicit approval before `openshell provider update`.
+Before `sandbox create` on an approved replacement name, `openshell sandbox
+delete` first.
 
 **Explicit NemoClaw evaluation requests:** only when the caller's prompt
 explicitly asks to attach **NemoClaw** (for example, operational Harbor
@@ -300,19 +303,36 @@ checkout:
 ```bash
 REPO="$(git rev-parse --show-toplevel)"
 SRC="$REPO/_builds/<name>/harness-src"
-git -C "$REPO" fetch -q origin "$REF" && git -C "$REPO" worktree add -q --detach "$SRC" FETCH_HEAD
-grep -q '^COPY \.hermes/plugin ' "$SRC/.hermes/Dockerfile" 2>/dev/null || {
-  echo "$REF predates the OpenShell harness image; no sandbox can be built from it" >&2
-  git -C "$REPO" worktree remove "$SRC"; false; }
-VERSION="$(cd "$SRC/libs/vss/cli" && uvx --with hatch-vcs hatch version)"
-HARNESS_IMAGE="openshell-hermes-vss:${VERSION//+/-}-from-source"
-rc=0
-docker build -f "$SRC/.hermes/Dockerfile" \
-  ${HERMES_REF:+--build-arg HERMES_REF="$HERMES_REF"} \
-  --build-arg VSS_PACKAGE_VERSION="$VERSION" \
-  -t "$HARNESS_IMAGE" "$SRC" || rc=$?
-git -C "$REPO" worktree remove "$SRC"
-(exit "$rc")
+unset HARNESS_IMAGE
+git -C "$REPO" worktree remove --force "$SRC" 2>/dev/null || true
+if [ ! -e "$SRC" ] \
+  && git -C "$REPO" fetch -q origin "$REF" \
+  && EXPECTED_SHA="$(git -C "$REPO" rev-parse FETCH_HEAD)" \
+  && git -C "$REPO" worktree add -q --detach "$SRC" "$EXPECTED_SHA" \
+  && [ "$(git -C "$SRC" rev-parse HEAD)" = "$EXPECTED_SHA" ]; then
+  rc=0
+  if ! grep -q '^COPY \.hermes/plugin ' "$SRC/.hermes/Dockerfile" 2>/dev/null; then
+    echo "$REF predates the OpenShell harness image; no sandbox can be built from it" >&2
+    rc=1
+  elif VERSION="$(cd "$SRC/libs/vss/cli" && uvx --with hatch-vcs hatch version)"; then
+    IMG="openshell-hermes-vss:${VERSION//+/-}-from-source"
+    if docker build -f "$SRC/.hermes/Dockerfile" \
+      ${HERMES_REF:+--build-arg HERMES_REF="$HERMES_REF"} \
+      --build-arg VSS_PACKAGE_VERSION="$VERSION" \
+      -t "$IMG" "$SRC"; then
+      HARNESS_IMAGE="$IMG"
+    else
+      rc=$?
+    fi
+  else
+    rc=$?
+  fi
+  git -C "$REPO" worktree remove --force "$SRC" || [ "$rc" -ne 0 ] || rc=$?
+  (exit "$rc")
+else
+  echo "Failed to check out clean worktree for $REF at $SRC" >&2
+  false
+fi
 ```
 
 Both the Dockerfile and the context come from the worktree, so the ref builds
