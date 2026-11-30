@@ -76,70 +76,9 @@
 | EasternJournalist/pipeline | 866f059d2a05cde05e4a52211ec5051fd5f276d6 | MIT |
 | ruamel.yaml | 0.19.1 or later | MIT |
 | httpx | 0.27.0 or later | BSD 3-Clause |
-| MoGe source code | MoGe-2 API | MIT; bundled DINOv2 code under Apache 2.0 |
-| MoGe-2 ViT-L checkpoint | Ruicheng/moge-2-vitl | MIT (declared by model repository) |
-| DINOv2 (bundled with MoGe) | Upstream bundled component | Apache 2.0 |
-
-## MoGe Third-Party Attribution
-
-### MoGe source code
-
-- Source: https://github.com/microsoft/MoGe
-- Upstream license: https://github.com/microsoft/MoGe/blob/main/LICENSE
-- License: MIT, except for the bundled DINOv2 code identified below.
-- Copyright (c) Microsoft Corporation.
-
-AMC imports `MoGeModel` from `moge.model.v2` and uses its predicted camera
-intrinsics to estimate focal length. MoGe source is fetched into the container
-during model setup when enabled; it is not vendored in the VSS repository.
-AMC does not train or fine-tune this model.
-
-### MoGe-2 ViT-L checkpoint
-
-- Model repository: https://huggingface.co/Ruicheng/moge-2-vitl
-- License declaration: https://huggingface.co/Ruicheng/moge-2-vitl/blob/main/README.md
-- Declared license: MIT. The model repository declares `license: mit` in its
-  metadata and does not provide a separate license file.
-
-The checkpoint is downloaded from the model repository during setup or supplied
-locally by the user. AMC prefers `models/moge/model.pt` when present. Checkpoint
-weights are not committed to the VSS repository.
-
-### DINOv2 code bundled with MoGe
-
-- Source: https://github.com/microsoft/MoGe/tree/main/moge/model/modules/dinov2
-- Copyright (c) Meta Platforms, Inc. and affiliates.
-- License: Apache License, Version 2.0, as stated in the bundled source headers
-  and reproduced in the upstream MoGe license file.
-
-The full Apache License, Version 2.0 text is reproduced in the Apache License
-section below. The MIT notice for MoGe source follows.
-
-<details>
-<summary>MoGe - MIT License</summary>
-
-```
-MIT License
-
-    Copyright (c) Microsoft Corporation.
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the "Software"), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
-    The above copyright notice and this permission notice shall be included in all
-    copies or substantial portions of the Software.
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-    SOFTWARE
-```
-
-</details>
+| [MoGe source code](https://github.com/microsoft/MoGe) | MoGe-2 API | [MIT](https://github.com/microsoft/MoGe/blob/main/LICENSE); bundled DINOv2 code under Apache 2.0 |
+| [MoGe-2 ViT-L checkpoint](https://huggingface.co/Ruicheng/moge-2-vitl) | Ruicheng/moge-2-vitl | [MIT](https://huggingface.co/Ruicheng/moge-2-vitl/blob/main/README.md) (declared by model repository) |
+| [DINOv2 (bundled with MoGe)](https://github.com/microsoft/MoGe/tree/main/moge/model/modules/dinov2) | Upstream bundled component | Apache 2.0 |
 
 ## Licenses
 
@@ -147,6 +86,9 @@ MIT License
 <summary>Apache License</summary>
 
 ```
+── DINOv2 (bundled with MoGe) ────────────────────────────────────────────────────
+    Copyright (c) Meta Platforms, Inc. and affiliates.
+
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -752,6 +694,12 @@ The following packages are licensed under MIT:
 
 ── lu-vp-detect ─────────────────────────────────────────────────────────────────────
     Copyright (c) 2019 Raymond Phan
+
+── MoGe source code ─────────────────────────────────────────────────────────────────
+    Copyright (c) Microsoft Corporation.
+
+── MoGe-2 ViT-L checkpoint ───────────────────────────────────────────────────────────
+    MIT (declared by model repository)
 
 ── plotly ───────────────────────────────────────────────────────────────────────────
     Copyright (c) 2016-2024 Plotly Technologies Inc.
