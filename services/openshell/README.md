@@ -74,14 +74,16 @@ docker build -f .hermes/Dockerfile \
   -t "$HARNESS_IMAGE" .
 ```
 
-To use a published GHCR build instead, set `HARNESS_IMAGE="ghcr.io/nvidia-ai-blueprints/video-search-and-summarization/openshell-hermes-vss:<tag>"` and `docker pull "$HARNESS_IMAGE"`.
+To use a published GHCR build instead, set `HARNESS_IMAGE="ghcr.io/nvidia-ai-blueprints/vss/openshell-hermes-vss:<tag>"` and `docker pull "$HARNESS_IMAGE"`.
 
 ### 4. Register the inference provider and create the sandbox
 
 `HARNESS_PROVIDER` selects `services/openshell/providers/<HARNESS_PROVIDER>-profile.yaml`:
-- `agent-inference` (default) — `inference-api.nvidia.com:443` (`https://inference-api.nvidia.com/v1`)
-- `agent-inference-build` — `integrate.api.nvidia.com:443` (`https://integrate.api.nvidia.com/v1`)
+- `agent-inference` (default) — `inference-api.nvidia.com:443` (`https://inference-api.nvidia.com/v1`, NVIDIA-internal; outside NVIDIA, set `HARNESS_PROVIDER=agent-inference-build` with `HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1` and a `build.nvidia.com` `HARNESS_MODEL`, or use `agent-inference-local`)
+- `agent-inference-build` — `integrate.api.nvidia.com:443` (`https://integrate.api.nvidia.com/v1`, `nvapi-…` key)
 - `agent-inference-local` — `host.openshell.internal:8000` / `:11434` (host-local NIM, vLLM, or Ollama; still requires a non-empty placeholder `HARNESS_API_KEY=not-used`)
+
+For any other OpenAI-compatible host or local port (such as a build's own NIM on `:30081`), add an endpoint entry to a copy of the matching profile YAML before importing it.
 
 ```bash
 openshell profile import -f "services/openshell/providers/$HARNESS_PROVIDER-profile.yaml"
@@ -128,7 +130,7 @@ openshell sandbox exec -n hermes -- vss configure check
 openshell sandbox exec -n hermes -- vss-hermes-sync
 ```
 
-To copy a host video file into the sandbox workspace, run `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`.
+To copy a host video file into the sandbox workspace, run `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`. Changing `VSS_PUBLIC_URL` away from `http://host.openshell.internal:7777` also requires updating the `vss-backend` endpoint in `.hermes/policy.yaml`.
 
 ## Optional: Connect the VSS Web UI Chat
 
@@ -170,10 +172,15 @@ For a build not yet started, place `VSS_AGENT_ADAPTER_ENABLED=true`, `VSS_AGENT_
 
 ## Changing Key, Model, or Endpoint
 
-Edit `harness.env` at the repo root and reload:
+Edit `harness.env` at the repo root and reload (preserving the running sandbox's provider unless `harness.env` overrides `HARNESS_PROVIDER`):
 
 ```bash
-set -a; . deploy/docker/services/openshell/openshell.env; [ ! -f harness.env ] || . ./harness.env; set +a
+RUNNING_PROVIDER="$(openshell sandbox get hermes -o json 2>/dev/null |
+  jq -er '.policy.network_policies | keys[] | select(startswith("_provider_")) |
+    sub("^_provider_"; "") | gsub("_"; "-")' 2>/dev/null || true)"
+set -a; . deploy/docker/services/openshell/openshell.env
+[ -z "$RUNNING_PROVIDER" ] || HARNESS_PROVIDER="$RUNNING_PROVIDER"
+[ ! -f harness.env ] || . ./harness.env; set +a
 ```
 
 - **Key only** (preserves `/sandbox` and `API_SERVER_KEY`; restart any `openshell forward` afterwards):
@@ -209,11 +216,13 @@ set -a; . deploy/docker/services/openshell/openshell.env; [ ! -f harness.env ] |
 Delete sandboxes through `openshell` **before** running `dev-profile.sh down` or `docker compose down -v` (sandbox containers are gateway siblings, and `-v` wipes `openshell-data` along with sealed provider keys):
 
 ```bash
-openshell forward stop 8642 hermes 2>/dev/null || true
-openshell sandbox delete hermes
-# Only if no other sandboxes share this gateway (check: openshell sandbox list --all-workspaces):
-openshell provider delete "$HARNESS_PROVIDER"
-openshell gateway remove "${GW:-openshell-gateway}"
-docker compose --env-file deploy/docker/services/openshell/openshell.env \
-  -f deploy/docker/services/openshell/compose.yml --profile openshell stop
+set -a; . deploy/docker/services/openshell/openshell.env; [ ! -f harness.env ] || . ./harness.env; set +a
+GW=$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep {print $(NF-4)}')
+openshell forward stop 8642 hermes ${GW:+-g "$GW"} 2>/dev/null || true
+openshell sandbox delete hermes ${GW:+-g "$GW"}
+# Uncomment only if no other sandboxes share this gateway (check: openshell sandbox list):
+# openshell provider delete "$HARNESS_PROVIDER" ${GW:+-g "$GW"}
+# [ -z "$GW" ] || openshell gateway remove "$GW"
+# docker compose --env-file deploy/docker/services/openshell/openshell.env \
+#   -f deploy/docker/services/openshell/compose.yml --profile openshell stop
 ```

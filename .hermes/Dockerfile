@@ -112,6 +112,9 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     && /usr/bin/python3.13 -m py_compile /opt/hermes/plugins/vss/__init__.py \
     && HERMES_HOME=/sandbox/.hermes /opt/hermes/.venv/bin/python -I -c \
         'from hermes_cli.plugins import discover_plugins; from tools.registry import registry; discover_plugins(); fn = registry.get_definitions({"vss_cli"})[0]["function"]; assert sorted(fn.get("parameters", {}).get("properties", {})) == ["args", "cwd", "timeoutSec"], fn' \
+    && HERMES_HOME=/sandbox/.hermes PYTHONPATH=/opt/hermes /opt/hermes/.venv/bin/python -I -c \
+        'from tools.skills_sync import sync_skills; sync_skills(quiet=True)' \
+    && test -f /sandbox/.hermes/skills/.bundled_manifest \
     && cp /opt/vss-assets/workspace/*.md /sandbox/ \
     && chown -R sandbox:sandbox /sandbox \
     && chmod -R a+rX /opt/vss-skills /opt/hermes/skills/vss /opt/hermes/plugins/vss \

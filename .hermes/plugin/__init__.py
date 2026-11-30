@@ -28,7 +28,7 @@ _FUNCTION_SCHEMA = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    'Arguments after `vss`, one per element, for example '
+                    "Arguments after `vss`, one per element, for example "
                     '["summarize", "--help"] or ["ask", "--file", "clip.mp4", "what happens?"].'
                 ),
             },
@@ -71,24 +71,42 @@ def _reply(
     truncated: bool = False,
 ) -> str:
     # Hermes tool handlers must return str (or multimodal envelope), not dict.
-    return json.dumps({
-        "command": command,
-        "exitCode": exit_code,
-        "signal": signal,
-        "timedOut": timed_out,
-        "stdout": stdout,
-        "stderr": stderr,
-        "truncated": truncated,
-    })
+    return json.dumps(
+        {
+            "command": command,
+            "exitCode": exit_code,
+            "signal": signal,
+            "timedOut": timed_out,
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": truncated,
+        }
+    )
+
+
+def _resolve_timeout(explicit: Any) -> int:
+    for candidate in (explicit, os.environ.get("VSS_CLI_DEFAULT_TIMEOUT_SEC")):
+        if candidate is None or candidate == "" or isinstance(candidate, bool):
+            continue
+        try:
+            parsed = int(candidate)
+        except (TypeError, ValueError):
+            continue
+        if parsed >= 1:
+            return parsed
+    return _DEFAULT_TIMEOUT_SEC
 
 
 def vss_cli_tool(args: dict, **_kw: Any) -> str:
-    argv = args.get("args") or []
-    cwd: str | None = args.get("cwd")
-    timeout_sec = args.get("timeoutSec") or int(
-        os.environ.get("VSS_CLI_DEFAULT_TIMEOUT_SEC", _DEFAULT_TIMEOUT_SEC)
+    raw_argv = args.get("args") or []
+    argv = (
+        [str(item) for item in raw_argv]
+        if isinstance(raw_argv, (list, tuple))
+        else [str(raw_argv)]
     )
-    bin_path = os.environ.get("VSS_BIN", "/usr/local/bin/vss")
+    cwd: str | None = args.get("cwd")
+    timeout_sec = _resolve_timeout(args.get("timeoutSec"))
+    bin_path = os.environ.get("VSS_BIN") or "/usr/local/bin/vss"
     command = " ".join([bin_path, *argv])
 
     try:
@@ -99,6 +117,7 @@ def vss_cli_tool(args: dict, **_kw: Any) -> str:
             capture_output=True,
             text=True,
             shell=False,
+            check=False,
         )
         out, out_trunc = _clip(proc.stdout or "")
         err, err_trunc = _clip(proc.stderr or "")
