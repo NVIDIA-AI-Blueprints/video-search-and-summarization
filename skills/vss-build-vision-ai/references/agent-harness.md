@@ -307,7 +307,7 @@ unset HARNESS_IMAGE
 git -C "$REPO" worktree remove --force "$SRC" 2>/dev/null || true
 if [ ! -e "$SRC" ] \
   && git -C "$REPO" fetch -q origin "$REF" \
-  && EXPECTED_SHA="$(git -C "$REPO" rev-parse FETCH_HEAD)" \
+  && EXPECTED_SHA="$(git -C "$REPO" rev-parse --verify 'FETCH_HEAD^{commit}')" \
   && git -C "$REPO" worktree add -q --detach "$SRC" "$EXPECTED_SHA" \
   && [ "$(git -C "$SRC" rev-parse HEAD)" = "$EXPECTED_SHA" ]; then
   rc=0
