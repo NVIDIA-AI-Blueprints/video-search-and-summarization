@@ -89,10 +89,9 @@ This step is needed to pull AutoMagicCalib and DeepStream docker images.
 3. Generate an API key following the instructions
 4. Log in to the NGC docker registry:
 ```bash
-docker login nvcr.io
-Username: "$oauthtoken"
-Password: "YOUR_NGC_API_KEY"
+docker login nvcr.io --username '$oauthtoken'
 ```
+When prompted, enter your NGC API key.
 
 ### Scripts Setup
 Clone the repo to your local directory
