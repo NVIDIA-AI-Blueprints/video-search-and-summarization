@@ -67,6 +67,7 @@ from vss_cli.group import CommandGroup
 from vss_cli.group import Context
 from vss_cli.group import InvalidInput
 from vss_cli.group import Result
+from vss_core.relay import relay_headers
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -112,7 +113,7 @@ def _default_model(deployment: config_mod.Deployment) -> str:
 
 def _vlm_headers() -> dict[str, str]:
     """Request headers, with ``VSS_VLM_API_KEY`` as a Bearer token when set."""
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **relay_headers()}
     key = config_mod.vlm_api_key()
     if key:
         headers["Authorization"] = f"Bearer {key}"
@@ -1032,6 +1033,9 @@ class VlmGroup(CommandGroup):
             "answer": answer,
             "model": completion.get("model") or model,
         }
+        for key in ("frame_times", "frame_count", "frame_time_origin"):
+            if completion.get(key) is not None:
+                body[key] = completion[key]
         body["intent"] = inputs.intent
 
         # Point call: write the terminal record once.

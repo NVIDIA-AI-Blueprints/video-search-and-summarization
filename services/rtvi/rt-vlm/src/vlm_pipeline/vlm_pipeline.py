@@ -37,6 +37,7 @@ from api_models.embeddings import TextEmbeddingsQuery
 from common.chunk_info import ChunkInfo
 from common.health_status import HealthStatus
 from common.logger import LOG_STATUS_LEVEL, logger
+from common.relay import batch_generation_config
 from common.service_exception import ServiceException
 from models.base_vlm_model import VlmGenerationConfig, VlmModelOutput
 from models.dynamic_model_loader import DynamicModelLoader, load_model
@@ -330,6 +331,8 @@ class VlmRequestParams:
             )
 
         # Create VlmGenerationConfig instance with provided values
+        if vlm_query._forward_headers:
+            config_kwargs["forward_headers"] = dict(vlm_query._forward_headers)
         params.vlm_generation_config = VlmGenerationConfig(**config_kwargs)
         params.stream = vlm_query.stream if hasattr(vlm_query, "stream") else False
         return params
@@ -1390,6 +1393,7 @@ class VlmProcess(ProcessBase):
 
         # Use model classes directly instead of context classes
         ctx = self._model
+        generation_config = batch_generation_config(request_params)
 
         frames = kwargs.pop("frames", None)
         frame_times = kwargs.pop("frame_times", [[]] * len(chunk))
@@ -1474,7 +1478,7 @@ class VlmProcess(ProcessBase):
                     try:
                         async for delta in ctx.generate_text_only_stream(
                             messages=messages,
-                            generation_config=request_params[0].vlm_generation_config,
+                            generation_config=generation_config,
                         ):
                             token_count += 1
                             self._token_stream_queue.put(
@@ -1507,13 +1511,13 @@ class VlmProcess(ProcessBase):
                     chunks=chunk,
                     video_frames=frames,
                     video_frames_times=frame_times,
-                    generation_config=request_params[0].vlm_generation_config,
+                    generation_config=generation_config,
                 )
             else:
                 try:
                     vlm_output_batch = ctx.generate_text_only(
                         messages=messages,
-                        generation_config=request_params[0].vlm_generation_config,
+                        generation_config=generation_config,
                     )
                 except NotImplementedError:
                     vlm_output_batch = ctx.generate(
@@ -1521,7 +1525,7 @@ class VlmProcess(ProcessBase):
                         chunks=chunk,
                         video_frames=frames,
                         video_frames_times=frame_times,
-                        generation_config=request_params[0].vlm_generation_config,
+                        generation_config=generation_config,
                     )
         else:
             vlm_output_batch = ctx.generate(
@@ -1529,7 +1533,7 @@ class VlmProcess(ProcessBase):
                 chunks=chunk,
                 video_frames=frames,
                 video_frames_times=frame_times,
-                generation_config=request_params[0].vlm_generation_config,
+                generation_config=generation_config,
                 audio_frames=audio_frames,
                 is_live_stream=bool(kwargs.get("is_live_stream", [False])[0]),
             )
@@ -2276,8 +2280,12 @@ class VlmPipeline:
                 chunk_result.vlm_end_time = item.get("vlm_end_time", 0)
                 chunk_result.asr_start_time = item.get("asr_start_time", 0)
                 chunk_result.asr_end_time = item.get("asr_end_time", 0)
-                chunk_result.frame_times = item.get("frame_times", [])
-
+                submitted = getattr(
+                    chunk_result.vlm_model_output, "submitted_frame_times", None
+                )
+                chunk_result.frame_times = (
+                    submitted if submitted is not None else item.get("frame_times", [])
+                )
 
             if item.get("is_live_stream", False):
                 if chunk_result.vlm_end_time and chunk_result.vlm_end_time - (
