@@ -74,6 +74,53 @@ def _completion(answer: str = "I see a forklift in aisle 3.") -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    ("run", "trial", "valid"),
+    [
+        ("run-1", "trial_2.3", True),
+        ("a" * 255, "b", True),
+        (None, "trial", False),
+        ("run", None, False),
+        ("a/b", "trial", False),
+        ("a b", "trial", False),
+        (".run", "trial", False),
+        ("a" * 256, "trial", False),
+        ("run", "a\n", False),
+    ],
+)
+def test_vlm_relay_headers_are_paired_and_validated(monkeypatch, run, trial, valid):
+    from vss_cli.vlm.group import _vlm_headers
+
+    for name, value in (("VSS_RELAY_RUN", run), ("VSS_RELAY_TRIAL", trial)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("VSS_VLM_API_KEY", "test-key")
+    expected = {"Content-Type": "application/json", "Authorization": "Bearer test-key"}
+    if valid:
+        expected.update({"X-Relay-Run": run, "X-Relay-Trial": trial})
+    assert _vlm_headers() == expected
+
+
+@pytest.mark.parametrize(
+    "metadata", [{}, {"frame_times": [0.1, 1.2], "frame_count": 2, "frame_time_origin": "submitted_media_pts"}]
+)
+def test_run_preserves_optional_frame_metadata(configured, monkeypatch, metadata):
+    from vss_cli.group import Context
+    from vss_cli.vlm.group import VlmGroup
+
+    completion = {**_completion(), **metadata}
+    monkeypatch.setattr(httpx, "post", _fake_post(httpx.Response(200, json=completion)))
+    ctx = Context(deployment=configured)
+    ctx.extra = {"no_persist": True}
+    result = VlmGroup().run("", VlmInput(prompt="What?", media_url="http://h/clip.mp4"), ctx)
+    assert result.exit == Exit.SUCCESS
+    for name in ("frame_times", "frame_count", "frame_time_origin"):
+        assert (name in result.body) == (name in metadata)
+        if name in metadata:
+            assert result.body[name] == metadata[name]
+
+
 def _fake_post(response: Any) -> Any:
     """Return a callable that patches httpx.post with a fixed response."""
     if isinstance(response, Exception):

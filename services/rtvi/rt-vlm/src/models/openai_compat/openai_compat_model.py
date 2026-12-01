@@ -894,6 +894,7 @@ class CompOpenAIModel(BaseVlmModel):
         self._model = None
         self._client = None
         self._endpoint = ""
+        self._forward_headers_warning_logged = False
 
         self.init_gpt_4()
         # Overwrite environment with final selected endpoint
@@ -961,6 +962,17 @@ class CompOpenAIModel(BaseVlmModel):
             height=0,
         )
 
+    def _check_forward_headers(self, config):
+        if (
+            config.forward_headers
+            and self._model
+            and not getattr(self, "_forward_headers_warning_logged", False)
+        ):
+            logger.debug(
+                "Relay header forwarding is not supported by the LangChain transport"
+            )
+            self._forward_headers_warning_logged = True
+
     def _generate_sync(
         self,
         query: str,
@@ -992,6 +1004,7 @@ class CompOpenAIModel(BaseVlmModel):
 
         # Get generation config with defaults
         config = generation_config or VlmGenerationConfig()
+        self._check_forward_headers(config)
 
         # Set the seed
         numpy.random.seed(config.seed)
@@ -1008,6 +1021,7 @@ class CompOpenAIModel(BaseVlmModel):
             is_single_image = int(len(video_frames_times_)) == 1
             num_of_frames_in_one_chunk = int(len(video_frames_times_))
             video_list = []
+            submitted_frame_times = list(video_frames_times_)
             fps = None
             mp4_duration = None
             nim_duration = None
@@ -1066,6 +1080,7 @@ class CompOpenAIModel(BaseVlmModel):
                             num_of_frames_in_one_chunk,
                         )
                     video_list = []
+                    submitted_frame_times = []
                     for j in frame_indices:
                         try:
                             b64 = tensor_to_base64_jpeg(video_frames[tidx], j)
@@ -1078,6 +1093,7 @@ class CompOpenAIModel(BaseVlmModel):
                                     },
                                 }
                             )
+                            submitted_frame_times.append(video_frames_times_[j])
                         except (ValueError, Exception) as e:
                             logger.warning(
                                 "Failed to encode frame %d of chunk %d as JPEG: %s",
@@ -1090,10 +1106,13 @@ class CompOpenAIModel(BaseVlmModel):
             string_timestamp = ""
             time_format_str = ""
 
-            for j in range(num_of_frames_in_one_chunk):
+            prompt_frame_times = (
+                submitted_frame_times if config.forward_headers else video_frames_times_
+            )
+            for frame_time in prompt_frame_times:
                 if chunks:
-                    if tidx <= len(chunks):
-                        string_timestamp = chunks[tidx].get_timestamp(video_frames_times_[j])
+                    if tidx < len(chunks):
+                        string_timestamp = chunks[tidx].get_timestamp(frame_time)
                         if not time_format_str:
                             if chunks[tidx].file.startswith("rtsp://"):
                                 time_format_str = " at timestamps in RFC3339 format"
@@ -1101,24 +1120,24 @@ class CompOpenAIModel(BaseVlmModel):
                                 time_format_str = " at timestamps in seconds"
                     else:
                         logger.error("Chunk ID going out of chunk size")
-                        string_timestamp = str(video_frames_times_[j])
+                        string_timestamp = str(frame_time)
                         time_format_str = " at timestamps in seconds"
                 else:
-                    string_timestamp = str(video_frames_times_[j])
+                    string_timestamp = str(frame_time)
                     time_format_str = " at timestamps in seconds"
 
                 string_of_times += "<" + string_timestamp + "> "
 
-            if video_frames_times_ and len(video_frames_times_) > 0 and is_remote_video_input:
+            if prompt_frame_times and len(prompt_frame_times) > 0 and is_remote_video_input:
                 first_ts = (
-                    chunks[tidx].get_timestamp(video_frames_times_[0])
+                    chunks[tidx].get_timestamp(prompt_frame_times[0])
                     if chunks
-                    else str(video_frames_times_[0])
+                    else str(prompt_frame_times[0])
                 )
                 last_ts = (
-                    chunks[tidx].get_timestamp(video_frames_times_[-1])
+                    chunks[tidx].get_timestamp(prompt_frame_times[-1])
                     if chunks
-                    else str(video_frames_times_[-1])
+                    else str(prompt_frame_times[-1])
                 )
                 frame_mapping = (
                     f"Frame 1 corresponds to timestamp {first_ts} seconds, "
@@ -1204,6 +1223,11 @@ class CompOpenAIModel(BaseVlmModel):
                             output_tokens = getattr(response_obj.usage_metadata, "output_tokens", 0)
                     elif self._client:
                         resp = self._client.chat.completions.create(
+                            **(
+                                {"extra_headers": config.forward_headers}
+                                if config.forward_headers
+                                else {}
+                            ),
                             model=self._model_name,
                             messages=messages,
                             **token_kwargs,
@@ -1274,6 +1298,7 @@ class CompOpenAIModel(BaseVlmModel):
                         input_tokens=input_tokens,
                         output_tokens=output_tokens,
                         reasoning_description=reasoning_description,
+                        submitted_frame_times=submitted_frame_times,
                     )
                 )
         return model_outputs
@@ -1329,6 +1354,7 @@ class CompOpenAIModel(BaseVlmModel):
         generation_config: Optional[VlmGenerationConfig] = None,
     ) -> List[VlmModelOutput]:
         config = generation_config or VlmGenerationConfig()
+        self._check_forward_headers(config)
         input_tokens = 0
         output_tokens = 0
 
@@ -1355,6 +1381,11 @@ class CompOpenAIModel(BaseVlmModel):
                 output_tokens = getattr(response_obj.usage_metadata, "output_tokens", 0)
         elif self._client:
             resp = self._client.chat.completions.create(
+                **(
+                    {"extra_headers": config.forward_headers}
+                    if config.forward_headers
+                    else {}
+                ),
                 model=self._model_name,
                 messages=messages,
                 **kwargs,
@@ -1386,6 +1417,7 @@ class CompOpenAIModel(BaseVlmModel):
     ):
         """Async generator yielding text deltas for token-level streaming."""
         config = generation_config or VlmGenerationConfig()
+        self._check_forward_headers(config)
 
         kwargs = {
             **_openai_token_kwargs(config.max_new_tokens),
@@ -1405,6 +1437,11 @@ class CompOpenAIModel(BaseVlmModel):
 
         if self._client:
             response = self._client.chat.completions.create(
+                **(
+                    {"extra_headers": config.forward_headers}
+                    if config.forward_headers
+                    else {}
+                ),
                 model=self._model_name,
                 messages=messages,
                 **kwargs,

@@ -1228,6 +1228,54 @@ VIA_VLM_OPENAI_MODEL_DEPLOYMENT_NAME="nvidia/nemotron-nano-12b-v2-vl"
 ```
 For local deployments, `VIA_VLM_ENDPOINT` will change.
 
+### Optional NeMo Relay tracing and frame metadata
+
+For evaluation runs, the VSS CLI and core VLM analyzer read `VSS_RELAY_RUN`
+and `VSS_RELAY_TRIAL` from their process environment. Both must match
+`[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}`; otherwise neither identity header is sent.
+These headers are added only to VLM requests.
+
+To forward the incoming identity to an OpenAI-compatible upstream, set this
+environment variable in the RT-VLM service container:
+
+```text
+VIA_VLM_FORWARD_HEADERS=x-relay-run,x-relay-trial
+```
+
+Forwarding is disabled when the variable is unset or empty. Header names are
+case-insensitive and values use the same identifier validation. Authorization,
+cookie, host, proxy-authorization, set-cookie, and content-* headers cannot be
+forwarded through this setting. The upstream client's own credentials are
+unchanged. Identity travels with each request through the pipeline and is never
+stored on the shared OpenAI client. A batch containing different identities
+forwards none. The LangChain/Azure-wrapper transport does not support forwarding.
+Run/trial identity associates a call with a trial; exact tool-step nesting still
+requires a separate invocation identifier.
+
+For OpenAI-compatible outputs with a recorded submission sequence, non-streaming
+`/v1/chat/completions` responses also include these VSS extensions:
+
+```json
+{
+  "frame_times": [0.2, 1.2],
+  "frame_count": 2,
+  "frame_time_origin": "submitted_media_pts"
+}
+```
+
+`frame_times` are seconds in the submitted media's presentation timestamps, not
+offsets from each processing chunk. For JPEG requests they identify the submitted
+images, including any fallback subsampling. For encoded video they identify the
+frames used to construct the video; further upstream sampling is not observable.
+Decoded frames alone do not qualify as submission evidence. `vss vlm run` copies
+available extensions into its JSON output and accepts older services without them.
+
+For a downloaded VIOS clip, the offset into the original recording remains
+unknown. Do not infer it from the requested window start: keyframe snapping can
+change the actual clip start. Consumers need a verified clip-to-recording mapping
+before comparing these times with source-video annotations. Temporal overlap
+also does not establish whether an event is visually detectable in an image.
+
 ### Using gpt-4o
 ```bash
 OPENAI_API_KEY=<openai key if using gpt-4o else optional>

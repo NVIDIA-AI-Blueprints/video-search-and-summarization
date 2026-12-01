@@ -108,6 +108,7 @@ from api_models.nim_compat import (
     ManifestResponse,
     VersionResponse,
 )
+from common.frame_evidence import chat_frame_evidence
 from common.logger import (
     LOG_PERF_LEVEL,
     TimeMeasure,
@@ -115,6 +116,7 @@ from common.logger import (
     sanitize_data_for_logging,
     sanitize_url_for_logging,
 )
+from common.relay import forwarded_headers
 from common.service_exception import ServiceException
 from common.version import VERSION
 from utils.asset_manager import Asset, AssetManager
@@ -3420,6 +3422,7 @@ class RTVIServer:
                     ) from e
             try:
                 vlm_query = _create_vlm_query(vlm_query_dict)
+                vlm_query._forward_headers = forwarded_headers(request.headers)
                 vlm_query._prompt_driven_reasoning = _prompt_requests_reasoning(request_body)
             except Exception:
                 await self._cleanup_temporary_chat_assets(temp_asset_ids)
@@ -3717,6 +3720,7 @@ class RTVIServer:
                         model=model_info.id,
                         choices=[choice],
                         usage=usage,
+                        **chat_frame_evidence(resp_list),
                     )
                 except ServiceException:
                     raise
