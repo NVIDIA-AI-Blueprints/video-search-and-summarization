@@ -586,7 +586,35 @@ infer_vlm_model_from_model_path() {
 }
 
 [[ -f "${BENCHMARK_CONFIG}" ]] || die "Benchmark config not found: ${BENCHMARK_CONFIG}"
-_config_model_preset="$(sed -n 's/^  model_preset: "\([^"]*\)".*/\1/p' "${BENCHMARK_CONFIG}")"
+# Read the generated YAML semantically: safe_dump need not preserve quotes.
+# Use the prepared benchmark environment, which already includes PyYAML.
+_config_model_preset="$("${VENV_DIR}/bin/python3" - "${BENCHMARK_CONFIG}" <<'PYMODEL'
+from pathlib import Path
+import sys
+
+import yaml
+
+try:
+    config = yaml.safe_load(Path(sys.argv[1]).read_text())
+    if not isinstance(config, dict) or not isinstance(config.get("global"), dict):
+        raise ValueError("benchmark config must contain a global mapping")
+    settings = config["global"]
+    if "model_preset" not in settings:
+        # Legacy profiles can still select a model explicitly through the environment.
+        print("")
+    else:
+        preset = settings["model_preset"]
+        if not isinstance(preset, str) or not preset.strip() or preset != preset.strip():
+            raise ValueError("global.model_preset must be a non-empty string without surrounding whitespace")
+        print(preset)
+except (OSError, ValueError, yaml.YAMLError) as exc:
+    print(f"Invalid benchmark model configuration: {exc}", file=sys.stderr)
+    sys.exit(1)
+PYMODEL
+)" || die "Cannot resolve model preset from ${BENCHMARK_CONFIG}; refusing model fallback"
+if [[ -z "${_config_model_preset}" && -z "${VLM_MODEL_PRESET}" && -z "${MODEL_PATH}" ]]; then
+    die "Set global.model_preset in ${BENCHMARK_CONFIG} or explicitly supply VLM_MODEL_PRESET/MODEL_PATH; refusing implicit CR2 fallback"
+fi
 if [[ -n "${_config_model_preset}" ]]; then
     if [[ -n "${_CALLER_VLM_MODEL_PRESET_SET}" && "${VLM_MODEL_PRESET}" != "${_config_model_preset}" ]]; then
         die "VLM_MODEL_PRESET=${VLM_MODEL_PRESET} conflicts with ${BENCHMARK_CONFIG} model_preset=${_config_model_preset}"
@@ -601,6 +629,8 @@ apply_model_preset "${VLM_MODEL_PRESET}"
 infer_vlm_model_from_model_path
 VLM_MODEL_TO_USE="${VLM_MODEL_TO_USE:-cosmos-reason2}"
 MODEL_PATH="${MODEL_PATH:-ngc:nim/nvidia/cosmos-reason2-8b:0303-fp8-static-kv8}"
+printf '[setup_perf_env] Model selection: preset=%s model=%s path=%s\n' \
+    "${VLM_MODEL_PRESET:-explicit-path}" "${VLM_MODEL_TO_USE}" "${MODEL_PATH}" >&2
 
 if [[ "${VLLM_ENABLE_PREFIX_CACHING,,}" != "false" || "${VLLM_DISABLE_MM_PREPROCESSOR_CACHE,,}" != "true" ]]; then
     warn "Non-standard vLLM cache settings: VLLM_ENABLE_PREFIX_CACHING=${VLLM_ENABLE_PREFIX_CACHING}, \

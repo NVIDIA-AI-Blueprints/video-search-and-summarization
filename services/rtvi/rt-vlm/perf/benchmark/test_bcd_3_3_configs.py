@@ -54,7 +54,9 @@ class PlatformConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "benchmark.yaml"
             for platform, (model, precision) in expected.items():
-                config.write_text(render(SOURCE.read_text(), platform, *PROFILES[platform]))
+                config.write_text(yaml.safe_dump(yaml.safe_load(
+                    render(SOURCE.read_text(), platform, *PROFILES[platform])
+                ), sort_keys=False))
                 version = {
                     "fp8": "modelopt-fp8-final_format_fix",
                     "nvfp4": "modelopt-nvfp4-full-quantize-final_format_fix",
@@ -64,6 +66,7 @@ class PlatformConfigTest(unittest.TestCase):
                     ["bash", "-c", 'set -e; die() { echo "$*" >&2; exit 1; };\n'
                      + selection + '\nprintf "%s\\n%s\\n" "$VLM_MODEL_TO_USE" "$MODEL_PATH"'],
                     env={"PATH": "/usr/bin:/bin", "BENCHMARK_CONFIG": str(config),
+                         "VENV_DIR": sys.prefix,
                          "VLM_MODEL_TO_USE": "cosmos-reason2", "MODEL_PATH": "stale-cr2-path"},
                     capture_output=True, text=True, check=False, timeout=10,
                 )
