@@ -28,6 +28,7 @@ Run with:
 """
 
 import asyncio
+import base64
 import io
 import os
 import sys
@@ -163,6 +164,137 @@ def test_nim_streaming_session_preserves_openai_mode_and_frame_contract():
     model._output_tpool.shutdown(wait=True)
 
 
+def test_nim_streaming_sends_all_frames_and_preserves_chunk_order():
+    model = _make_model()
+    started = threading.Event()
+    release = threading.Event()
+    requests = []
+
+    def request(method, path, payload=None):
+        if path == "sessions":
+            assert payload["retention"] == {"max_video_segments": 8}
+            return {"session_id": "sess-test"}
+        assert (method, path) == ("POST", "sessions/sess-test/frame")
+        frame = base64.b64decode(payload["image_b64"])[2]
+        requests.append(frame)
+        if frame == 1:
+            started.set()
+            assert release.wait(timeout=5)
+        return {"text": "Yes" if frame == 2 else "No", "token_count": 1, "frame_index": frame - 1}
+
+    model._nim_streaming_request = request
+    try:
+        with patch.dict(os.environ, {"VIA_VLM_STREAMING_NIM_ENABLED": "true"}):
+            session = model.start_streaming_vlm_session(
+                "stream-1", "Question", streaming_config={"window_frames": 8}
+            )
+
+        def submit(*indices):
+            frames = [bytes((255, 216, i, 217)) for i in indices]
+            return model.generate_streaming_vlm_step(
+                session, "Question", [_make_chunk()], video_frames=[frames]
+            )
+
+        first = submit(1, 2, 3, 4)
+        assert started.wait(timeout=2)
+        second = submit(5, 6)
+        release.set()
+        assert requests[:1] == [1]
+        outputs = first.result(timeout=2)
+        assert len(outputs) == 1
+        assert outputs[0].output == "No\nYes\nNo\nNo"
+        assert outputs[0].output_tokens == 4
+        assert outputs[0].streaming_metrics == {
+            "frame_index": 3, "frames_received": 4, "frames_processed": 4,
+        }
+        assert second.result(timeout=2)[0].output == "No\nNo"
+        assert requests == [1, 2, 3, 4, 5, 6]
+    finally:
+        release.set()
+        model._output_tpool.shutdown(wait=True)
+
+
+def test_nim_streaming_cancelled_chunk_does_not_break_order():
+    model = _make_model()
+    started = threading.Event()
+    release = threading.Event()
+    following_started = threading.Event()
+    sent = []
+
+    def request(method, path, payload=None):
+        if path == "sessions":
+            return {"session_id": "sess-test"}
+        frame = base64.b64decode(payload["image_b64"])[2]
+        sent.append(frame)
+        if frame == 1:
+            started.set()
+            assert release.wait(timeout=5)
+        else:
+            following_started.set()
+        return {"text": "No"}
+
+    model._nim_streaming_request = request
+    try:
+        with patch.dict(os.environ, {"VIA_VLM_STREAMING_NIM_ENABLED": "true"}):
+            session = model.start_streaming_vlm_session("stream-1", "Question")
+
+        def submit(index):
+            return model.generate_streaming_vlm_step(
+                session, "Question", [_make_chunk()],
+                video_frames=[[bytes((255, 216, index, 217))]],
+            )
+
+        active = submit(1)
+        assert started.wait(timeout=2)
+        skipped = submit(2)
+        assert skipped.cancel()
+        following = submit(3)
+        assert not following_started.wait(timeout=0.1)
+        release.set()
+        active.result(timeout=2)
+        following.result(timeout=2)
+        assert sent == [1, 3]
+    finally:
+        release.set()
+        model._output_tpool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("failing_frame", [1, 2])
+def test_nim_streaming_keeps_completed_frames_after_transport_error(failing_frame):
+    model = _make_model()
+    sent = []
+
+    def request(method, path, payload=None):
+        if path == "sessions":
+            return {"session_id": "sess-test"}
+        frame = base64.b64decode(payload["image_b64"])[2]
+        sent.append(frame)
+        if frame == failing_frame:
+            raise OSError("test transport failure")
+        return {"text": "Yes", "frame_index": frame - 1}
+
+    model._nim_streaming_request = request
+    try:
+        with patch.dict(os.environ, {"VIA_VLM_STREAMING_NIM_ENABLED": "true"}):
+            session = model.start_streaming_vlm_session("stream-1", "Question")
+        frames = [bytes((255, 216, i, 217)) for i in (1, 2, 3, 4)]
+        update = model.generate_streaming_vlm_step(
+            session, "Question", [_make_chunk()], video_frames=[frames]
+        )
+        if failing_frame == 1:
+            with pytest.raises(OSError, match="test transport failure"):
+                update.result(timeout=2)
+        else:
+            output, = update.result(timeout=2)
+            assert output.output == "Yes"
+            assert output.streaming_metrics == {
+                "frame_index": 0, "frames_received": 4, "frames_processed": 1,
+            }
+        assert sent == list(range(1, failing_frame + 1))
+    finally:
+        model._output_tpool.shutdown(wait=True)
+
+
 def test_nim_streaming_http_request_uses_openai_endpoint():
     model = _make_model()
     model._endpoint = "http://localhost:9999/v1/"
@@ -185,11 +317,13 @@ def test_nim_streaming_http_request_uses_openai_endpoint():
     model._output_tpool.shutdown(wait=True)
 
 
-def test_nim_streaming_close_does_not_wait_for_stalled_frame():
+@pytest.mark.parametrize("num_frames", [1, 4])
+def test_nim_streaming_close_does_not_wait_for_stalled_frame(num_frames):
     model = _make_model()
     frame_started = threading.Event()
     release_frame = threading.Event()
     deletes = []
+    sent_frames = []
 
     def request(method, path, payload=None):
         if path == "sessions":
@@ -197,6 +331,7 @@ def test_nim_streaming_close_does_not_wait_for_stalled_frame():
         if method == "DELETE":
             deletes.append(path)
             return {"closed": True}
+        sent_frames.append(path)
         frame_started.set()
         assert release_frame.wait(timeout=5)
         return {"text": "no"}
@@ -206,7 +341,7 @@ def test_nim_streaming_close_does_not_wait_for_stalled_frame():
         with patch.dict(os.environ, {"VIA_VLM_STREAMING_NIM_ENABLED": "true"}):
             session = model.start_streaming_vlm_session("stream-1", "Question")
         frame = model.generate_streaming_vlm_step(
-            session, "Question", [_make_chunk()], video_frames=[[_fake_jpeg_bytes()]]
+            session, "Question", [_make_chunk()], video_frames=[[_fake_jpeg_bytes()] * num_frames]
         )
         assert frame_started.wait(timeout=2)
         with ThreadPoolExecutor(max_workers=1) as closer:
@@ -217,7 +352,12 @@ def test_nim_streaming_close_does_not_wait_for_stalled_frame():
                 assert deletes == ["sessions/stalled-session"]
             finally:
                 release_frame.set()
-        frame.result(timeout=2)
+        if num_frames == 1:
+            frame.result(timeout=2)
+        else:
+            with pytest.raises(RuntimeError, match="closed"):
+                frame.result(timeout=2)
+        assert sent_frames == ["sessions/stalled-session/frame"]
     finally:
         release_frame.set()
         model._output_tpool.shutdown(wait=True)

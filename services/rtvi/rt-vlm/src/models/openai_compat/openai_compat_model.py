@@ -55,6 +55,7 @@ class _NimStreamingSession:
     close_lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
     remote_deleted: bool = False
+    last_update: concurrent.futures.Future | None = None
 
 _nvenc_probe_lock = threading.Lock()
 _nvenc_encode_lock = threading.Lock()
@@ -838,14 +839,15 @@ class CompOpenAIModel(BaseVlmModel):
         generation_config=None,
         **kwargs,
     ):
-        if not video_frames or len(video_frames) != 1 or len(video_frames[0]) != 1:
-            raise ValueError("NIM streaming requires exactly one frame per step")
-        frame = video_frames[0][0]
+        if not video_frames or len(video_frames) != 1 or len(video_frames[0]) == 0:
+            raise ValueError("NIM streaming requires a nonempty single chunk")
+        frames = video_frames[0]
 
-        def send_frame():
-            with session.lock:
-                if session.closed:
-                    raise RuntimeError("NIM streaming session is closed")
+        def send_frames():
+            if session.closed:
+                raise RuntimeError("NIM streaming session is closed")
+            encoded_frames = []
+            for frame in frames:
                 pixels = frame.detach().cpu().numpy() if isinstance(frame, torch.Tensor) else frame
                 if isinstance(pixels, bytes):
                     encoded = pixels
@@ -866,27 +868,66 @@ class CompOpenAIModel(BaseVlmModel):
                     raise ValueError("NIM streaming requires an encoded JPEG or PNG frame")
                 if len(encoded) > 8 * 1024 * 1024:
                     raise ValueError("NIM streaming frame exceeds the 8 MiB limit")
-                reply = self._nim_streaming_request(
-                    "POST",
-                    f"sessions/{session.session_id}/frame",
-                    {"image_b64": base64.b64encode(encoded).decode("ascii")},
-                )
-                return [
-                    VlmModelOutput(
-                        output=reply["text"],
-                        output_tokens=reply.get("token_count", 0),
-                        streaming_metrics={
-                            key: reply[key]
-                            for key in ("ttft_s", "latency_s", "frame_index")
-                            if key in reply
-                        },
-                    )
-                ]
+                encoded_frames.append(base64.b64encode(encoded).decode("ascii"))
 
-        return self._output_tpool.submit(send_frame)
+            replies = []
+            for encoded in encoded_frames:
+                if session.closed:
+                    raise RuntimeError("NIM streaming session is closed")
+                try:
+                    reply = self._nim_streaming_request(
+                        "POST",
+                        f"sessions/{session.session_id}/frame",
+                        {"image_b64": encoded},
+                    )
+                except OSError:
+                    if session.closed or not replies:
+                        raise
+                    logger.warning(
+                        "NIM streaming stopped after %d/%d frames in chunk",
+                        len(replies),
+                        len(encoded_frames),
+                        exc_info=True,
+                    )
+                    break
+                replies.append(reply)
+
+            # The pipeline expects one result per chunk. Preserve every received
+            # answer so earlier affirmatives survive a later transport error.
+            last = replies[-1]
+            metrics = {
+                key: last[key] for key in ("ttft_s", "latency_s", "frame_index") if key in last
+            }
+            if len(encoded_frames) > 1:
+                metrics.update(frames_received=len(encoded_frames), frames_processed=len(replies))
+            return [
+                VlmModelOutput(
+                    output="\n".join(reply["text"] for reply in replies),
+                    output_tokens=sum(reply.get("token_count", 0) for reply in replies),
+                    streaming_metrics=metrics,
+                )
+            ]
+
+        result = concurrent.futures.Future()
+
+        def send_after(previous):
+            if previous is not None:
+                concurrent.futures.wait((previous,))
+            if not result.set_running_or_notify_cancel():
+                return
+            try:
+                result.set_result(send_frames())
+            except BaseException as exc:
+                result.set_exception(exc)
+
+        # Keep the ordering future private so callers can cancel a queued
+        # update without letting its successor overtake an in-flight update.
+        with session.lock:
+            session.last_update = self._output_tpool.submit(send_after, session.last_update)
+        return result
 
     def end_streaming_vlm_session(self, stream_id, session):
-        # A stalled frame holds lock; deletion must be able to interrupt it.
+        # Deletion can interrupt a stalled update without waiting for the queue.
         with session.close_lock:
             session.closed = True
             if not session.remote_deleted:
