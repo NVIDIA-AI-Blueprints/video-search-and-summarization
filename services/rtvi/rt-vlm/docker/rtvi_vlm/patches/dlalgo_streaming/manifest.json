@@ -8,7 +8,7 @@
   "target_vllm_version": "0.17.1+a03ca76a.nv26.3.46967107.cu132",
   "patch_file": "dlalgo-streaming-native-tot-v017-full-compat.patch",
   "patch_sha256": "74f926ac6ca0fc382c522e0806bf5b27c9a8ec68fb78a624627fad3d216b2566",
-  "evs_merged_patch_sha256": "f952ba6cad3cdd9ff43012a69b6de5a37d85c0cc18cff4de4093d62f78fca6b8",
+  "evs_merged_patch_sha256": "c1c7b99834641711fe0198233f9d499482ab8a94f618819bf107a6bcc079089a",
   "overlay_patches": [
     {
       "patch_file": "streaming-output-token-decode.patch",

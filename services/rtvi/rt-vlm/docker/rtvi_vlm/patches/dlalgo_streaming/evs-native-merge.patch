@@ -1482,7 +1482,7 @@ index c945311c9..3c0cc1c13 100644
          req_state.prompt_token_ids = new_req_data.prompt_token_ids
          req_state.mm_features = new_req_data.mm_features
          req_state.prompt_embeds = new_req_data.prompt_embeds
-@@ -1354,10 +1423,463 @@ class GPUModelRunner(
+@@ -1354,10 +1423,468 @@ class GPUModelRunner(
          req_state.output_token_ids.clear()
  
          if self.uses_mrope:
@@ -1564,14 +1564,19 @@ index c945311c9..3c0cc1c13 100644
 +
 +    def _compact_streaming_raw_key_shadows(self) -> None:
 +        """Compact shared raw-key shadows after all relocated requests update."""
++        shadows = [
++            shadow
++            for layer in self.compilation_config.static_forward_context.values()
++            if (shadow := getattr(layer, "_streaming_vlm_raw_key_shadow", None)) is not None
++        ]
++        if not shadows:
++            return
 +        block_size = int(
 +            self.kv_cache_config.kv_cache_groups[0].kv_cache_spec.block_size
 +        )
 +        live_slots = self._streaming_live_kv_slots(0, block_size)
-+        for layer in self.compilation_config.static_forward_context.values():
-+            raw_key_shadow = getattr(layer, "_streaming_vlm_raw_key_shadow", None)
-+            if raw_key_shadow is not None:
-+                raw_key_shadow.compact(live_slots)
++        for shadow in shadows:
++            shadow.compact(live_slots)
 +
 +    def _streaming_live_kv_slots(
 +        self, group_index: int, block_size: int
@@ -1947,7 +1952,7 @@ index c945311c9..3c0cc1c13 100644
      def _init_mrope_positions(self, req_state: CachedRequestState):
          model = self.get_model()
          assert supports_mrope(model), "M-RoPE support is not implemented."
-@@ -1372,6 +1894,58 @@ class GPUModelRunner(
+@@ -1372,6 +1899,58 @@ class GPUModelRunner(
                  req_state.mm_features,
              )
          )
@@ -2006,7 +2011,7 @@ index c945311c9..3c0cc1c13 100644
  
      def _init_xdrope_positions(self, req_state: CachedRequestState):
          model = self.get_model()
-@@ -3131,6 +3705,84 @@ class GPUModelRunner(
+@@ -3131,6 +3710,84 @@ class GPUModelRunner(
              return sliced.to(dtype=torch.long, device="cpu")
          return torch.tensor(sliced, dtype=torch.long)
  
@@ -2091,7 +2096,7 @@ index c945311c9..3c0cc1c13 100644
      def get_model(self) -> nn.Module:
          if not hasattr(self, "model"):
              raise ValueError("Cannot get model before model has been initialized")
-@@ -3360,6 +4012,16 @@ class GPUModelRunner(
+@@ -3360,6 +4017,16 @@ class GPUModelRunner(
                  is_multimodal=is_mm_embed,
              )
  
@@ -2108,7 +2113,7 @@ index c945311c9..3c0cc1c13 100644
              # TODO(woosuk): Avoid the copy. Optimize.
              self.inputs_embeds.gpu[:num_scheduled_tokens].copy_(inputs_embeds_scheduled)
  
-@@ -4407,6 +5069,19 @@ class GPUModelRunner(
+@@ -4407,6 +5074,19 @@ class GPUModelRunner(
                  else:
                      logger.error("RoutedExpertsCapturer not initialized.")
  
@@ -2128,7 +2133,7 @@ index c945311c9..3c0cc1c13 100644
              output = ModelRunnerOutput(
                  req_ids=req_ids_output_copy,
                  req_id_to_index=req_id_to_index_output_copy,
-@@ -4419,6 +5094,7 @@ class GPUModelRunner(
+@@ -4419,6 +5099,7 @@ class GPUModelRunner(
                  else None,
                  num_nans_in_logits=num_nans_in_logits,
                  cudagraph_stats=cudagraph_stats,
