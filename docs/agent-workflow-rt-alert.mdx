@@ -898,9 +898,6 @@ chunk_duration: 1
 chunk_overlap_duration: 0
 num_frames_per_second_or_fixed_frames_chunk: 1
 max_tokens: 16
-response_format:
-  type: choice
-  choices: ["yes", "no"]
 ```
 
 Adapt the task in `system_prompt` and `prompt` to your video. These settings
@@ -918,6 +915,16 @@ the always-on YAML does not update existing REST-created rules.
 ##### Option 1: Native Streaming Inside RTVI VLM
 
 RTVI VLM performs inference and retains visual context in its own container.
+Native streaming is included in the x86_64 development image; ARM64 images
+continue to support chunking and the separate NIM backend.
+For native streaming, the rule can additionally constrain its output:
+
+```yaml
+response_format:
+  type: choice
+  choices: ["yes", "no"]
+```
+
 In `deploy/docker/developer-profiles/dev-profile-alerts/user-overrides.env`,
 update the existing assignments or add them when absent:
 
@@ -950,6 +957,9 @@ that frames are processed and alerts reach the UI. The initialization message
 confirms backend availability; each rule must still select `streaming_vlm`.
 
 ##### Option 2: Separate Streaming NIM
+
+Omit `response_format` from the rule. The separate NIM backend does not support
+the native choice constraint; keep the yes/no instruction in the prompts.
 
 RTVI VLM ingests the RTSP stream, samples frames, and sends each sampled frame
 as an encoded image to a separate streaming NIM container. NIM retains the

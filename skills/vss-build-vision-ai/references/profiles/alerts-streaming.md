@@ -74,9 +74,6 @@ chunk_duration: 1
 chunk_overlap_duration: 0
 num_frames_per_second_or_fixed_frames_chunk: 1
 max_tokens: 16
-response_format:
-  type: choice
-  choices: ["yes", "no"]
 ```
 
 Put the complete detection condition and yes/no instruction in `system_prompt`,
@@ -96,6 +93,8 @@ the existing Compose service already mounts and renders this file.
 
 ### Native inside RTVI VLM
 
+The native rule can also use `response_format: {type: choice, choices: ["yes", "no"]}`.
+
 Use the native settings listed in the docs in the build's `override.env`:
 `RTVI_STREAMING_VLM_ENABLED=true`, `RTVI_VLM_MODEL_TO_USE=cosmos-reason3`,
 warmup skipped, frame timestamps off,
@@ -111,6 +110,9 @@ include `compose.streaming-nim.yml`, start a NIM peer, or build a custom RTVI
 image. This is a rule/environment delta, and uses the shipped RTVI container.
 
 ### Separate streaming NIM
+
+Omit `response_format` from the rule; this backend does not support the native
+choice constraint. Keep the yes/no instruction in the prompts.
 
 Use the separate-NIM settings listed in the docs in the build's `override.env`:
 native streaming disabled, `RTVI_VLM_MODEL_TO_USE=openai-compat`, the selected

@@ -31,6 +31,8 @@ import asyncio
 import io
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -179,6 +181,44 @@ def test_nim_streaming_http_request_uses_openai_endpoint():
     assert request.data == b'{"question": "test"}'
     assert urlopen.call_args.kwargs["timeout"] == 30
     model._output_tpool.shutdown(wait=True)
+
+
+def test_nim_streaming_close_does_not_wait_for_stalled_frame():
+    model = _make_model()
+    frame_started = threading.Event()
+    release_frame = threading.Event()
+    deletes = []
+
+    def request(method, path, payload=None):
+        if path == "sessions":
+            return {"session_id": "stalled-session"}
+        if method == "DELETE":
+            deletes.append(path)
+            return {"closed": True}
+        frame_started.set()
+        assert release_frame.wait(timeout=5)
+        return {"text": "no"}
+
+    model._nim_streaming_request = request
+    try:
+        with patch.dict(os.environ, {"VIA_VLM_STREAMING_NIM_ENABLED": "true"}):
+            session = model.start_streaming_vlm_session("stream-1", "Question")
+        frame = model.generate_streaming_vlm_step(
+            session, "Question", [_make_chunk()], video_frames=[[_fake_jpeg_bytes()]]
+        )
+        assert frame_started.wait(timeout=2)
+        with ThreadPoolExecutor(max_workers=1) as closer:
+            close = closer.submit(model.end_streaming_vlm_session, "stream-1", session)
+            try:
+                close.result(timeout=1)
+                model.end_streaming_vlm_session("stream-1", session)
+                assert deletes == ["sessions/stalled-session"]
+            finally:
+                release_frame.set()
+        frame.result(timeout=2)
+    finally:
+        release_frame.set()
+        model._output_tpool.shutdown(wait=True)
 
 
 # ---------------------------------------------------------------------------

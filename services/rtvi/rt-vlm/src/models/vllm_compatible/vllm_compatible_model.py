@@ -1692,10 +1692,6 @@ class VllmCompatible(BaseVlmModel):
                     self._model_architecture,
                 )
                 _configure_structured_outputs(engine_args_kwargs, _engine_supported_params)
-                _apply_compile_mm_encoder_override(
-                    engine_args_kwargs,
-                    _engine_supported_params,
-                )
 
                 if (
                     not native_streaming_enabled
@@ -1821,6 +1817,10 @@ class VllmCompatible(BaseVlmModel):
                             compilation_config,
                         )
 
+                _apply_compile_mm_encoder_override(
+                    engine_args_kwargs,
+                    _engine_supported_params,
+                )
                 vlm_trust_remote_code = _get_vlm_trust_remote_code(
                     self._model_architecture
                 )

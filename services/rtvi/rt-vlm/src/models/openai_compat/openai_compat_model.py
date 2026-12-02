@@ -52,6 +52,7 @@ OPENAI_TOKEN_PARAM_ENV = "VIA_VLM_OPENAI_TOKEN_PARAM"
 class _NimStreamingSession:
     session_id: str
     lock: threading.Lock = field(default_factory=threading.Lock)
+    close_lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
     remote_deleted: bool = False
 
@@ -885,7 +886,8 @@ class CompOpenAIModel(BaseVlmModel):
         return self._output_tpool.submit(send_frame)
 
     def end_streaming_vlm_session(self, stream_id, session):
-        with session.lock:
+        # A stalled frame holds lock; deletion must be able to interrupt it.
+        with session.close_lock:
             session.closed = True
             if not session.remote_deleted:
                 self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")

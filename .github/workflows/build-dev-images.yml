@@ -553,6 +553,7 @@ jobs:
           # See the standard build above.
           build-args: |
             ${{ matrix.build_args }}
+            RTVI_ENABLE_NATIVE_STREAMING_VLM=${{ matrix.name == 'vss-rt-vlm' && matrix.arch == 'amd64' && 'true' || 'false' }}
             VSS_PACKAGE_VERSION=${{ needs.changes.outputs.release-line }}+tree.${{ steps.meta.outputs.tree_sha }}
             VSS_REF=${{ github.sha }}
           push: true
