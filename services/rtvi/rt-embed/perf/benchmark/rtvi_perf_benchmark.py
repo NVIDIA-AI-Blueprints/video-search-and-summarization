@@ -431,8 +431,10 @@ def run_single_scenario(
                         "benchmark_mode": benchmark_mode,
                     }
                     duration_seconds = time.time() - start_time
-                    passed = execution_results.get("successful_test_cases", len(test_cases))
-                    failed = execution_results.get("failed_test_cases", 0)
+                    # One native workload can expand into several canonical
+                    # cases, such as individual concurrency levels.
+                    passed = sum(case.get("status") == "PASS" for case in test_cases)
+                    failed = sum(case.get("status") == "FAIL" for case in test_cases)
                     out_path = (
                         args.output_json
                         if os.path.isabs(args.output_json)
