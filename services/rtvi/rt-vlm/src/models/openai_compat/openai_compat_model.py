@@ -541,6 +541,10 @@ def video_embeds_to_mp4_base64(tensor, frame_times=None, output_dir="/tmp/rtvi/o
         logger.warning("No frames in tensor; mp4 conversion skipped.")
         return None, None
 
+    if frame_times is not None and len(frame_times) != len(numpy_arrays):
+        logger.warning("Frame/timestamp count mismatch; falling back to individual images.")
+        return None, None
+
     fps = 1.0
     if frame_times and len(frame_times) > 1:
         duration = float(frame_times[-1]) - float(frame_times[0])
@@ -622,6 +626,9 @@ def video_embeds_to_mp4_base64(tensor, frame_times=None, output_dir="/tmp/rtvi/o
             # --- GPU path ---
             frames_rgb = _decode_jpegs_gpu(numpy_arrays)
             if frames_rgb is not None:
+                if len(frames_rgb) != len(numpy_arrays):
+                    logger.warning("GPU JPEG decode dropped frames; falling back to images.")
+                    return None, None
                 # Preserve a CPU copy before PyNvVideoCodec touches the encoder API.
                 numpy_frames = [t.permute(1, 2, 0).cpu().numpy() for t in frames_rgb]
                 if _encode_h264_nvenc(frames_rgb, fps, output_path):
@@ -641,6 +648,9 @@ def video_embeds_to_mp4_base64(tensor, frame_times=None, output_dir="/tmp/rtvi/o
                     frames_rgb = _decode_jpegs_cpu(numpy_arrays)
                 if not frames_rgb:
                     logger.warning("MP4 pipeline: no frames decoded; mp4 conversion skipped.")
+                    return None, None
+                if len(frames_rgb) != len(numpy_arrays):
+                    logger.warning("CPU JPEG decode dropped frames; falling back to images.")
                     return None, None
                 if not (
                     _encode_h264_pyav(frames_rgb, fps, output_path)
