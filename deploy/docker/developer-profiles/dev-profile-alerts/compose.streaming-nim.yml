@@ -11,8 +11,8 @@ services:
       VIA_VLM_STREAMING_NIM_ENABLED: "true"
       VIA_VLM_ENDPOINT: http://streaming-nim:8000/v1
       VIA_VLM_OPENAI_MODEL_DEPLOYMENT_NAME: "${VLM_NAME}"
-      VIA_VLM_API_KEY: local
-      OPENAI_API_KEY: local
+      VIA_VLM_API_KEY: local  # pragma: allowlist secret (local NIM placeholder)
+      OPENAI_API_KEY: local  # pragma: allowlist secret (local NIM placeholder)
       OPENAI_MAX_PARALLEL_REQUESTS: "${RTVI_NIM_MAX_PARALLEL_REQUESTS:-10}"
       NUM_VLM_PROCS: "1"
       NUM_GPUS: "1"
