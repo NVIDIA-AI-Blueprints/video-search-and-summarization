@@ -2292,9 +2292,12 @@ class VllmCompatible(BaseVlmModel):
                 )
             ]
 
-        return asyncio.run_coroutine_threadsafe(
+        future = asyncio.run_coroutine_threadsafe(
             generate_decoded_frames(), self._event_loop
         )
+        self._inflight_req_ids.append(future)
+        future.add_done_callback(self._inflight_req_ids.remove)
+        return future
 
     def end_streaming_vlm_session(self, stream_id, session):
         manager = self._dlalgo_streaming_manager

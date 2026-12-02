@@ -1599,6 +1599,7 @@ def test_model_decodes_once_after_appending_a_multi_frame_update():
     model._dlalgo_last_frame_time_by_stream = {}
     model._dlalgo_frame_update_locks = {}
     model._event_loop = loop
+    model._inflight_req_ids = []
     frames = [np.zeros((6, 8, 3), dtype=np.uint8) for _ in range(16)]
 
     try:
@@ -1649,6 +1650,7 @@ def test_model_returns_no_output_for_deferred_decode_step():
     model._dlalgo_last_frame_time_by_stream = {}
     model._dlalgo_frame_update_locks = {}
     model._event_loop = loop
+    model._inflight_req_ids = []
     frame = np.zeros((6, 8, 3), dtype=np.uint8)
 
     try:
@@ -1690,6 +1692,7 @@ def test_model_appends_only_new_frames_from_overlapping_updates():
     model._dlalgo_last_frame_time_by_stream = {}
     model._dlalgo_frame_update_locks = {}
     model._event_loop = loop
+    model._inflight_req_ids = []
     frame = np.zeros((6, 8, 3), dtype=np.uint8)
 
     try:
@@ -1754,6 +1757,10 @@ def test_model_serializes_overlapping_frame_updates():
     model._dlalgo_last_frame_time_by_stream = {}
     model._dlalgo_frame_update_locks = {}
     model._event_loop = loop
+    model._inflight_req_ids = []
+    model._max_batch_size = 2
+    model._multimodal_preprocess_limiter = None
+    model._use_cuda_mm_tensor_ipc = False
     frame = np.zeros((6, 8, 3), dtype=np.uint8)
 
     try:
@@ -1765,6 +1772,7 @@ def test_model_serializes_overlapping_frame_updates():
             video_frames_times=[list(range(16))],
         )
         assert first_push_started.wait(timeout=1)
+        assert model.can_enqueue_requests()
         overlapping = model.generate_streaming_vlm_step(
             session="stream-a",
             query="Describe changes.",
@@ -1772,10 +1780,13 @@ def test_model_serializes_overlapping_frame_updates():
             video_frames=[[frame] * 8],
             video_frames_times=[list(range(8, 16))],
         )
+        assert not model.can_enqueue_requests()
         release_first_push.set()
         assert first.result(timeout=1)[0].streaming_metrics["frames_processed"] == 16
         with pytest.raises(ValueError, match="contains no new frames"):
             overlapping.result(timeout=1)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(timeout=1)
+        assert model.can_enqueue_requests()
     finally:
         release_first_push.set()
         loop.call_soon_threadsafe(loop.stop)
