@@ -47,7 +47,9 @@ requests remain chunked.
 `streaming_text_round` and exact video compaction require prompt-role metadata
 that the NIM-compatible image renderer does not preserve.
 Native StreamingVLM rejects those options instead of silently applying an
-incorrect retention policy.
+incorrect retention policy. The renderer also does not support initial prior
+commentary or timestamp offsets; leave `streaming_previous_text` empty and
+`streaming_time_offset_seconds` unset or zero.
 
 ## Validation and Cleanup
 

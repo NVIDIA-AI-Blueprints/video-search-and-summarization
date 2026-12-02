@@ -2038,6 +2038,11 @@ class VllmCompatible(BaseVlmModel):
 
         generation = generation_config or VlmGenerationConfig()
         options = streaming_config or {}
+        if options.get("previous_text") or float(options.get("time_offset_s") or 0.0):
+            raise ValueError(
+                "prior commentary and timestamp offsets are not supported "
+                "by the NIM-compatible image prompt renderer"
+            )
         text_round = int(options.get("text_round", 0))
         exact_video_compaction = bool(
             options.get(

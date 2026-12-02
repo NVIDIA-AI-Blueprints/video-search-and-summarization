@@ -1538,9 +1538,14 @@ def test_model_rejects_unbounded_raw_key_shadow_without_text_relocation(monkeypa
 
 @pytest.mark.parametrize(
     "streaming_config",
-    [{"text_round": 16}, {"exact_video_compaction": True}],
+    [
+        {"text_round": 16},
+        {"exact_video_compaction": True},
+        {"previous_text": "Prior commentary."},
+        {"time_offset_s": 1000.0},
+    ],
 )
-def test_model_rejects_unsupported_relocation(streaming_config):
+def test_model_rejects_unsupported_renderer_options(streaming_config):
     model = object.__new__(VllmCompatible)
     model._dlalgo_streaming_manager = object()
     model._system_prompt = ""
