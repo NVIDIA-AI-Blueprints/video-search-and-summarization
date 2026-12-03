@@ -276,8 +276,26 @@ class WorkflowRebuildPlanningTest(unittest.TestCase):
     def test_native_publish_runs_after_partial_matrix_failure(self):
         publish = self.job("publish-native-images").split("    runs-on:", 1)[0]
         self.assertIn("!cancelled()", publish)
+        self.assertIn("needs.changes.result == 'success'", publish)
+        self.assertIn("fromJSON(needs.changes.outputs.native-count) > 0", publish)
         self.assertIn("needs.build-native-platforms.result != 'cancelled'", publish)
         self.assertNotIn("needs.build-native-platforms.result == 'success'", publish)
+
+    def test_native_publish_verifies_each_platform_before_merging(self):
+        publish = self.job("publish-native-images")
+        merge = publish.split("Merge native platform images into multiarch candidate", 1)[1]
+        merge = merge.split("Verify pushed labels satisfy the container-source gate", 1)[0]
+        loop, create = merge.split('done', 1)
+        for value in (
+            'for platform in ${PLATFORM_LIST//,/ }; do',
+            'python3 .github/scripts/ghcr_image_guard.py verify',
+            '--ref "$ref"',
+            '--expect-tree-sha',
+            '--expect-source-path',
+            '--expect-image-name',
+        ):
+            self.assertIn(value, loop)
+        self.assertIn('docker buildx imagetools create', create)
 
     def test_assemble_accepts_skipped_producers_only_with_empty_matrices(self):
         assemble = self.job("assemble").split("    runs-on:", 1)[0]

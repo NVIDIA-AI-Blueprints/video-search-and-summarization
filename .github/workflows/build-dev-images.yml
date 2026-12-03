@@ -687,12 +687,18 @@ jobs:
         if: steps.preflight.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true'
         env:
           PLATFORM_LIST: ${{ matrix.platforms }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           platform_refs=()
           for platform in ${PLATFORM_LIST//,/ }; do
-            platform_refs+=(
-              "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}-${platform##*/}"
-            )
+            ref="${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}-${platform##*/}"
+            python3 .github/scripts/ghcr_image_guard.py verify \
+              --ref "$ref" \
+              --expect-tree-sha "${{ steps.meta.outputs.tree_sha }}" \
+              --expect-source-path "${{ matrix.source_path }}" \
+              --expect-image-name "${{ matrix.name }}"
+            platform_refs+=("$ref")
           done
 
           docker buildx imagetools create \
