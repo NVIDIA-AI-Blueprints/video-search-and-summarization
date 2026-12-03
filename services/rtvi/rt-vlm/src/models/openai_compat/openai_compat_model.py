@@ -16,6 +16,7 @@
 import base64
 import concurrent.futures
 import io
+import json
 import os
 import re
 import subprocess
@@ -23,7 +24,9 @@ import sys
 import threading
 import time as _time
 import uuid
+from dataclasses import dataclass, field
 from typing import List, Optional
+from urllib import request as urlrequest
 
 import numpy
 import torch
@@ -43,6 +46,16 @@ from models.base_vlm_model import (
 OPENAI_RECONNECT_ATTEMPTS = 3
 DEFAULT_MAX_PARALLEL_REQUESTS = 10
 OPENAI_TOKEN_PARAM_ENV = "VIA_VLM_OPENAI_TOKEN_PARAM"
+
+
+@dataclass
+class _NimStreamingSession:
+    session_id: str
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    close_lock: threading.Lock = field(default_factory=threading.Lock)
+    closed: bool = False
+    remote_deleted: bool = False
+    last_update: concurrent.futures.Future | None = None
 
 _nvenc_probe_lock = threading.Lock()
 _nvenc_encode_lock = threading.Lock()
@@ -765,6 +778,162 @@ def tensor_to_base64_jpeg(numpy_arrays, idx=0):
 
 
 class CompOpenAIModel(BaseVlmModel):
+    def supports_streaming_vlm(self) -> bool:
+        return os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "false").lower() == "true"
+
+    def _nim_streaming_request(self, method: str, path: str, payload: dict | None = None) -> dict:
+        base = self._endpoint.rstrip("/")
+        if not base.startswith(("http://", "https://")) or not base.endswith("/v1"):
+            raise ValueError("VIA_VLM_ENDPOINT must be an HTTP(S) OpenAI /v1 URL")
+        body = json.dumps(payload).encode() if payload is not None else None
+        headers = {"Content-Type": "application/json"}
+        key = os.environ.get("VIA_VLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        req = urlrequest.Request(
+            f"{base}/streaming/{path}", data=body, headers=headers, method=method
+        )
+        timeout = 1800 if path.endswith("/frame") else 30
+        with urlrequest.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    def start_streaming_vlm_session(
+        self, stream_id, query, generation_config=None, streaming_config=None, **kwargs
+    ):
+        if not self.supports_streaming_vlm():
+            raise ValueError("NIM streaming sessions are not enabled")
+        config = generation_config or VlmGenerationConfig()
+        options = streaming_config or {}
+        if options.get("question_on_decode"):
+            raise ValueError("NIM streaming only includes the question with the first frame")
+        response_type = (config.response_format or {}).get("type")
+        if response_type not in (None, "text"):
+            raise ValueError("NIM streaming does not support RTVI response_format")
+        created = self._nim_streaming_request(
+            "POST",
+            "sessions",
+            {
+                "system_prompt": config.system_prompt or "You are a video assistant.",
+                "question": query,
+                "sampling": {
+                    "max_tokens": config.max_new_tokens,
+                    "temperature": config.temperature,
+                    "top_p": config.top_p,
+                    "repetition_penalty": config.repetition_penalty,
+                },
+                "retention": {"max_video_segments": int(options.get("window_frames") or 8)},
+            },
+        )
+        session_id = created.get("session_id")
+        if not session_id:
+            raise ValueError("NIM streaming session creation returned no session_id")
+        return _NimStreamingSession(session_id=session_id)
+
+    def generate_streaming_vlm_step(
+        self,
+        session,
+        query,
+        chunks,
+        video_frames=None,
+        video_frames_times=None,
+        generation_config=None,
+        **kwargs,
+    ):
+        if not video_frames or len(video_frames) != 1 or len(video_frames[0]) == 0:
+            raise ValueError("NIM streaming requires a nonempty single chunk")
+        frames = video_frames[0]
+
+        def send_frames():
+            if session.closed:
+                raise RuntimeError("NIM streaming session is closed")
+            encoded_frames = []
+            for frame in frames:
+                pixels = frame.detach().cpu().numpy() if isinstance(frame, torch.Tensor) else frame
+                if isinstance(pixels, bytes):
+                    encoded = pixels
+                elif isinstance(pixels, numpy.ndarray) and pixels.ndim == 1:
+                    encoded = pixels.tobytes()
+                elif (
+                    isinstance(pixels, numpy.ndarray)
+                    and pixels.ndim == 3
+                    and pixels.shape[-1] == 3
+                    and pixels.dtype == numpy.uint8
+                ):
+                    buffer = io.BytesIO()
+                    Image.fromarray(pixels, mode="RGB").save(buffer, format="JPEG", quality=95)
+                    encoded = buffer.getvalue()
+                else:
+                    raise ValueError("NIM streaming requires RGB HWC pixels or encoded JPEG/PNG")
+                if not encoded.startswith((b"\xff\xd8", b"\x89PNG\r\n\x1a\n")):
+                    raise ValueError("NIM streaming requires an encoded JPEG or PNG frame")
+                if len(encoded) > 8 * 1024 * 1024:
+                    raise ValueError("NIM streaming frame exceeds the 8 MiB limit")
+                encoded_frames.append(base64.b64encode(encoded).decode("ascii"))
+
+            replies = []
+            for encoded in encoded_frames:
+                if session.closed:
+                    raise RuntimeError("NIM streaming session is closed")
+                try:
+                    reply = self._nim_streaming_request(
+                        "POST",
+                        f"sessions/{session.session_id}/frame",
+                        {"image_b64": encoded},
+                    )
+                except OSError:
+                    if session.closed or not replies:
+                        raise
+                    logger.warning(
+                        "NIM streaming stopped after %d/%d frames in chunk",
+                        len(replies),
+                        len(encoded_frames),
+                        exc_info=True,
+                    )
+                    break
+                replies.append(reply)
+
+            # The pipeline expects one result per chunk. Preserve every received
+            # answer so earlier affirmatives survive a later transport error.
+            last = replies[-1]
+            metrics = {
+                key: last[key] for key in ("ttft_s", "latency_s", "frame_index") if key in last
+            }
+            if len(encoded_frames) > 1:
+                metrics.update(frames_received=len(encoded_frames), frames_processed=len(replies))
+            return [
+                VlmModelOutput(
+                    output="\n".join(reply["text"] for reply in replies),
+                    output_tokens=sum(reply.get("token_count", 0) for reply in replies),
+                    streaming_metrics=metrics,
+                )
+            ]
+
+        result = concurrent.futures.Future()
+
+        def send_after(previous):
+            if previous is not None:
+                concurrent.futures.wait((previous,))
+            if not result.set_running_or_notify_cancel():
+                return
+            try:
+                result.set_result(send_frames())
+            except BaseException as exc:
+                result.set_exception(exc)
+
+        # Keep the ordering future private so callers can cancel a queued
+        # update without letting its successor overtake an in-flight update.
+        with session.lock:
+            session.last_update = self._output_tpool.submit(send_after, session.last_update)
+        return result
+
+    def end_streaming_vlm_session(self, stream_id, session):
+        # Deletion can interrupt a stalled update without waiting for the queue.
+        with session.close_lock:
+            session.closed = True
+            if not session.remote_deleted:
+                self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")
+                session.remote_deleted = True
+
     def configure_azure_openai(
         self, key=None, azureEndpointConfigured=False, nvSecretConfigured=False
     ):
