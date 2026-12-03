@@ -37,9 +37,10 @@ def test_invalid_vlm_configuration_is_rejected(kwargs: dict[str, object], messag
 
 
 @pytest.mark.asyncio
-async def test_empty_vlm_content_is_backend_error() -> None:
+@pytest.mark.parametrize("content", ["  ", None])
+async def test_empty_vlm_content_is_backend_error(content: str | None) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"choices": [{"message": {"content": "  "}}]}, request=request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]}, request=request)
 
     analyzer = OpenAIVLMAnalyzer(base_url="https://vlm.example/v1", model="model", vst=_VST())  # type: ignore[arg-type]
     analyzer._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
