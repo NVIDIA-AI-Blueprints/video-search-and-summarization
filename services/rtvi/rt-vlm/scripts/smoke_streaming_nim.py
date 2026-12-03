@@ -25,7 +25,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="New evidence directory")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    if os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "").lower() not in ("true", "1"):
+    if os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "").strip().lower() not in (
+        "true", "1", "yes", "on"
+    ):
         raise ValueError("Set VIA_VLM_STREAMING_NIM_ENABLED=true")
 
     getter = VideoFileFrameGetter(
