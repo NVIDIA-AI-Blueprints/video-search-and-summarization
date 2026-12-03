@@ -4185,8 +4185,10 @@ class RTVIStreamHandler:
             with self._live_stream_stop_condition:
                 if wait_for_stop:
                     self._live_stream_stop_condition.wait_for(
-                        lambda: stream_id not in self._live_streams_stopping
+                        lambda: self._stopping or stream_id not in self._live_streams_stopping
                     )
+                    if self._stopping:
+                        return
                 if stream_id in self._live_streams_stopping:
                     raise ServiceException(
                         f"Live stream {stream_id} is being stopped",
@@ -4340,8 +4342,9 @@ class RTVIStreamHandler:
     def stop(self, force=False):
         """Stop the Stream Handler"""
         logger.info("Stopping Stream Handler")
-        with self._lock:
+        with self._live_stream_stop_condition:
             self._stopping = True
+            self._live_stream_stop_condition.notify_all()
             kafka_stop_event = getattr(self, "_kafka_send_stop_event", None)
             if kafka_stop_event is not None:
                 kafka_stop_event.set()

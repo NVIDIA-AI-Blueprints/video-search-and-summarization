@@ -21,6 +21,7 @@ from api_models.captions import (
 from common.chunk_info import ChunkInfo
 from models.base_vlm_model import BaseVlmModel, VlmGenerationConfig, VlmModelOutput
 from vlm_pipeline.vlm_pipeline import (
+    VlmModelType,
     VlmProcess,
     VlmRequestParams,
     _validate_streaming_nim_worker_count,
@@ -243,6 +244,7 @@ def test_failed_session_close_can_be_retried():
     attempts = 0
     process = object.__new__(VlmProcess)
     process._model = MagicMock()
+    process._vlm_model_type = VlmModelType.OPENAI_COMPATIBLE
     process._streaming_vlm_sessions = {("stream-a", "request-1"): "session-a"}
     process._streaming_vlm_failed_closes = {}
     process._closed_streaming_vlm_streams = {}

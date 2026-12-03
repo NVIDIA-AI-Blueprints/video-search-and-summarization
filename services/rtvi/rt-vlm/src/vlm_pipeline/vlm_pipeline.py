@@ -1429,6 +1429,9 @@ class VlmProcess(ProcessBase):
                             stream_id,
                             exc_info=attempt >= 3,
                         )
+                    # Native close already has its own asynchronous engine shutdown.
+                    if attempt >= 3 and self._vlm_model_type != VlmModelType.OPENAI_COMPATIBLE:
+                        return
                     if self._streaming_vlm_close_stop.wait(delay):
                         return
                     delay = min(delay * 2, 5.0)
