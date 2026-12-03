@@ -273,6 +273,26 @@ class WorkflowRebuildPlanningTest(unittest.TestCase):
         self.assertIsNotNone(match)
         return match.group()
 
+    def test_native_publish_runs_after_partial_matrix_failure(self):
+        publish = self.job("publish-native-images").split("    runs-on:", 1)[0]
+        self.assertIn("!cancelled()", publish)
+        self.assertIn("needs.build-native-platforms.result != 'cancelled'", publish)
+        self.assertNotIn("needs.build-native-platforms.result == 'success'", publish)
+
+    def test_assemble_accepts_skipped_producers_only_with_empty_matrices(self):
+        assemble = self.job("assemble").split("    runs-on:", 1)[0]
+        for producer, count in (
+            ("build", "standard-count"),
+            ("publish-native-images", "native-count"),
+        ):
+            with self.subTest(producer=producer):
+                self.assertRegex(
+                    assemble,
+                    rf"fromJSON\(needs.changes.outputs.{count}\) == 0\s*&&\s*"
+                    rf"needs.{producer}.result == 'skipped'",
+                )
+                self.assertIn(f"needs.{producer}.result == 'success'", assemble)
+
     def test_partial_retries_use_retained_planning_output_in_every_consumer(self):
         # A failed ARM64 job and its merge can run on attempt 2 while the
         # successful AMD64 job keeps attempt-1 tags. All consumers must use
