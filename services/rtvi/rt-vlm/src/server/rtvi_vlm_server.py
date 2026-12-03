@@ -1377,6 +1377,7 @@ class RTVIServer:
                     request_id,
                     drain_timeout_sec=drain_timeout_sec,
                     abort_inflight=True,
+                    wait_for_stop=True,
                 )
                 return
             except ServiceException as ex:
@@ -1384,7 +1385,7 @@ class RTVIServer:
                     request_registered = request_id in self._stream_handler._request_info_map
                 if not request_registered:
                     return
-                if ex.status_code not in (409, 503) or (
+                if ex.status_code != 503 or (
                     attempt + 1 == STREAMING_VLM_DISCONNECT_CLEANUP_ATTEMPTS
                 ):
                     raise

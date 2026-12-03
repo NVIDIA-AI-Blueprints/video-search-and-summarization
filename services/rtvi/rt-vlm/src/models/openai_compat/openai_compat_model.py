@@ -780,7 +780,9 @@ def tensor_to_base64_jpeg(numpy_arrays, idx=0):
 
 class CompOpenAIModel(BaseVlmModel):
     def supports_streaming_vlm(self) -> bool:
-        return os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "false").lower() == "true"
+        return os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
 
     def _nim_streaming_request(self, method: str, path: str, payload: dict | None = None) -> dict:
         base = self._endpoint.rstrip("/")

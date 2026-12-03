@@ -104,6 +104,7 @@ def test_disconnect_cleanup_aborts_inflight_streaming_request():
         "request",
         drain_timeout_sec=1.0,
         abort_inflight=True,
+        wait_for_stop=True,
     )
 
 
@@ -127,7 +128,7 @@ def test_disconnect_cleanup_survives_sse_cancellation():
         if attempts == 1:
             first_attempt.set()
             assert release_first_attempt.wait(timeout=2)
-            raise ServiceException("stopping", "ResourceInUse", 409)
+            raise ServiceException("draining", "ServerBusy", 503)
         if attempts == 2:
             raise ServiceException("draining", "ServerBusy", 503)
         cleanup_done.set()
