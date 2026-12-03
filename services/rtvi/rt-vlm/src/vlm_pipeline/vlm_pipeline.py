@@ -132,6 +132,13 @@ def _validate_native_streaming_worker_count(num_vlm_procs: int) -> None:
         )
 
 
+def _validate_streaming_nim_worker_count(num_vlm_procs: int) -> None:
+    if _parse_bool_env("VIA_VLM_STREAMING_NIM_ENABLED") and num_vlm_procs != 1:
+        raise ValueError(
+            "NIM Streaming VLM requires exactly one VLM process so frame updates stay ordered"
+        )
+
+
 def _fast_image_asset_chunk_decode_enabled() -> bool:
     return os.environ.get(FAST_IMAGE_ASSET_CHUNK_DECODE_ENV, "false").strip().lower() in (
         "1",
@@ -430,6 +437,14 @@ def _fselect_emits_empty_static_chunks() -> bool:
         return int(raw) == 0
     except ValueError:
         return False
+
+
+def _fit_nim_live_frame(query: VlmQuery, model_type: VlmModelType) -> bool:
+    return (
+        model_type == VlmModelType.OPENAI_COMPATIBLE
+        and query.inference_mode == "streaming_vlm"
+        and _parse_bool_env("VIA_VLM_STREAMING_NIM_ENABLED", False)
+    )
 
 
 class DecoderProcess(ProcessBase):
@@ -1025,6 +1040,7 @@ class DecoderProcess(ProcessBase):
             enable_jpeg_output=self._enable_jpeg_tensors,
             data_type_int8=self._data_type_int8,
             audio_support=self._enable_audio,
+            fit_live_frame=_fit_nim_live_frame(vlm_query, self._vlm_model_type),
         )
 
         with self._live_stream_handle_info_lock:
@@ -2282,6 +2298,7 @@ class VlmPipeline:
             logger.info(f"GPUs per VLM instance: {self._num_gpus_per_vlm_proc}")
 
         _validate_native_streaming_worker_count(self._num_vlm_procs)
+        _validate_streaming_nim_worker_count(self._num_vlm_procs)
         logger.info(f"num_vlm_procs set to {self._num_vlm_procs}")
 
         # Create the ASR processes
@@ -2845,6 +2862,7 @@ class VlmPipeline:
             int(vlm_query.vlm_input_width or 0),
             int(vlm_query.vlm_input_height or 0),
             bool(vlm_query.enable_audio or False),
+            _fit_nim_live_frame(vlm_query, self._args.vlm_model_type),
         )
 
     def add_live_stream(

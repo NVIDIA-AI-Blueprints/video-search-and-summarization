@@ -118,40 +118,20 @@ def test_query_defaults_to_chunked_and_maps_streaming_nim_options():
     ).frame_index == 0
 
 
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({}, "exactly one frame"),
-        ({"num_frames_per_second_or_fixed_frames_chunk": 2}, "exactly one frame"),
-        (
-            {
-                "num_frames_per_second_or_fixed_frames_chunk": 1,
-                "use_fps_for_chunking": True,
-            },
-            "exactly one frame",
-        ),
-        (
-            {"num_frames_per_second_or_fixed_frames_chunk": 1, "top_k": 10},
-            "does not support: top_k",
-        ),
-        (
-            {
-                "num_frames_per_second_or_fixed_frames_chunk": 1,
-                "streaming_question_on_decode": True,
-            },
-            "first frame",
-        ),
-    ],
-)
-def test_streaming_query_rejects_unsupported_contract(overrides, message):
-    with pytest.raises(ValueError, match=message):
-        VlmQuery(
-            id=uuid4(),
-            prompt="Describe.",
-            model="model",
-            inference_mode="streaming_vlm",
-            **overrides,
-        )
+def test_streaming_query_preserves_ordered_multi_frame_chunks():
+    query = VlmQuery(
+        id=uuid4(),
+        prompt="Describe.",
+        model="model",
+        inference_mode="streaming_vlm",
+        streaming_frame_policy="ordered",
+        streaming_window_frames=32,
+        num_frames_per_second_or_fixed_frames_chunk=4,
+        use_fps_for_chunking=True,
+    )
+    params = VlmRequestParams.from_vlm_query(query)
+    assert params.streaming_fps == 4.0
+    assert params.streaming_window_frames == 32
 
 
 def test_live_queries_on_one_stream_keep_separate_sessions():

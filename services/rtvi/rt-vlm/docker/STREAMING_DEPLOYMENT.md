@@ -10,11 +10,11 @@ headroom for RTVI; NIM's default `NIM_GPU_MEMORY_UTILIZATION=0.75` is a starting
 point, not a capacity guarantee. Do not run another inference service on the
 same GPU unless its memory allocation is accounted for.
 
-## Independent Turbo NIM
+## Independent Cosmos3 NIM
 
-In `turbo-nim`, copy `.env.example` to `.env`. Replace both absolute directory
-paths; the cache must be writable by NIM's runtime user. Authenticate to
-`nvcr.io` with your own NGC entitlement, without committing credentials.
+In `turbo-nim`, copy `.env.example` to `.env`. Set the cache directory to an absolute path writable by NIM’s runtime user.
+Export `NGC_API_KEY` for model download and authenticate to `nvcr.io` with your
+NGC entitlement.
 
 ```bash
 cd turbo-nim
@@ -24,8 +24,7 @@ curl --fail http://localhost:18093/v1/health/ready
 curl --fail http://localhost:18093/v1/models
 ```
 
-The pinned experimental Turbo container loads Nano BF16 weights. DFlash is
-disabled: this is an integration configuration, not the tuned throughput setup.
+The released Cosmos3 container loads the Nano BF16 Reasoner weights.
 The default loopback binding permits host-local clients only. For bridged RTVI
 or a different host, set `NIM_BIND_ADDRESS` to an appropriate host interface and
 restrict access with your firewall; use an authenticated gateway outside trusted
@@ -46,9 +45,8 @@ curl --fail http://localhost:18094/v1/health/ready
 
 RTVI decodes the RTSP feed and sends frames to persistent NIM REST sessions.
 Do not use `localhost` in the endpoint unless RTVI shares the host network.
-The NIM override defaults `OPENAI_MAX_PARALLEL_REQUESTS` to 48 to match the
-tested streaming session pool; set it to your NIM session capacity so work does
-not queue inside RTVI.
+The standalone override defaults `OPENAI_MAX_PARALLEL_REQUESTS` to 2. Match
+it to the configured NIM session capacity.
 The inherited Compose stack includes Kafka and Redis; ensure host ports 9094
 and `KAFKA_PORT` are free. Start only one RTVI recipe at a time.
 
@@ -95,13 +93,16 @@ Then request captions in terminal 1. `curl -N` displays SSE events as they arriv
 jq -n --arg id "$ASSET_ID" --arg model "$MODEL" '{
   id:$id, model:$model, prompt:"Describe the visible scene briefly.",
   stream:true, inference_mode:"streaming_vlm", streaming_frame_policy:"ordered",
-  chunk_duration:1, num_frames_per_second_or_fixed_frames_chunk:1,
-  use_fps_for_chunking:false, max_tokens:32, temperature:0
+  chunk_duration:1, num_frames_per_second_or_fixed_frames_chunk:4,
+  use_fps_for_chunking:true, streaming_window_frames:32,
+  vlm_input_width:512, vlm_input_height:288, max_tokens:32, temperature:0
 }' | curl --fail --silent --show-error -N "$API/generate_captions" \
   -H 'Content-Type: application/json' --data-binary @-
 ```
 
-This uses one sampled frame per update, not every decoded camera frame. Captions
+RT-VLM fits each frame inside the requested dimensions, preserves its aspect
+ratio, and sends the sampled frames in order. The retention window remains
+subject to NIM’s session-token limit. Captions
 arrive in `data:` events containing `chunk_responses`; SSE comment/heartbeat
 lines are not captions. An abbreviated example of the response shape is:
 
@@ -129,30 +130,7 @@ receive HTTP 409 while cleanup is in progress. The Python smoke client handles
 the demonstrated stop-before-disconnect ordering and retries temporary cleanup
 conflicts with a bounded wait.
 
-## Validation
-
-Validation status: the RTVI-to-NIM override and standalone NIM configuration
-pass `docker compose config --quiet`. The live validation used an external H.264
-RTSP source at 1920x1080. The offline REST-client check passes success and
-failed-inference cleanup cases:
-`python3 -m unittest discover -s scripts -p test_smoke_rtsp_streaming.py`
-(run from the RT-VLM source directory).
-
-Full RTSP-to-RTVI-to-Turbo-NIM REST caption smoke validation passed on October 5,
-2026: five nonempty captions with frame indices 0-4, one sampled frame per
-update, successful stop and camera removal (HTTP 200), and zero remaining RTVI
-streams. No runtime ERROR logs or tracebacks were found in the final run. Owned
-containers were removed and GPU memory returned to 14 MiB.
-
-The test used an H100 PCIe 80 GB shared by RTVI decoding and NIM inference,
-the pinned Turbo image above, Nano BF16 weights, and speculation disabled.
-RTVI used this branch's source mounted onto foundation image
-`sha256:c8551f83f7abed6c89c597c4edffec587efc5cd9e52991bdb29d6c9d6e615fba`;
-it was not a clean Dockerfile rebuild. Startup plugin warnings remain in that
-foundation image. Native RTSP mode, sustained throughput, SOP accuracy, and
-action localization replacement are not validated by this smoke test. Cold
-initialization produced backlog, so these five captions are not latency
-benchmark evidence.
+## Clean up
 
 Stop each deployment with its matching project name and Compose files:
 

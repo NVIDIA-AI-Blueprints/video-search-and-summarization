@@ -26,6 +26,7 @@ import time as _time
 import uuid
 from dataclasses import dataclass, field
 from typing import List, Optional
+from urllib.error import HTTPError
 from urllib import request as urlrequest
 
 import numpy
@@ -815,6 +816,7 @@ class CompOpenAIModel(BaseVlmModel):
             {
                 "system_prompt": config.system_prompt or "You are a video assistant.",
                 "question": query,
+                "fps": float(options.get("fps", 1.0)),
                 "sampling": {
                     "max_tokens": config.max_new_tokens,
                     "temperature": config.temperature,
@@ -931,7 +933,12 @@ class CompOpenAIModel(BaseVlmModel):
         with session.close_lock:
             session.closed = True
             if not session.remote_deleted:
-                self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")
+                try:
+                    self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")
+                except HTTPError as error:
+                    error.close()
+                    if error.code not in (404, 410):
+                        raise
                 session.remote_deleted = True
 
     def configure_azure_openai(
