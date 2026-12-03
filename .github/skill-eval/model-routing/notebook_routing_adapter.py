@@ -100,13 +100,22 @@ class _MockUpstreamHandler(BaseHTTPRequestHandler):
     """Minimal OpenAI-compatible completion endpoint. Echoes the requested
     model id so the router's decision log attributes each request to the
     target that was actually routed. A judge call carries a response_format;
-    it gets a packaged capability verdict that alternates between the tiers."""
+    it gets a packaged capability verdict that alternates between the tiers.
+    A call to a VLM id without an image or video part is refused, so a route
+    that drops the media on the way to the judge or to a target fails the run."""
 
     verdicts = 0
 
     def do_POST(self):  # noqa: N802 - http.server contract
         length = int(self.headers.get("Content-Length", 0))
         request = json.loads(self.rfile.read(length) or b"{}")
+        if str(request.get("model", "")).startswith("mock/vlm-") and not any(
+                isinstance(part, dict) and part.get("type") in ("image_url", "video_url")
+                for message in request.get("messages", [])
+                if isinstance(message.get("content"), list)
+                for part in message["content"]):
+            self.send_error(400, "VLM request without an image or video part")
+            return
         if "response_format" in request:
             type(self).verdicts += 1
             weak = type(self).verdicts % 2 == 1
