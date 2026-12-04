@@ -63,7 +63,9 @@ services:
       # Prevent a saved browser preference from bypassing the adapter via the legacy WebSocket.
       NEXT_PUBLIC_FORCE_HTTP_CHAT_TRANSPORT: ${NEXT_PUBLIC_FORCE_HTTP_CHAT_TRANSPORT:-${VSS_AGENT_ADAPTER_ENABLED:-false}}
       # === App wide chat sidebar ===
-      NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR: ${NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR:-true}
+      # Follows the external harness adapter unless set explicitly; profiles that
+      # ship an in-stack agent (warehouse-operations) set it to true.
+      NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR: ${NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR:-${VSS_AGENT_ADAPTER_ENABLED:-false}}
       NEXT_PUBLIC_CHAT_SIDEBAR_OPEN_DEFAULT: ${NEXT_PUBLIC_CHAT_SIDEBAR_OPEN_DEFAULT:-false}
       NEXT_PUBLIC_SIDEBAR_CHAT_WORKFLOW: ${NEXT_PUBLIC_SIDEBAR_CHAT_WORKFLOW:-Vision Agent}
       NEXT_PUBLIC_SIDEBAR_CHAT_WEBSOCKET_CHAT_COMPLETION_URL: ${VSS_PUBLIC_WS_PROTOCOL}://${VSS_PUBLIC_HOST}:${VSS_PUBLIC_PORT}/websocket

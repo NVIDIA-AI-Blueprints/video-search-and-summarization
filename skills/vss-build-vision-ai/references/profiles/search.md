@@ -17,7 +17,7 @@ Authoritative source:
 `deploy/docker/developer-profiles/dev-profile-search/overrides.env`.
 
 ```text
-kibana-init-container-search,vss-search-analytics-2d-fusion,vss-video-analytics-api,nvstreamer-2d-fusion,perception-2d-fusion,vss-agent,phoenix,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-embed,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,rtvi-vlm,llm_${LLM_MODE}_${LLM_NAME_SLUG}
+kibana-init-container-search,vss-search-analytics-2d-fusion,vss-video-analytics-api,nvstreamer-2d-fusion,perception-2d-fusion,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-embed,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,rtvi-vlm
 ```
 
 Docker search runs VIOS in **direct** mode (`VST_USE_SDRC=false`, no SDRC
@@ -33,9 +33,8 @@ compose tokens). Helm search keeps SDRC enabled for live multi-worker scale.
 | RT-VLM | `rtvi-vlm` |
 | ELK | `elasticsearch`, `elasticsearch-init-container`, `kafka`, `kafka-topic-init-container`, `redis`, `kibana`, `logstash`, `broker-health-check`, `kibana-init-container-search` |
 | VIOS | `nvstreamer-2d-fusion`, `centralizedb`, `vst-ingress`, `sensor-ms`, `streamprocessing-ms` |
-| Agent | `vss-agent`, `vss-ui`, `phoenix` |
+| UI | `vss-ui` |
 | Ingress | `vss-haproxy-ingress` |
-| LLM NIM | `llm_${LLM_MODE}_${LLM_NAME_SLUG}` |
 
 ## Source registration and fan-out
 

@@ -19,17 +19,16 @@ Authoritative source:
 `deploy/docker/developer-profiles/dev-profile-base/overrides.env`.
 
 ```text
-phoenix,redis,vss-haproxy-ingress,vss-ui,vss-agent,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,llm_${LLM_MODE}_${LLM_NAME_SLUG},rtvi-vlm
+redis,vss-haproxy-ingress,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,rtvi-vlm
 ```
 
 ## Capability owners present
 
 | Owner | Service profile keys |
 |---|---|
-| Agent | `vss-agent`, `vss-ui`, `phoenix` |
+| UI | `vss-ui` |
 | Ingress | `vss-haproxy-ingress` |
 | VIOS | `centralizedb`, `vst-ingress`, `sensor-ms`, `streamprocessing-ms` |
-| LLM NIM | `llm_${LLM_MODE}_${LLM_NAME_SLUG}` |
 | RT-VLM | `rtvi-vlm` |
 
 `redis` is a shared peer used by this profile graph (see `services/elk.md` for
