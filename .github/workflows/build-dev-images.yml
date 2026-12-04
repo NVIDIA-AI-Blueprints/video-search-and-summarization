@@ -613,12 +613,12 @@ jobs:
     env:
       IMAGE_REBUILD_ID: ${{ needs.changes.outputs.rebuild-id }}
     needs: [changes, build-native-platforms]
+    # A failed matrix leg must not prevent publishing another image's complete set of platform tags.
     if: >-
-      always() &&
+      !cancelled() &&
       needs.changes.result == 'success' &&
       fromJSON(needs.changes.outputs.native-count) > 0 &&
-      (needs.build-native-platforms.result == 'success' ||
-       needs.build-native-platforms.result == 'skipped')
+      needs.build-native-platforms.result != 'cancelled'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -687,12 +687,18 @@ jobs:
         if: steps.preflight.outputs.skip != 'true' && steps.reuse.outputs.reuse != 'true'
         env:
           PLATFORM_LIST: ${{ matrix.platforms }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           platform_refs=()
           for platform in ${PLATFORM_LIST//,/ }; do
-            platform_refs+=(
-              "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}-${platform##*/}"
-            )
+            ref="${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}-${platform##*/}"
+            python3 .github/scripts/ghcr_image_guard.py verify \
+              --ref "$ref" \
+              --expect-tree-sha "${{ steps.meta.outputs.tree_sha }}" \
+              --expect-source-path "${{ matrix.source_path }}" \
+              --expect-image-name "${{ matrix.name }}"
+            platform_refs+=("$ref")
           done
 
           docker buildx imagetools create \
@@ -763,11 +769,15 @@ jobs:
     env:
       IMAGE_REBUILD_ID: ${{ needs.changes.outputs.rebuild-id }}
     needs: [changes, build, publish-native-images]
+    # A producer may skip only when the build plan selected no images for it.
     if: >-
-      always() && needs.changes.result == 'success' &&
-      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      !cancelled() && needs.changes.result == 'success' &&
+      (needs.build.result == 'success' ||
+       (fromJSON(needs.changes.outputs.standard-count) == 0 &&
+        needs.build.result == 'skipped')) &&
       (needs.publish-native-images.result == 'success' ||
-       needs.publish-native-images.result == 'skipped')
+       (fromJSON(needs.changes.outputs.native-count) == 0 &&
+        needs.publish-native-images.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
