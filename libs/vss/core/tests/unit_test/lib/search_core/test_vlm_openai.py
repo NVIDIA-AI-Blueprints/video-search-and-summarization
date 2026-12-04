@@ -21,6 +21,40 @@ class _VST:
         return "https://vst.example/clip.mp4"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "run,trial",
+    [("run-1", "trial_2"), (None, "trial"), ("run", None), ("a/b", "t"), ("r", "a b"), (".r", "t"), ("r", "t" * 256)],
+)
+async def test_analyzer_sends_only_valid_paired_relay_identity(monkeypatch, run, trial):
+    for name, value in (("VSS_RELAY_RUN", run), ("VSS_RELAY_TRIAL", trial)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+
+    def handler(request):
+        assert request.headers["authorization"] == "Bearer test-key"
+        if (run, trial) == ("run-1", "trial_2"):
+            assert request.headers["x-relay-run"] == run
+            assert request.headers["x-relay-trial"] == trial
+        else:
+            assert "x-relay-run" not in request.headers
+            assert "x-relay-trial" not in request.headers
+        return httpx.Response(200, json={"choices": [{"message": {"content": "answer"}}]})
+
+    analyzer = OpenAIVLMAnalyzer(base_url="https://vlm.example/v1", model="model", vst=_VST(), api_key="test-key")
+    analyzer._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        assert (
+            await analyzer.analyze(
+                sensor_id="cam", start_timestamp="0", end_timestamp="5", time_format="offset", prompt="What?"
+            )
+            == "answer"
+        )
+    finally:
+        await analyzer.aclose()
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     (
