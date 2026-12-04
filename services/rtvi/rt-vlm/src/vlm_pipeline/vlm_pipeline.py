@@ -37,7 +37,6 @@ from api_models.embeddings import TextEmbeddingsQuery
 from common.chunk_info import ChunkInfo
 from common.health_status import HealthStatus
 from common.logger import LOG_STATUS_LEVEL, logger
-from common.relay import batch_generation_config
 from common.service_exception import ServiceException
 from models.base_vlm_model import VlmGenerationConfig, VlmModelOutput
 from models.dynamic_model_loader import DynamicModelLoader, load_model
@@ -1525,7 +1524,7 @@ class VlmProcess(ProcessBase):
 
         # Use model classes directly instead of context classes
         ctx = self._model
-        generation_config = batch_generation_config(request_params)
+        generation_config = request_params[0].vlm_generation_config
 
         frames = kwargs.pop("frames", None)
         frame_times = kwargs.pop("frame_times", [[]] * len(chunk))
@@ -2486,12 +2485,7 @@ class VlmPipeline:
                 chunk_result.vlm_end_time = item.get("vlm_end_time", 0)
                 chunk_result.asr_start_time = item.get("asr_start_time", 0)
                 chunk_result.asr_end_time = item.get("asr_end_time", 0)
-                submitted = getattr(
-                    chunk_result.vlm_model_output, "submitted_frame_times", None
-                )
-                chunk_result.frame_times = (
-                    submitted if submitted is not None else item.get("frame_times", [])
-                )
+                chunk_result.frame_times = item.get("frame_times", [])
 
             if item.get("is_live_stream", False):
                 if chunk_result.vlm_end_time and chunk_result.vlm_end_time - (

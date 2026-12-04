@@ -133,6 +133,13 @@ vss vlm run --media-url https://host/clip.mp4 --prompt "What happens?"
 - **Credential.** `VSS_VLM_API_KEY`, when set, is sent as `Authorization: Bearer`
   on the probe and on every `vss vlm run`. A 401 or 403 from `/v1/models` stops
   `configure` with a request to export it.
+- **Evaluation identity.** Set both `VSS_RELAY_RUN` and `VSS_RELAY_TRIAL` to
+  add `X-Relay-Run` / `X-Relay-Trial` to VLM requests. Values must match
+  `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}`; if either is missing or invalid, neither
+  header is sent. For RT-VLM, enable forwarding in the service with
+  `VIA_VLM_FORWARD_HEADERS=x-relay-run,x-relay-trial`. Optional frame metadata
+  (`frame_times`, `frame_count`, `frame_time_origin`) appears in `run` output
+  and is saved under the job record's `output.ext` for retrieval with `get`.
 - **Backend.** Inference Hub identifies itself (LiteLLM `x-litellm-*` headers),
   and `configure` records the `openai` backend unless `VSS_VLM_BACKEND` or a
   saved non-default backend says otherwise. A model list reporting vLLM is only

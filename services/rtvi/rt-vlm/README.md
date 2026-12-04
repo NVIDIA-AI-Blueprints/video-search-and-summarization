@@ -1246,13 +1246,13 @@ environment variable in the RT-VLM service container:
 VIA_VLM_FORWARD_HEADERS=x-relay-run,x-relay-trial
 ```
 
-Forwarding is disabled when the variable is unset or empty. Header names are
-case-insensitive and values use the same identifier validation. Authorization,
-cookie, host, proxy-authorization, set-cookie, and content-* headers cannot be
-forwarded through this setting. The upstream client's own credentials are
-unchanged. Identity travels with each request through the pipeline and is never
-stored on the shared OpenAI client. A batch containing different identities
-forwards none. The LangChain/Azure-wrapper transport does not support forwarding.
+Forwarding is disabled when the variable is unset or empty. Both Relay header
+names must be enabled; names are case-insensitive and values use the same identifier
+validation. Only this fixed pair can be forwarded; all other headers are ignored.
+The upstream client's own credentials are unchanged. Identity travels with each request through the pipeline and is never
+stored on the shared OpenAI client. Live NIM Streaming VLM sessions retain the
+same identity for creation, frame updates, and deletion. The LangChain/Azure-wrapper
+transport does not support forwarding and logs a warning once when requested.
 Run/trial identity associates a call with a trial; exact tool-step nesting still
 requires a separate invocation identifier.
 
@@ -1272,7 +1272,10 @@ offsets from each processing chunk. For JPEG requests they identify the submitte
 images, including any fallback subsampling. For encoded video they identify the
 frames used to construct the video; further upstream sampling is not observable.
 Decoded frames alone do not qualify as submission evidence. `vss vlm run` copies
-available extensions into its JSON output and accepts older services without them.
+available extensions into its JSON output and saves them in the job record's
+`output.ext`, so `vss vlm get --job-id` can retrieve them. Older services without
+these extensions remain supported. Enabling tracing does not change frame sampling
+or the model prompt; both traced and untraced prompts describe the submitted frames.
 
 For a downloaded VIOS clip, the offset into the original recording remains
 unknown. Do not infer it from the requested window start: keyframe snapping can

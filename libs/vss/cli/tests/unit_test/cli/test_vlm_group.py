@@ -121,6 +121,29 @@ def test_run_preserves_optional_frame_metadata(configured, monkeypatch, metadata
             assert result.body[name] == metadata[name]
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"frame_times": [0.1, 1.2], "frame_count": 2, "frame_time_origin": "submitted_media_pts"},
+    ],
+)
+def test_run_frame_evidence_survives_get(configured, monkeypatch, metadata):
+    from vss_cli.group import Context
+    from vss_cli.vlm.group import VlmGroup
+
+    monkeypatch.setattr(httpx, "post", _fake_post(httpx.Response(200, json={**_completion(), **metadata})))
+    ctx = Context(deployment=configured, memory=_in_memory(configured))
+    group = VlmGroup()
+    result = group.run("", VlmInput(prompt="What?", media_url="http://h/clip.mp4"), ctx)
+    assert result.exit == Exit.SUCCESS
+    stored = group.get(result.job_id, ctx).body
+    for key in ("frame_times", "frame_count", "frame_time_origin"):
+        assert (key in stored["output"]["ext"]) == (key in metadata)
+        if key in metadata:
+            assert stored["output"]["ext"][key] == result.body[key] == metadata[key]
+
+
 def _fake_post(response: Any) -> Any:
     """Return a callable that patches httpx.post with a fixed response."""
     if isinstance(response, Exception):

@@ -1412,6 +1412,7 @@ throughput test does not establish leak freedom.
 | `AZURE_OPENAI_API_VERSION` | Azure OpenAI API version for `openai-compat` | Empty |
 | `VIA_VLM_API_KEY` | OpenAI-compatible VLM API key | Compose: Empty; Helm: `ngc-api/NGC_API_KEY` secret |
 | `VIA_VLM_ENDPOINT` | OpenAI-compatible VLM endpoint URL | Empty |
+| `VIA_VLM_FORWARD_HEADERS` | Opt-in Relay identity forwarding for OpenAI SDK and live NIM Streaming VLM requests. Set to `x-relay-run,x-relay-trial`; only this validated pair is forwarded. LangChain/Azure-wrapper forwarding is unsupported. | Empty (disabled) |
 | `VIA_VLM_OPENAI_MODEL_DEPLOYMENT_NAME` | OpenAI-compatible VLM model or deployment name | Empty |
 | `VIA_VLM_OPENAI_TOKEN_PARAM` | Token-limit field for `openai-compat`: `max_tokens` or `max_completion_tokens` | `max_tokens` |
 | `NV_LLMG_CLIENT_ID` | NVIDIA LLM Gateway OAuth client ID for `openai-compat` | Empty |

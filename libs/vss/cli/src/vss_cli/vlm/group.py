@@ -32,7 +32,8 @@ Intent (VLM-6) classifies what this call is for: ``qa`` (default), ``critic``,
 to harness routing (NFR-5) without the CLI implementing the routing itself.
 
 Persistence (VLM-5) stores ``output.answer``, ``output.ext`` (model, intent,
-completion_id) and ``output.handles.media_urls``. Opt out with ``--no-persist``.
+completion_id, optional submitted-frame evidence) and ``output.handles.media_urls``.
+Opt out with ``--no-persist``.
 """
 
 from __future__ import annotations
@@ -112,7 +113,7 @@ def _default_model(deployment: config_mod.Deployment) -> str:
 
 
 def _vlm_headers() -> dict[str, str]:
-    """Request headers, with ``VSS_VLM_API_KEY`` as a Bearer token when set."""
+    """Bearer credentials plus validated ``VSS_RELAY_RUN``/``VSS_RELAY_TRIAL`` IDs."""
     headers = {"Content-Type": "application/json", **relay_headers()}
     key = config_mod.vlm_api_key()
     if key:
@@ -1056,6 +1057,11 @@ class VlmGroup(CommandGroup):
             media_url=None if _use_base64_effective else media_url,
             intent=inputs.intent,
             completion_id=completion_id,
+            frame_evidence={
+                key: completion[key]
+                for key in ("frame_times", "frame_count", "frame_time_origin")
+                if completion.get(key) is not None
+            },
         )
         terminal = adapter.terminal_record(
             job_id=job_id,

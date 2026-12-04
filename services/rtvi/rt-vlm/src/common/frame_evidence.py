@@ -10,7 +10,9 @@ def chat_frame_evidence(responses):
         for response in responses
     ):
         return {}
-    times = [time for response in responses for time in (response.frame_times or [])]
+    times = [
+        time for response in responses for time in response.vlm_model_output.submitted_frame_times
+    ]
     if not times:
         return {}
     return {

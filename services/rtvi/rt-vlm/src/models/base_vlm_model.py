@@ -64,8 +64,8 @@ class VlmModelOutput:
     input_tokens: int = 0
     output_tokens: int = 0
     reasoning_description: str = ""
-    submitted_frame_times: Optional[List[float]] = None
     streaming_metrics: Optional[Dict[str, Any]] = None
+    submitted_frame_times: Optional[List[float]] = None
 
 
 class BaseVlmModel(ABC):
