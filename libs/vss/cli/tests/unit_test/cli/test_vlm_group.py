@@ -74,6 +74,35 @@ def _completion(answer: str = "I see a forklift in aisle 3.") -> dict[str, Any]:
     }
 
 
+
+@pytest.mark.parametrize(
+    ("run", "trial", "valid"),
+    [
+        ("run-1", "trial_2.3", True),
+        ("a" * 255, "b", True),
+        (None, "trial", False),
+        ("run", None, False),
+        ("a/b", "trial", False),
+        ("a b", "trial", False),
+        (".run", "trial", False),
+        ("a" * 256, "trial", False),
+        ("run", "a\n", False),
+    ],
+)
+def test_vlm_relay_headers_are_paired_and_validated(monkeypatch, run, trial, valid):
+    from vss_cli.vlm.group import _vlm_headers
+
+    for name, value in (("VSS_RELAY_RUN", run), ("VSS_RELAY_TRIAL", trial)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("VSS_VLM_API_KEY", "test-key")
+    expected = {"Content-Type": "application/json", "Authorization": "Bearer test-key"}
+    if valid:
+        expected.update({"X-Relay-Run": run, "X-Relay-Trial": trial})
+    assert _vlm_headers() == expected
+
+
 def _fake_post(response: Any) -> Any:
     """Return a callable that patches httpx.post with a fixed response."""
     if isinstance(response, Exception):

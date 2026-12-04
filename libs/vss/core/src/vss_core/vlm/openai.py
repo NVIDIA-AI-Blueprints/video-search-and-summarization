@@ -30,6 +30,7 @@ from vss_core._foundation.errors import ConfigurationError
 from vss_core._foundation.retry import create_retry_strategy
 from vss_core._foundation.sanitize import scrub_log
 from vss_core._foundation.time_measure import TimeMeasure
+from vss_core.relay import relay_headers
 
 if TYPE_CHECKING:
     from vss_core.vios.protocols import VSTSnapshot
@@ -156,7 +157,7 @@ class OpenAIVLMAnalyzer:
                 ],
             }
             self._add_model_runtime_options(payload, duration_seconds)
-            headers = {"Content-Type": "application/json"}
+            headers = {"Content-Type": "application/json", **relay_headers()}
             if self._api_key:
                 headers["Authorization"] = f"Bearer {self._api_key}"
 
