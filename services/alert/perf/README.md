@@ -42,10 +42,12 @@ not override this benchmark setting. Internal routing, health checks, and model
 server ports remain unchanged.
 
 Configure sensors, duration, source video, alert category, worker count,
-synthetic event rate and coverage settings in `configs/config.yaml`. The initial
-workload uses one sensor and five minutes. Five synthetic submissions provide a
-smoke check, not a statistically strong p99 baseline. No extra latency threshold
-is introduced by the adapter.
+synthetic event rate and coverage settings in `configs/config.yaml`. The default
+workload uses one sensor, ten minutes and 50 synthetic alerts per minute: a target
+of 500 submissions total, distributed across sensors. The 90-second summary buffer
+does not add submissions. The injection rate and duration are configurable per
+scenario; this sample count alone does not establish a stable p99 baseline. No
+extra latency threshold is introduced by the adapter.
 
 The default dataset is `Metropolis-Short-Video-Event-Verification`, tenant
 `0573334707593577`, group `vss-bp-team`; videos are under `warehouse_chunks` and
@@ -65,8 +67,15 @@ with the relative path in the error.
 
 Native fixed container identities require
 exclusive node access; an existing `vss` Compose project is rejected. Diagnostics
-are collected before project teardown on success or failure. Failed runtime
-trees are retained privately on the node for investigation and are not reports.
+are collected before project teardown on success or failure. Runtime trees are
+registered to their owning run. After diagnostics and teardown,
+cleanup verifies that no container references the tree and removes it, using a
+bounded, narrowly scoped privileged retry for container-created files when needed.
+Cleanup failures preserve measurements, produce an operational failure, and leave
+an ownership record for the lifecycle guard to retry before another deployment.
+See `diagnostics/runtime-cleanup-status.json`; datasets, model caches, and reports
+are outside the cleanup scope. Recovery applies only to registered directories;
+older unregistered leftovers require separate review.
 
 ## Results
 

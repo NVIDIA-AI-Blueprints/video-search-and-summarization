@@ -181,9 +181,10 @@ def test_dataset_paths_cannot_escape_dataset_root(tmp_path):
 @pytest.mark.parametrize("inherited_path", [None, "/path/to/stale-data", "/tmp/other-deployment"])
 @pytest.mark.parametrize("scenario", ["synthetic_alerts", "e2e_alerts_eval", "all"])
 @pytest.mark.parametrize("gpu_model", [None, "RTXPRO6000BW-SE"])
+@pytest.mark.parametrize("cleanup_failure", [False, True])
 def test_pipeline_outcome_and_canonical_report(
     tmp_path, monkeypatch, native_exit, verification_failures, expected_exit,
-    inherited_path, scenario, gpu_model,
+    inherited_path, scenario, gpu_model, cleanup_failure, request,
 ):
     import json
     import os
@@ -225,6 +226,14 @@ def test_pipeline_outcome_and_canonical_report(
         runner.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0)
     )
     monkeypatch.setattr(runner, "collect_diagnostics", lambda *_: None)
+    monkeypatch.setattr(runner.runtime_cleanup, "assert_unused", lambda *_, **__: None)
+    if cleanup_failure:
+        def fail_cleanup(registry, *_, **__):
+            record = runner.runtime_cleanup.private_json(registry, os.getuid())
+            work = Path(record["path"])
+            request.addfinalizer(lambda: runner.shutil.rmtree(work) if work.exists() else None)
+            return dict(status="failed", error="permission failure", path=str(work))
+        monkeypatch.setattr(runner.runtime_cleanup, "cleanup", fail_cleanup)
     monkeypatch.setattr(
         runner, "discover_platform", lambda **_: {"gpu": {
             "model": "H100", "full_name": "NVIDIA H100", "count": 1,
@@ -285,7 +294,7 @@ def test_pipeline_outcome_and_canonical_report(
                  "--triggered-by", "manual"]
     if gpu_model:
         arguments += ["--gpu-model", gpu_model]
-    assert runner.main(arguments) == expected_exit
+    assert runner.main(arguments) == (1 if cleanup_failure else expected_exit)
     assert checked_ports == [8001]
     assert fetched_urls == []
     assert os.environ["HOST_IP"] == "<HOST_IP>"
@@ -315,6 +324,9 @@ def test_pipeline_outcome_and_canonical_report(
         "synthetic_kafka" if scenario in ("synthetic_alerts", "all") else "e2e_kafka"
     )
     assert report["metadata"]["config"]["agent_host_port"] == 8001
+    if cleanup_failure and not native_exit:
+        assert report["test_cases"][-1]["error"]["stage"] == "runtime_cleanup"
+        assert report["test_cases"][0]["native_summary"] == native_summary
     if native_exit:
         assert report["test_cases"][-1]["error"]["stage"] == "benchmark"
     else:
@@ -323,7 +335,8 @@ def test_pipeline_outcome_and_canonical_report(
         assert case["metrics"]["latency"]["e2e_seconds"] == native_summary["e2e_avg_sec"]
         assert case["metrics"]["latency"]["e2e_p90_seconds"] == native_summary["e2e_p90_sec"]
     assert report["summary"]["overall_status"] == (
-        "FAIL" if native_exit or verification_failures else "PASS"
+        "PARTIAL" if cleanup_failure and not native_exit and not verification_failures
+        else "FAIL" if native_exit or verification_failures else "PASS"
     )
 
 
@@ -453,6 +466,9 @@ def test_only_synthetic_alerts_is_enabled():
     config = yaml.safe_load((PERF / "configs/config.yaml").read_text())
     assert set(config["test_scenarios"]) == {"synthetic_alerts", "e2e_alerts_eval"}
     assert runner.resolve_scenario(config, "all") == "synthetic_alerts"
+    workload = config["test_scenarios"]["synthetic_alerts"]["workload"]
+    assert workload["latency_duration"] == "10m"
+    assert workload["synthetic_alerts_per_minute"] == 50
     assert runner.resolve_scenario(config, "synthetic_alerts") == "synthetic_alerts"
     with pytest.raises(ValueError, match="disabled"):
         runner.scenario_settings(PERF / "configs/config.yaml", "e2e_alerts_eval")

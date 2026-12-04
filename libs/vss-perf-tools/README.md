@@ -58,3 +58,12 @@ inventory; its four explicit image overrides are configured in the same flat map
 Run `pytest libs/vss-perf-tools/tests` in a perf test environment to validate the
 loader, deployment defaults, build-argument forwarding, and Compose interpolation.
 Compose tests need the Docker Compose CLI but do not start containers or pull images.
+
+`runtime_cleanup.py` provides the Alerts adapter with standard-library-only cleanup
+of registered private runtime directories. It validates a private ownership record,
+directory inode/device, and marker; checks container bind references and host
+mounts; and uses a bounded `sudo -n` retry only when ordinary removal is denied.
+It never prunes containers or volumes, follows directory symlinks, or deletes
+shared data. Permission failures include ownership metadata in the cleanup receipt.
+The internal lifecycle guard retains a versioned copy for later recovery, so a
+previous checkout is not required. Existing unregistered leftovers are not adopted.

@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import uuid
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,7 @@ PERF_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PERF_ROOT.parents[2]
 sys.path.insert(0, str(REPO_ROOT / "libs/vss-perf-reporting/src"))
 sys.path.insert(0, str(REPO_ROOT / "libs/vss-perf-tools"))
+import runtime_cleanup  # noqa: E402
 from support_images import load as load_images, environment as image_environment, save_snapshot  # noqa: E402
 
 from vss_perf_reporting import build_and_save, discover_platform  # noqa: E402
@@ -383,6 +386,9 @@ def main(argv=None):
     cases = []
     fatal = None
     work = None
+    cleanup_registry = None
+    cleanup_docker = [shutil.which("docker") or "docker"]
+    cleanup_run_id = env.get("PERF_RUN_ID") or uuid.uuid4().hex
     metadata_config = {
         "config_id": args.config_id,
         "artifact_ref": env.get("IMAGE_TAG") or env.get("ARTIFACT_REF", ""),
@@ -427,10 +433,24 @@ def main(argv=None):
             if not shutil.which(binary):
                 raise ValueError(f"Required host executable is missing: {binary}")
         work = Path(tempfile.mkdtemp(prefix="alerts-perf-"))
+        cleanup_registry = output / "diagnostics/runtime-owner.json"
+        if env.get("PERF_SESSION_DIR"):
+            session = Path(env["PERF_SESSION_DIR"])
+            session_stat = session.lstat()
+            if session.is_symlink() or not session.is_dir() or session_stat.st_uid != os.getuid() or session_stat.st_mode & 0o077:
+                raise RuntimeError("Invalid lifecycle session for runtime registration")
+            cleanup_registry = session / "runtime-owner.json"
+            helper_bytes = Path(runtime_cleanup.__file__).read_bytes()
+            helper_copy = session / "runtime-cleanup.py"
+            helper_copy.write_bytes(helper_bytes)
+            helper_copy.chmod(0o700)
+            runtime_cleanup.save(session / "runtime-tool.json", {"sha256": hashlib.sha256(helper_bytes).hexdigest()})
+        runtime_cleanup.register(work, cleanup_registry, cleanup_run_id)
         if subprocess.run(
             ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         ).returncode:
             docker = shutil.which("docker")
+            cleanup_docker = ["sudo", "-n", docker]
             run(["sudo", "-n", docker, "info"], stdout=subprocess.DEVNULL)
             tools = work / "bin"
             tools.mkdir()
@@ -636,18 +656,20 @@ def main(argv=None):
                 )
             except Exception as error:
                 fatal = f"{fatal + '; ' if fatal else ''}teardown: {error}"
-        if work is not None and fatal is None:
+        if work is not None and cleanup_registry is not None and cleanup_registry.is_file():
             try:
-                shutil.rmtree(work)
-            except OSError as error:
-                print(
-                    f"Private runtime removal warning: {work}: {error}", file=sys.stderr
+                receipt = runtime_cleanup.cleanup(
+                    cleanup_registry, os.getuid(), cleanup_run_id, cleanup_docker, env=env,
                 )
-        elif work is not None:
-            print(
-                f"Private runtime retained for node debugging: {work} (not archived)",
-                file=sys.stderr,
-            )
+                runtime_cleanup.save(output / "diagnostics/runtime-cleanup-status.json", receipt)
+            except Exception as error:
+                receipt = dict(status="failed", error=type(error).__name__)
+            if receipt["status"] != "clean":
+                if fatal is None:
+                    stage = "runtime_cleanup"
+                fatal = f"{fatal + '; ' if fatal else ''}runtime_cleanup: {receipt.get('error', 'incomplete')}"
+                # Keep measurements as their own test case; report infrastructure failure separately.
+                print("Runtime cleanup incomplete; registered directory retained for recovery", file=sys.stderr)
     if fatal:
         cases.append(
             {

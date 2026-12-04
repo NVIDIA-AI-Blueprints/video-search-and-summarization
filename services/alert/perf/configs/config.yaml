@@ -11,11 +11,11 @@ global:
     ground_truth_subpath: test_annotation.json
   workload: &workload
     num_sensors: 1
-    latency_duration: 5m
+    latency_duration: 10m
     latency_source_video: warehouse_1_540_7.mp4
     alert_category: FOV Count Violation
     workers: 30
-    synthetic_alerts_per_minute: 1
+    synthetic_alerts_per_minute: 50
     synthetic_event_duration_ms: 30000
     summary_buffer_seconds: 90
     min_coverage_ratio: 0.99
