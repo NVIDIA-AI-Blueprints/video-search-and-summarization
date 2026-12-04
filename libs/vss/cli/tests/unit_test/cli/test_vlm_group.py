@@ -74,7 +74,6 @@ def _completion(answer: str = "I see a forklift in aisle 3.") -> dict[str, Any]:
     }
 
 
-
 @pytest.mark.parametrize(
     ("run", "trial", "valid"),
     [
@@ -101,6 +100,48 @@ def test_vlm_relay_headers_are_paired_and_validated(monkeypatch, run, trial, val
     if valid:
         expected.update({"X-Relay-Run": run, "X-Relay-Trial": trial})
     assert _vlm_headers() == expected
+
+
+@pytest.mark.parametrize(
+    "metadata", [{}, {"frame_times": [0.1, 1.2], "frame_count": 2, "frame_time_origin": "submitted_media_pts"}]
+)
+def test_run_preserves_optional_frame_metadata(configured, monkeypatch, metadata):
+    from vss_cli.group import Context
+    from vss_cli.vlm.group import VlmGroup
+
+    completion = {**_completion(), **metadata}
+    monkeypatch.setattr(httpx, "post", _fake_post(httpx.Response(200, json=completion)))
+    ctx = Context(deployment=configured)
+    ctx.extra = {"no_persist": True}
+    result = VlmGroup().run("", VlmInput(prompt="What?", media_url="http://h/clip.mp4"), ctx)
+    assert result.exit == Exit.SUCCESS
+    for name in ("frame_times", "frame_count", "frame_time_origin"):
+        assert (name in result.body) == (name in metadata)
+        if name in metadata:
+            assert result.body[name] == metadata[name]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"frame_times": [0.1, 1.2], "frame_count": 2, "frame_time_origin": "submitted_media_pts"},
+    ],
+)
+def test_run_frame_evidence_survives_get(configured, monkeypatch, metadata):
+    from vss_cli.group import Context
+    from vss_cli.vlm.group import VlmGroup
+
+    monkeypatch.setattr(httpx, "post", _fake_post(httpx.Response(200, json={**_completion(), **metadata})))
+    ctx = Context(deployment=configured, memory=_in_memory(configured))
+    group = VlmGroup()
+    result = group.run("", VlmInput(prompt="What?", media_url="http://h/clip.mp4"), ctx)
+    assert result.exit == Exit.SUCCESS
+    stored = group.get(result.job_id, ctx).body
+    for key in ("frame_times", "frame_count", "frame_time_origin"):
+        assert (key in stored["output"]["ext"]) == (key in metadata)
+        if key in metadata:
+            assert stored["output"]["ext"][key] == result.body[key] == metadata[key]
 
 
 def _fake_post(response: Any) -> Any:

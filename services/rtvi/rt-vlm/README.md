@@ -1256,6 +1256,35 @@ transport does not support forwarding and logs a warning once when requested.
 Run/trial identity associates a call with a trial; exact tool-step nesting still
 requires a separate invocation identifier.
 
+### Submitted frame evidence
+
+For OpenAI-compatible outputs with a recorded submission sequence, non-streaming
+`/v1/chat/completions` responses also include these VSS extensions:
+
+```json
+{
+  "frame_times": [0.2, 1.2],
+  "frame_count": 2,
+  "frame_time_origin": "submitted_media_pts"
+}
+```
+
+`frame_times` are seconds in the submitted media's presentation timestamps, not
+offsets from each processing chunk. For JPEG requests they identify the submitted
+images, including any fallback subsampling. For encoded video they identify the
+frames used to construct the video; further upstream sampling is not observable.
+Decoded frames alone do not qualify as submission evidence. `vss vlm run` copies
+available extensions into its JSON output and saves them in the job record's
+`output.ext`, so `vss vlm get --job-id` can retrieve them. Older services without
+these extensions remain supported. Enabling tracing does not change frame sampling
+or the model prompt; both traced and untraced prompts describe the submitted frames.
+
+For a downloaded VIOS clip, the offset into the original recording remains
+unknown. Do not infer it from the requested window start: keyframe snapping can
+change the actual clip start. Consumers need a verified clip-to-recording mapping
+before comparing these times with source-video annotations. Temporal overlap
+also does not establish whether an event is visually detectable in an image.
+
 ### Using gpt-4o
 ```bash
 OPENAI_API_KEY=<openai key if using gpt-4o else optional>

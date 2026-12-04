@@ -511,6 +511,31 @@ class ChatCompletionUsage(CommonBaseModel):
 class ChatCompletionResponse(CommonBaseModel):
     """OpenAI-compatible chat completion response."""
 
+    frame_times: Optional[List[float]] = Field(
+        default=None,
+        description=(
+            "VSS extension: sampled-frame PTS in seconds in the submitted media, "
+            "not offsets from each chunk. For a downloaded VIOS clip these are "
+            "clip-media PTS; the original sensor/video origin is not inferred. "
+            "For encoded video this describes the input frames, not any "
+            "additional sampling performed by the upstream model service."
+        ),
+    )
+    frame_count: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="VSS extension: number of entries in frame_times.",
+    )
+    frame_time_origin: Optional[Literal["submitted_media_pts"]] = Field(
+        default=None,
+        description=(
+            "VSS extension: frame_times reference the submitted media PTS. "
+            "A downloaded clip's offset in its source recording is unknown; "
+            "do not add the requested window start because keyframe snapping "
+            "can move the real clip start."
+        ),
+    )
+
     id: str = Field(
         description="A unique identifier for the chat completion.",
         max_length=256,
