@@ -352,6 +352,8 @@ class VlmRequestParams:
             )
 
         # Create VlmGenerationConfig instance with provided values
+        if vlm_query._forward_headers:
+            config_kwargs["forward_headers"] = dict(vlm_query._forward_headers)
         params.vlm_generation_config = VlmGenerationConfig(**config_kwargs)
         params.stream = vlm_query.stream if hasattr(vlm_query, "stream") else False
         inference_mode = getattr(vlm_query, "inference_mode", "chunked")
