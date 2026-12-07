@@ -101,10 +101,13 @@ def test_new_targets_render_exact_image_and_gpu_assignment(platform, overlay):
 
 
 @pytest.mark.parametrize("overlay,overrides,expected", [
-    ("gpu-rtx-pro-4500.yaml", {}, ("2048", "adaptive")),
+    ("gpu-rtx-pro-4500.yaml", {}, ("2048", "adaptive", "0.40")),
     ("gpu-rtx-pro-4500.yaml", {"RTVI_VLLM_MAX_NUM_BATCHED_TOKENS": "4096",
-                              "RTVI_VLM_ADMISSION_MODE": "off"}, ("4096", "off")),
-    ("gpu-rtx-pro-6000.yaml", {}, ("", "off")),
+                              "RTVI_VLM_ADMISSION_MODE": "off",
+                              "RTVI_VLLM_GPU_MEMORY_UTILIZATION": "0.45"}, ("4096", "off", "0.45")),
+    *[(overlay.name, {}, ("", "off", "0.35"))
+      for overlay in sorted((COMPOSE / "overlays").glob("gpu-*.yaml"))
+      if overlay.name != "gpu-rtx-pro-4500.yaml"],
 ])
 def test_rtx4500_memory_tuning_is_scoped_and_overridable(overlay, overrides, expected):
     if not shutil.which("docker"):
@@ -115,6 +118,15 @@ def test_rtx4500_memory_tuning_is_scoped_and_overridable(overlay, overrides, exp
          "-f", str(COMPOSE / "overlays" / overlay), "config", "--format", "json"],
         env={"PATH": os.environ["PATH"], **images, **overrides},
         text=True, capture_output=True, check=True)
-    environment = json.loads(result.stdout)["services"]["rtvi-vlm"]["environment"]
+    services = json.loads(result.stdout)["services"]
+    environment = services["rtvi-vlm"]["environment"]
     assert (environment["VLLM_MAX_NUM_BATCHED_TOKENS"],
-            environment["RTVI_VLM_ADMISSION_MODE"]) == expected
+            environment["RTVI_VLM_ADMISSION_MODE"],
+            environment["VLLM_GPU_MEMORY_UTILIZATION"]) == expected
+    # Raising the RTX4500 budget must not shorten the model context or change
+    # the co-located LLM's memory and context settings.
+    assert "VLM_MAX_MODEL_LEN" not in environment
+    llm = services["nemotron-nano-9b-v2"]["environment"]
+    assert llm["NIM_GPU_MEM_FRACTION"] == "0.4"
+    assert llm["NIM_KVCACHE_PERCENT"] == "0.4"
+    assert llm["NIM_MAX_MODEL_LEN"] == "128000"

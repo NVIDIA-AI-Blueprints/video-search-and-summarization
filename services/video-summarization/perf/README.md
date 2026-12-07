@@ -164,6 +164,17 @@ All six requested P0 platforms are enabled in `configs/perf-configs.yaml`:
 | IGX-THOR | arm64-igpu | Source Thor stack |
 | GB300 | arm64-sbsa | Source Spark stack plus explicit GB300 overlay (PoC) |
 
+The RTX PRO 4500 overlay reserves 40% of GPU memory for RTVI VLM by default
+(`RTVI_VLLM_GPU_MEMORY_UTILIZATION` overrides it). At 35%, run 332 had only
+1.22 GiB of KV cache, below the 2.25 GiB needed for the existing 32K context.
+The additional 5% provides about 1.6 GiB on that 32 GiB GPU. The local LLM's
+40% memory setting, model context lengths, and benchmark inputs remain unchanged;
+other GPU overlays retain their existing memory defaults. The workload defaults
+use 20 frames at 1312x736 per chunk and 100 output tokens, but archived results
+do not provide a tokenizer-verified maximum text-plus-visual request size.
+The deployment therefore retains the existing context rather than imposing an
+unverified 16K cap. Native startup and load validation are still required.
+
 IGX uses the source Thor workload and, by owner choice, requires successful
 `nvpmodel -m 0`, verification of MAXN mode, and `jetson_clocks`, exactly as AGX
 Thor does. The node must provide these tools and the required privileges; setup
