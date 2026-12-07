@@ -18,7 +18,7 @@ not copy or patch the core VSS UI and does not require a change to that UI.
 
 - Use a Jetson AGX Thor that meets the [VSS prerequisites](https://docs.nvidia.com/vss/getting-started/prerequisites), with Docker Compose and the NVIDIA Container Toolkit. This example pins the VSS images to 3.3.0.
 - Have an NGC API key with access to the VSS and PyTorch images and Cosmos model. D1-2B weights are fetched by the model container at the pinned revision.
-- Provide two continuous H.264 RTSP/TCP sources, or two local H.264 MP4s that can loop. For the traffic example, pick one with flowing traffic and one with a sustained queue.
+- Provide two continuous H.264 RTSP/TCP sources. For the traffic example, pick one with flowing traffic and one with a sustained queue.
 - Use a Thor with no conflicting VSS deployment. Some shared Compose services use fixed container names and ports even when the project name is different.
 
 ## Configure the example
@@ -65,19 +65,11 @@ printf '%s' "$NGC_CLI_API_KEY" | \
 
 ### Choose your inputs
 
-For **RTSP**, enter `D1_FLOWING_RTSP_URL` and `D1_QUEUED_RTSP_URL` in the
-ignored `user-overrides.env`. Use addresses reachable from Docker and URLs
-without embedded credentials. The `D1_FLOWING_KIND` and `D1_QUEUED_KIND`
-settings label a source as `live` or `recorded`.
-
-For **local MP4s**, the optional overlay publishes each file on Compose's
-private network. Export the actual absolute paths on Thor. The files must be
-readable by the container. The overlay sets the input URLs and recorded labels:
-
-```bash
-export D1_FLOWING_MP4=/absolute/path/to/flowing.mp4
-export D1_QUEUED_MP4=/absolute/path/to/queued.mp4
-```
+Enter `D1_FLOWING_RTSP_URL` and `D1_QUEUED_RTSP_URL` in the ignored
+`user-overrides.env`. Use addresses reachable from Docker and URLs without
+embedded credentials. The `D1_FLOWING_KIND` and `D1_QUEUED_KIND` settings label
+a source as `live` or `recorded`. To use recorded files, publish them from your
+own RTSP server and set the kind to `recorded`.
 
 Use a fresh data directory and project when changing between different source
 URLs. The bootstrap checks existing VIOS sensors and D1 rules and preserves
@@ -88,11 +80,9 @@ operator configuration when the same inputs are used again.
 Keep the shell open so the path and credential settings are available.
 Compose builds the example UI from its own Dockerfile and pinned package lock.
 Define the Compose command with the stock deployment and the example overlay.
-**For local MP4s**, uncomment the `files+=` line before running it.
 
 ```bash
 files=(-f compose.yml -f "$example/compose.yml")
-# files+=(-f "$example/fixtures.compose.yml")
 
 d1_compose() {
   docker compose "${files[@]}" \
@@ -161,8 +151,10 @@ tree. The build and runtime stages share the same slim Node image.
 The Python workers use FastAPI/Uvicorn for their APIs, HTTPX for service calls,
 Pydantic for validation, Pillow for frames, and confluent-kafka for messaging.
 The model additionally needs Transformers and huggingface-hub. Topic setup
-reuses the stock VSS Kafka image. MediaMTX and imageio-ffmpeg are used only by
-the optional MP4 replay overlay; RTSP deployments do not start those services.
+reuses the stock VSS Kafka image.
+
+The UI's runtime npm packages and their licenses are listed in
+[`ui/LICENSE-3rd-party.txt`](ui/LICENSE-3rd-party.txt).
 
 ### Run the checks
 

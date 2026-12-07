@@ -44,7 +44,7 @@ jobs:
           python -m pip install
           -r deploy/docker/examples/decision-model-alerts/runtime/requirements.txt
           pytest==9.1.1
-      - name: Validate RTSP and MP4 deployment configuration
+      - name: Validate RTSP deployment configuration
         run: bash deploy/docker/test-scripts/test-decision-model-alerts-example.sh
       - name: Test runtime and bootstrap without models
         env:

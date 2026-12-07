@@ -15,8 +15,8 @@ bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 
 SOURCES = {
-    "d1-flowing": "rtsp://d1-fixture-rtsp:8554/flowing",
-    "d1-queued": "rtsp://d1-fixture-rtsp:8554/queued",
+    "d1-flowing": "rtsp://camera.example.test:8554/flowing",
+    "d1-queued": "rtsp://camera.example.test:8554/queued",
 }
 
 

@@ -31,8 +31,6 @@ def resolve(env_dir, data_dir, config_files=()):
         VSS_DATA_DIR=data_dir,
         D1_FLOWING_RTSP_URL="rtsp://fixture.invalid/flowing",
         D1_QUEUED_RTSP_URL="rtsp://fixture.invalid/queued",
-        D1_FLOWING_MP4=str(Path(data_dir) / "flowing.mp4"),
-        D1_QUEUED_MP4=str(Path(data_dir) / "queued.mp4"),
     )
     result = subprocess.run(args, env=env, text=True, capture_output=True, check=False)
     if result.returncode:
@@ -46,7 +44,6 @@ repo_root = Path.cwd().parents[1]
 
 with TemporaryDirectory(prefix="vss-d1-compose-test-") as data_dir:
     d1 = resolve(example, data_dir, ("compose.yml",))
-    fixtures = resolve(example, data_dir, ("compose.yml", "fixtures.compose.yml"))
     no_overlay = resolve(example, data_dir)
     assert not any(name.startswith("d1-") for name in no_overlay["services"]), (
         "The example env files activated D1 without the example Compose overlay"
@@ -64,7 +61,6 @@ assert {
 assert services["d1-topics"]["image"] == services["kafka"]["image"], (
     "Topic setup must reuse the stock Kafka image instead of adding another version"
 )
-assert not any(name.startswith("d1-fixture-") for name in services), "RTSP mode activated fixture services"
 for name in ("d1-model", "d1-ingest"):
     build = services[name]["build"]
     assert Path(build["context"]) == repo_root, f"{name} build context misses the repository root"
@@ -96,21 +92,5 @@ assert services["d1-bootstrap"]["depends_on"]["streamprocessing-ms"]["condition"
 assert services["d1-ui"]["depends_on"]["d1-bootstrap"]["condition"] == "service_completed_successfully"
 assert "/v1/health/live" in " ".join(services["d1-ingest"]["healthcheck"]["test"]), "Bootstrap needs ingest before its first frame"
 
-fixture_services = fixtures["services"]
-media_config = fixture_services["d1-fixture-rtsp"]["volumes"][0]
-assert Path(media_config["source"]) == example_path / "sample-publisher/mediamtx.yml"
-assert media_config["read_only"]
-for label in ("flowing", "queued"):
-    publisher = f"d1-fixture-{label}"
-    expected_url = f"rtsp://d1-fixture-rtsp:8554/{label}"
-    assert Path(fixture_services[publisher]["build"]["context"]) == example_path / "sample-publisher"
-    assert not fixture_services[publisher].get("ports"), "Fixture publishers must stay on the private network"
-    assert fixture_services[publisher]["volumes"][0]["read_only"]
-    assert fixture_services["d1-bootstrap"]["depends_on"][publisher]["condition"] == "service_healthy"
-    for consumer in ("d1-analytics", "d1-bootstrap"):
-        env = fixture_services[consumer]["environment"]
-        assert env[f"D1_{label.upper()}_RTSP_URL"] == expected_url
-        assert env[f"D1_{label.upper()}_KIND"] == "recorded"
-
-print("D1 RTSP and MP4 examples resolve, and the stock profiles leave D1 disabled.")
+print("The D1 RTSP example resolves, and the stock profiles leave D1 disabled.")
 PY
