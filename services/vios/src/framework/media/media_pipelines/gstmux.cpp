@@ -447,15 +447,12 @@ void GstMux::setRecordingObjectMetadata(int64_t start_time_ms)
     ObjectMetadata metadata;
     // m_camName is the stream's name (an ONVIF secondary stream carries a profile suffix); the camera is named by
     // its parent sensor, the stream by stream-id.
+    // Both are copied under the lock their writers hold: a camera can be renamed or re-encoded while recording.
     std::string sensor_name;
-    std::shared_ptr<DeviceManager> device_manager = ModuleLoader::getInstance()->getDeviceManagerObject();
+    const std::shared_ptr<DeviceManager> device_manager = ModuleLoader::getInstance()->getDeviceManagerObject();
     if (device_manager && !m_deviceId.empty())
     {
-        std::shared_ptr<SensorInfo> sensor = device_manager->getSensorInfo(m_deviceId);
-        if (sensor)
-        {
-            sensor_name = sensor->name;
-        }
+        sensor_name = device_manager->getSensorName(m_deviceId);
     }
     metadata[std::string(object_metadata::SENSOR_NAME)] = object_metadata::chooseSensorName(sensor_name, m_camName);
     metadata[std::string(object_metadata::SENSOR_ID)] = m_deviceId;
@@ -463,7 +460,7 @@ void GstMux::setRecordingObjectMetadata(int64_t start_time_ms)
     metadata[std::string(object_metadata::START_TIME)] = object_metadata::formatIso8601Utc(start_time_ms);
     metadata[std::string(object_metadata::START_EPOCH_MS)] = std::to_string(start_time_ms);
     metadata[std::string(object_metadata::RESOLUTION)] = m_resolution;
-    metadata[std::string(object_metadata::CODEC)] = m_stream ? m_stream->getvideoEncoderValues().encoding : "";
+    metadata[std::string(object_metadata::CODEC)] = m_stream ? m_stream->getVideoEncoding() : "";
 #ifdef VST_VERSION
     metadata[std::string(object_metadata::VIOS_VERSION)] = VST_VERSION;
 #endif

@@ -1363,6 +1363,18 @@ shared_ptr<SensorInfo> DeviceManager::getSensorInfo(const string& sensor_id, boo
     return nullptr;
 }
 
+string DeviceManager::getSensorName(const string& sensor_id)
+{
+    // getSensorInfo takes m_sensorsMutex itself: call it before locking, then copy the name under the lock.
+    const shared_ptr<SensorInfo> sensor = getSensorInfo(sensor_id);
+    if (!sensor)
+    {
+        return "";
+    }
+    std::lock_guard<std::mutex> sensorsLock(m_sensorsMutex);
+    return sensor->name;
+}
+
 shared_ptr<SensorInfo> DeviceManager::searchSensor(const string& id)
 {
     if (id.empty())
@@ -1712,6 +1724,12 @@ StreamInfo::StreamInfo (): live_url("")
     {
         std::lock_guard<std::mutex> guard(m_streamLock);
         return settings.encoderValues;
+    }
+
+    std::string StreamInfo::getVideoEncoding()
+    {
+        std::lock_guard<std::mutex> guard(m_streamLock);
+        return settings.encoderValues.encoding;
     }
 
     void StreamInfo::updateVideoEncoderOptions(const SensorEncoderSettingsOptions& options)

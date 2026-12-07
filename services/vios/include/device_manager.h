@@ -444,6 +444,9 @@ public:
     bool getSensorIdFromStreamId(const std::string& streamId, std::string &sensorId);
     std::string getDeviceURL();
     std::shared_ptr<SensorInfo> getSensorInfo(const std::string& sensor_id, bool fetchFromDB = false);
+    // The sensor's name copied under m_sensorsMutex (updateSensorInfo renames it under that lock); empty when the
+    // sensor is unknown. Takes no other lock while m_sensorsMutex is held.
+    [[nodiscard]] std::string getSensorName(const std::string& sensor_id);
     std::shared_ptr<SensorInfo> searchSensor(const std::string& id);
     void removeStreamsFromSensor(const std::string &sensor_id);
     void updateSensorStatus(const SensorStatus& status);
