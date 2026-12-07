@@ -856,12 +856,21 @@ VIOS can record to an object store instead of the local `video_path`. Set the fo
 
 `cloud_storage_type: "minio"` uses the MinIO C++ client, which speaks the S3 API and works with any S3-compatible store (for example MinIO or Scality ARTESCA). It has been tested with Scality ARTESCA using an in-cluster S3 endpoint with path-style addressing, so the store does not need wildcard DNS for bucket subdomains. The recorder writes one object per recording segment (about one per minute per stream in the tested setup) under `<bucket>/<stream-id>/...`, uploaded as a multipart upload with 5 MB parts. Replay and download read the same objects back.
 
+The credentials need these S3 permissions:
+
+- `s3:ListAllMyBuckets`: the MinIO reader tests its connection with `ListBuckets` at start and does not start if that call fails. Credentials scoped to the recording bucket alone can record but cannot read recordings back.
+- `s3:ListBucket`, `s3:GetObject` and `s3:PutObject` on the recording bucket. Multipart uploads also use `s3:AbortMultipartUpload`.
+- `s3:CreateBucket`, only if VIOS should create the bucket: the writer checks that the bucket exists and creates it when it is missing.
+
 <Note>
 Only `cloud_storage_type: "minio"` enables recording to object storage. With any other value, including `s3`, the recorder (`gstmux.cpp`) creates a local storage writer and records to `video_path` only, although reading and listing objects through the `s3` client works. Use `minio` for S3-compatible stores.
 </Note>
 
 <Warning>
-`vss-vios-streamprocessing:3.3.0` exits at start when `enable_cloud_storage` is `true` (undefined symbol in `libnvpeerconnection_replay.so`), see [issue #2890](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/issues/2890) and the fix in [PR #2891](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/pull/2891). Until the fix ships, run `vss-vios-streamprocessing:3.2.1`, or set `LD_PRELOAD=/home/vst/vst_release/prebuilts/x86_64/libnvstoragereader.so` in the 3.3.0 container as described in the issue.
+`vss-vios-streamprocessing:3.3.0` exits at start when `enable_cloud_storage` is `true` (undefined symbol in `libnvpeerconnection_replay.so`), see [issue #2890](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/issues/2890) and the fix in [PR #2891](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/pull/2891). Until the fix ships, run `vss-vios-streamprocessing:3.2.1`, or preload the storage reader library in the 3.3.0 container as described in the issue:
+
+- x86_64: `LD_PRELOAD=/home/vst/vst_release/prebuilts/x86_64/libnvstoragereader.so`
+- aarch64 (not tested): the image already sets `LD_PRELOAD`, so append the library instead of replacing the value: `LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libgomp.so.1:/lib/aarch64-linux-gnu/libGLdispatch.so.0:/home/vst/vst_release/prebuilts/aarch64/libnvstoragereader.so`
 </Warning>
 
 ### RTSP Stream Config
