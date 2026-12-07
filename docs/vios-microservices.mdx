@@ -825,6 +825,45 @@ Following table describes the parameters in VIOS storage config file:
 | video_path | Path to root folder where recorded videos to be stored | ./vst_video/ |
 | total_video_storage_size_MB | Total size available to store recorded videos | 1000000 |
 
+#### S3-compatible object storage
+
+VIOS can record to an object store instead of the local `video_path`. Set the following keys in the `data` section of the VIOS config file (`vst_config.json`):
+
+| Key | Description | Typical Value |
+| --- | --- | --- |
+| enable_cloud_storage | Enable/Disable recording to object storage | TRUE |
+| cloud_storage_type | Object storage client. Use `minio` for any S3-compatible store. | minio |
+| cloud_storage_endpoint | S3 endpoint URL, including scheme and port | `http://<s3-endpoint>:80` |
+| cloud_storage_bucket | Bucket that receives the recordings | `<bucket>` |
+| cloud_storage_region | Region sent in request signatures | us-east-1 |
+| cloud_storage_use_ssl | Use TLS to reach the endpoint. Set to `true` for an `https://` endpoint. | FALSE |
+| cloud_storage_access_key | S3 access key | `<access-key>` |
+| cloud_storage_secret_key | S3 secret key | `<secret-key>` |
+
+```json
+"data":
+{
+    "enable_cloud_storage": true,
+    "cloud_storage_type": "minio",
+    "cloud_storage_endpoint": "http://<s3-endpoint>:80",
+    "cloud_storage_bucket": "<bucket>",
+    "cloud_storage_region": "us-east-1",
+    "cloud_storage_use_ssl": false,
+    "cloud_storage_access_key": "<access-key>",
+    "cloud_storage_secret_key": "<secret-key>"
+}
+```
+
+`cloud_storage_type: "minio"` uses the MinIO C++ client, which speaks the S3 API and works with any S3-compatible store (for example MinIO or Scality ARTESCA). It has been tested with Scality ARTESCA using an in-cluster S3 endpoint with path-style addressing, so the store does not need wildcard DNS for bucket subdomains. The recorder writes one object per recording segment (about one per minute per stream in the tested setup) under `<bucket>/<stream-id>/...`, uploaded as a multipart upload with 5 MB parts. Replay and download read the same objects back.
+
+<Note>
+Only `cloud_storage_type: "minio"` enables recording to object storage. With any other value, including `s3`, the recorder (`gstmux.cpp`) creates a local storage writer and records to `video_path` only, although reading and listing objects through the `s3` client works. Use `minio` for S3-compatible stores.
+</Note>
+
+<Warning>
+`vss-vios-streamprocessing:3.3.0` exits at start when `enable_cloud_storage` is `true` (undefined symbol in `libnvpeerconnection_replay.so`), see [issue #2890](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/issues/2890) and the fix in [PR #2891](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/pull/2891). Until the fix ships, run `vss-vios-streamprocessing:3.2.1`, or set `LD_PRELOAD=/home/vst/vst_release/prebuilts/x86_64/libnvstoragereader.so` in the 3.3.0 container as described in the issue.
+</Warning>
+
 ### RTSP Stream Config
 
 Following table describes the parameters in RTSP Streams config file:
