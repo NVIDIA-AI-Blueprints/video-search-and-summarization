@@ -164,6 +164,8 @@ class GstMux : public IMediaDataConsumer
     std::string m_activeLocalRecordingCodec;
     void clearActiveLocalRecordingCache();
     int64_t m_prevTS{0};
+    // Timestamp of the last video frame written to the current recording (end tags of the object).
+    int64_t m_lastWrittenVideoTS{0};
     std::string m_uri;
     std::mutex m_recordStateMutex;
     std::condition_variable m_recordStateCv;

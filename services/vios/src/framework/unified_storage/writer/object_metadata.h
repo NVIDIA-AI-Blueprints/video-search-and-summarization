@@ -208,6 +208,21 @@ inline std::map<std::string, std::string> buildTags(const ObjectMetadata& tags)
     return out;
 }
 
+// Value for sensor-name: the parent sensor's name, so every stream of one camera (an ONVIF secondary profile, a
+// stream registered under an id) carries the same value; the stream's own name only when the sensor's name is
+// unknown or blank.
+inline std::string chooseSensorName(std::string_view sensor_name, std::string_view stream_name)
+{
+    return std::string(encodeValue(sensor_name).empty() ? stream_name : sensor_name);
+}
+
+// End of a recording for the end tags: the timestamp of the last video frame written to it. 0 (no end tags) when no
+// frame was written or that timestamp precedes the recording's start.
+inline int64_t recordingEndMs(int64_t last_written_ms, int64_t start_ms)
+{
+    return (last_written_ms > 0 && last_written_ms >= start_ms) ? last_written_ms : 0;
+}
+
 // Epoch milliseconds -> ISO-8601 UTC with milliseconds, e.g. 2026-12-07T08:44:00.123Z. Empty if out of range.
 inline std::string formatIso8601Utc(int64_t epoch_ms)
 {

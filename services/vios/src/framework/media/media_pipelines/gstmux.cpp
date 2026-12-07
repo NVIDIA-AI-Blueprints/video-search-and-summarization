@@ -35,7 +35,9 @@
 #if defined(LIVE_STREAM_MODULE) || defined(STREAMBRIDGE_MODULE)
 #include "webrtcstreamproducer.h"
 #endif
+#include "device_manager.h"
 #include "modules_apis.h"
+#include "vstmodule.h"
 #include "gstmux.h"
 constexpr int ONE_SEC_DURATION = 1 * 1000;
 constexpr auto SCHEDULER_INTERVAL = std::chrono::seconds(5);
@@ -443,7 +445,19 @@ void GstMux::setRecordingObjectMetadata(int64_t start_time_ms)
     }
 
     ObjectMetadata metadata;
-    metadata[std::string(object_metadata::SENSOR_NAME)] = m_camName;
+    // m_camName is the stream's name (an ONVIF secondary stream carries a profile suffix); the camera is named by
+    // its parent sensor, the stream by stream-id.
+    std::string sensor_name;
+    std::shared_ptr<DeviceManager> device_manager = ModuleLoader::getInstance()->getDeviceManagerObject();
+    if (device_manager && !m_deviceId.empty())
+    {
+        std::shared_ptr<SensorInfo> sensor = device_manager->getSensorInfo(m_deviceId);
+        if (sensor)
+        {
+            sensor_name = sensor->name;
+        }
+    }
+    metadata[std::string(object_metadata::SENSOR_NAME)] = object_metadata::chooseSensorName(sensor_name, m_camName);
     metadata[std::string(object_metadata::SENSOR_ID)] = m_deviceId;
     metadata[std::string(object_metadata::STREAM_ID)] = m_stream ? m_stream->id : m_deviceId;
     metadata[std::string(object_metadata::START_TIME)] = object_metadata::formatIso8601Utc(start_time_ms);
@@ -461,15 +475,21 @@ void GstMux::setRecordingObjectMetadata(int64_t start_time_ms)
 void GstMux::setRecordingObjectEndTime()
 {
     if (!GET_CONFIG().cloud_storage_object_metadata || isUsingLocalStorage() || !m_unifiedStorageWriter ||
-        m_storageSession.empty() || m_prevTS <= 0 ||
-        m_prevTS < m_prevFileStartTime)
+        m_storageSession.empty())
+    {
+        return;
+    }
+    // The last frame written, not m_prevTS: at shutdown or a queue timeout no new frame advances m_prevTS, which
+    // then holds the second-to-last frame.
+    const int64_t end_ms = object_metadata::recordingEndMs(m_lastWrittenVideoTS, m_prevFileStartTime);
+    if (end_ms == 0)
     {
         return;
     }
 
     ObjectMetadata tags;
-    tags[std::string(object_metadata::END_TIME)] = object_metadata::formatIso8601Utc(m_prevTS);
-    tags[std::string(object_metadata::END_EPOCH_MS)] = std::to_string(m_prevTS);
+    tags[std::string(object_metadata::END_TIME)] = object_metadata::formatIso8601Utc(end_ms);
+    tags[std::string(object_metadata::END_EPOCH_MS)] = std::to_string(end_ms);
     m_unifiedStorageWriter->setObjectTags(m_storageSession, tags);
 }
 
@@ -480,6 +500,7 @@ bool GstMux::createNewFileAndSetPlayState(FrameInfo& frameinfo)
     ts = convertTimeValToEpochMs(frameinfo.presentationTime);
 
     m_prevFileStartTime = ts;
+    m_lastWrittenVideoTS = 0;
 
     // Use unified storage writer for both local and cloud storage
     if (!m_unifiedStorageWriter)
@@ -892,6 +913,10 @@ bool GstMux::pushBuffer(FrameInfo frameinfo)
     }
 
     mCurrentPipelineBuffers++;
+    if (frameinfo.mediaType == "video")
+    {
+        m_lastWrittenVideoTS = bufferPTS;
+    }
 
     m_totalFileSize += frameinfo.size;
 exit:
