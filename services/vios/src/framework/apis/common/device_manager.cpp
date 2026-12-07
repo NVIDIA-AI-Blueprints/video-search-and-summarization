@@ -452,6 +452,7 @@ DeviceConfig::DeviceConfig():recorded_video_root("./vst_video/")
         LOG2(info) << "\tCloud Storage Bucket: " << cloud_storage_bucket << endl;
         LOG2(info) << "\tCloud Storage Region: " << cloud_storage_region << endl;
         LOG2(info) << "\tCloud Storage Use SSL: " << cloud_storage_use_ssl << endl;
+        LOG2(info) << "\tCloud Storage Object Metadata: " << cloud_storage_object_metadata << endl;
         LOG2(info) << "\tDownload Files Timeout Secs: " << download_files_timeout_secs << endl;
         LOG2(info) << "\tPicture API Timeout Secs: " << picture_api_timeout_secs << endl;
         LOG2(info) << "\tTelemetry Enabled: " << (enable_telemetry ? "true" : "false") << endl;

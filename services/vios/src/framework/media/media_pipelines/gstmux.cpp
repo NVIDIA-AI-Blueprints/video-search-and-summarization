@@ -311,6 +311,7 @@ void GstMux::pipelineReset()
     if (!m_storageSession.empty() && m_unifiedStorageWriter)
     {
         LOG(info) << "Cleaning up active storage session during pipeline reset for camera ID = " << m_deviceId << endl;
+        setRecordingObjectEndTime();
         m_unifiedStorageWriter->stopWrite(m_storageSession, m_deviceId);
         m_storageSession.clear();
     }
@@ -391,6 +392,7 @@ void GstMux::sendEOSAndUpdateDuration()
         LOG(info) << "Completing recording session for camera ID = " << m_deviceId << " (session: " << m_storageSession
                   << ")" << endl;
 
+        setRecordingObjectEndTime();
         StorageResult result = m_unifiedStorageWriter->stopWrite(m_storageSession, m_deviceId);
 
         if (result.success)
@@ -429,6 +431,46 @@ void GstMux::sendEOSAndUpdateDuration()
         setError();
     }
     clearActiveLocalRecordingCache();
+}
+
+// With cloud_storage_object_metadata on, describe the recording in the object store itself: sensor, stream,
+// start time, resolution, codec and VIOS version as S3 user metadata on the object about to be created.
+void GstMux::setRecordingObjectMetadata(int64_t start_time_ms)
+{
+    if (!GET_CONFIG().cloud_storage_object_metadata || isUsingLocalStorage() || !m_unifiedStorageWriter)
+    {
+        return;
+    }
+
+    ObjectMetadata metadata;
+    metadata[std::string(object_metadata::SENSOR_NAME)] = m_camName;
+    metadata[std::string(object_metadata::SENSOR_ID)] = m_deviceId;
+    metadata[std::string(object_metadata::STREAM_ID)] = m_stream ? m_stream->id : m_deviceId;
+    metadata[std::string(object_metadata::START_TIME)] = object_metadata::formatIso8601Utc(start_time_ms);
+    metadata[std::string(object_metadata::START_EPOCH_MS)] = std::to_string(start_time_ms);
+    metadata[std::string(object_metadata::RESOLUTION)] = m_resolution;
+    metadata[std::string(object_metadata::CODEC)] = m_stream ? m_stream->getvideoEncoderValues().encoding : "";
+#ifdef VST_VERSION
+    metadata[std::string(object_metadata::VIOS_VERSION)] = VST_VERSION;
+#endif
+    m_unifiedStorageWriter->setObjectMetadata(metadata);
+}
+
+// The end time is known only once the recording closes, after the object was created: it goes on the object as
+// tags, set once the multipart upload completes.
+void GstMux::setRecordingObjectEndTime()
+{
+    if (!GET_CONFIG().cloud_storage_object_metadata || isUsingLocalStorage() || !m_unifiedStorageWriter ||
+        m_storageSession.empty() || m_prevTS <= 0 ||
+        m_prevTS < m_prevFileStartTime)
+    {
+        return;
+    }
+
+    ObjectMetadata tags;
+    tags[std::string(object_metadata::END_TIME)] = object_metadata::formatIso8601Utc(m_prevTS);
+    tags[std::string(object_metadata::END_EPOCH_MS)] = std::to_string(m_prevTS);
+    m_unifiedStorageWriter->setObjectTags(m_storageSession, tags);
 }
 
 bool GstMux::createNewFileAndSetPlayState(FrameInfo& frameinfo)
@@ -472,6 +514,8 @@ bool GstMux::createNewFileAndSetPlayState(FrameInfo& frameinfo)
         outputPath = m_deviceId + "/" + m_resolution + "/" + std::to_string(year) + "/" + month.str() + "/" +
                      day.str() + "/" + hour.str() + "/" + std::to_string(ts) + ".mkv";
     }
+
+    setRecordingObjectMetadata(ts);
 
     // Start recording session with unified storage writer (with retry)
     const int MAX_SESSION_RETRY = 3;

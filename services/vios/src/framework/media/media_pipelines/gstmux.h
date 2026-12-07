@@ -208,6 +208,8 @@ class GstMux : public IMediaDataConsumer
     void updateInconsistencyIfAny(FrameInfo& frameinfo);
     void sendEOSAndUpdateDuration();
     bool createNewFileAndSetPlayState(FrameInfo& frameinfo);
+    void setRecordingObjectMetadata(int64_t start_time_ms);
+    void setRecordingObjectEndTime();
     bool updateRecordingState();
     void logStats(FrameInfo& frameinfo);
     void setError();

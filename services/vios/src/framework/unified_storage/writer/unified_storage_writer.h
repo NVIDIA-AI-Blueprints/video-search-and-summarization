@@ -89,6 +89,12 @@ public:
     // Configuration access methods
     virtual std::string getBucketName() const;
 
+    // Object metadata (cloud storage only; local storage ignores both calls).
+    // User metadata (S3 x-amz-meta-*, keys without prefix) for the objects of sessions started after this call.
+    virtual void setObjectMetadata(const ObjectMetadata& /*metadata*/) {}
+    // Tags set on the session's object when the session completes.
+    virtual void setObjectTags(const std::string& /*session_id*/, const ObjectMetadata& /*tags*/) {}
+
 protected:
     // Internal pipeline creation (assumes m_pipeline_mutex is already held)
     bool createPipelineInternal(const std::string& video_codec, bool audio_supported,

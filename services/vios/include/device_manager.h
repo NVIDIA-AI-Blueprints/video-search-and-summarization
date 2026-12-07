@@ -350,6 +350,7 @@ struct DeviceConfig
     std::string cloud_storage_bucket;
     std::string cloud_storage_region;
     bool cloud_storage_use_ssl;
+    bool cloud_storage_object_metadata = false;
     int download_files_timeout_secs;
     int picture_api_timeout_secs;
     int halo_safety_udp_port;
