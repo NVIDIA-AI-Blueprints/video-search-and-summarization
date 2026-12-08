@@ -112,6 +112,24 @@ class ScanNewSecretsTest(unittest.TestCase):
         self.commit("fixture")
         self.assertEqual(self.scan(), 0)
 
+    def test_streaming_provenance_exempts_only_known_fields_in_manifest(self) -> None:
+        checksum = f'  "patch_sha256": "{FIXTURE_ID + FIXTURE_ID[:24]}"'
+        self.write(sns.STREAMING_PATCH_MANIFEST, "{\n" + checksum + "\n}\n")
+        self.commit("record streaming patch checksum")
+        self.assertEqual(self.scan(), 0)
+
+        self.write("other-manifest.json", "{\n" + checksum + "\n}\n")
+        self.commit("same field elsewhere")
+        self.assert_flags("other-manifest.json")
+
+        self.git("rm", "other-manifest.json")
+        self.write(
+            sns.STREAMING_PATCH_MANIFEST,
+            "{\n" + checksum.replace("patch_sha256", "api_token") + "\n}\n",
+        )
+        self.commit("unexpected manifest field")
+        self.assert_flags(sns.STREAMING_PATCH_MANIFEST)
+
 
 if __name__ == "__main__":
     unittest.main()
