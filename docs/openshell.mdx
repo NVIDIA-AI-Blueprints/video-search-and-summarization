@@ -10,7 +10,7 @@ position: 2
 ## Architecture
 
 - **Gateway (`openshell-gateway`)**: Declared in `deploy/docker/services/openshell/compose.yml` behind `--profile openshell` (`127.0.0.1:8080`, health on `127.0.0.1:8082`). Creates and manages sandboxes via `/var/run/docker.sock`.
-- **Workload + Supervisor**: Each sandbox runs as two containers sharing a network namespace. The Hermes workload runs unprivileged (`998:999`) with no direct network access and sees only `openshell:resolve:env:HARNESS_API_KEY` placeholders; the supervisor enforces `.hermes/policy.yaml` (Landlock, process identity, binary paths, L4/REST rules) and injects real credentials at egress.
+- **Workload + Supervisor**: Each sandbox pairs a networkless Hermes workload container (`network_mode=none`, unprivileged `998:999`) with an egress-enforcing supervisor container on host networking. The workload has no direct network access and sees only `openshell:resolve:env:HARNESS_API_KEY` placeholders; the supervisor enforces `.hermes/policy.yaml` (Landlock, process identity, binary paths, L4/REST rules) and injects real credentials at egress.
 - **Provable Boundary**: `.hermes/policy.yaml` is verified offline against `.hermes/boundary.yaml` with `openshell-prover check`.
 
 ## Prerequisites
@@ -24,6 +24,8 @@ Run from the repository root (`video-search-and-summarization`):
 
 ### 1. Install CLI tools, load settings, and verify the policy
 
+Install OpenShell `0.1.6` into an isolated versioned directory (`$HOME/.local/share/openshell-$OPENSHELL_TAG/bin`) rather than `~/.local/bin` so it does not collide with NemoClaw (`v0.0.127`), which places `~/.local/bin` first on `PATH` and requires OpenShell `0.0.116`.
+
 ```bash
 mkdir -p ~/.local/bin && export PATH="$HOME/.local/bin:$PATH"
 command -v uvx >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -31,12 +33,15 @@ command -v uvx >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 set -a; . deploy/docker/services/openshell/openshell.env; [ ! -f harness.env ] || . ./harness.env; set +a
 case "$HARNESS_API_KEY" in ''|\"*|\'*) echo "HARNESS_API_KEY must be set unquoted" >&2; false;; esac
 
+OPENSHELL_BIN="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin"
+mkdir -p "$OPENSHELL_BIN" && export PATH="$OPENSHELL_BIN:$PATH"
+
 ( cd "$(mktemp -d)" && V="$OPENSHELL_TAG" A="$(uname -m)" &&
   for p in openshell openshell-prover; do
     curl -fsSLO "https://github.com/NVIDIA/OpenShell/releases/download/v$V/$p-$A-unknown-linux-musl.tar.gz"
     curl -fsSLO "https://github.com/NVIDIA/OpenShell/releases/download/v$V/$p-checksums-sha256.txt"
     grep " $p-$A-unknown-linux-musl.tar.gz\$" "$p-checksums-sha256.txt" | sha256sum -c - &&
-    tar -xzf "$p-$A-unknown-linux-musl.tar.gz" -C ~/.local/bin
+    tar -xzf "$p-$A-unknown-linux-musl.tar.gz" -C "$OPENSHELL_BIN"
   done )
 openshell --version && openshell-prover --version
 openshell-prover check .hermes/policy.yaml --boundary .hermes/boundary.yaml
@@ -59,6 +64,8 @@ openshell gateway select "$GW"
 
 <Note>
 A VSS developer profile can start the gateway itself by appending `openshell` to `COMPOSE_PROFILES` in its `overrides.env` (on `dev-profile-alerts`, append `openshell` to both `COMPOSE_PROFILES_CV` and `COMPOSE_PROFILES_VLM`). When a profile already runs the gateway under its own `COMPOSE_PROJECT_NAME`, skip `docker compose ... up -d` above so a second container does not compete for `127.0.0.1:8080`, and run only the health wait and `openshell gateway` selection commands.
+
+NemoClaw (`v0.0.127`) also binds host port `8080` by default. If NemoClaw's gateway is running on the same host, stop the NemoClaw gateway first (or run NemoClaw with a different `NEMOCLAW_GATEWAY_PORT`) to avoid a port `8080` bind conflict and restart loop.
 </Note>
 
 ### 3. Build or pull the Hermes harness image
@@ -72,7 +79,7 @@ docker build -f .hermes/Dockerfile \
   -t "$HARNESS_IMAGE" .
 ```
 
-To use a published GHCR build instead, set `HARNESS_IMAGE="ghcr.io/nvidia-ai-blueprints/vss/openshell-hermes-vss:<tag>"` and `docker pull "$HARNESS_IMAGE"`.
+To use a published GHCR build instead, set `HARNESS_IMAGE="ghcr.io/nvidia-ai-blueprints/vss/openshell-hermes-vss:${VSS_DOCS_IMAGE_TAG:-develop-latest}"` and run `docker pull "$HARNESS_IMAGE"`. If pulling from GHCR fails with `unauthorized` (until the package is public), build from source using the command above.
 
 ### 4. Register the inference provider and create the sandbox
 
@@ -114,7 +121,20 @@ openshell sandbox create \
 Once a VSS deployment is serving at `VSS_PUBLIC_URL` (default `http://host.openshell.internal:7777`):
 
 ```bash
+# Placeholder check: real key never enters the workload environment
+openshell sandbox exec -n hermes -- printenv HARNESS_API_KEY
+# -> openshell:resolve:env:HARNESS_API_KEY
+
+# Shell turn and exposed HTTP API check
 openshell sandbox exec -n hermes -- hermes chat -Q -q 'Reply with the single word: pong'
+timeout 60 sh -c 'until curl -fs -o /dev/null http://default--hermes.openshell.localhost:8080/health; do sleep 2; done'
+KEY=$(openshell sandbox exec -n hermes --no-tty -- \
+  sh -c '. /sandbox/.hermes/.env; printf %s "$API_SERVER_KEY"')
+curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  http://default--hermes.openshell.localhost:8080/v1/chat/completions \
+  -d '{"model":"hermes-agent","messages":[{"role":"user","content":"Reply with: pong"}]}'
+
+# Point at a live VSS deployment, sync active operational skills, and confirm capabilities
 openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
 openshell sandbox exec -n hermes -- vss configure check
 openshell sandbox exec -n hermes -- vss-hermes-sync
@@ -188,6 +208,11 @@ set -a; . deploy/docker/services/openshell/openshell.env
     awk -v id="$ID" '$1 == id || $2 == id {print $2; exit}')}"
   : "${HARNESS_IMAGE:?set HARNESS_IMAGE to an openshell-hermes-vss:<tag> image}"
   docker image inspect "$HARNESS_IMAGE" >/dev/null && openshell sandbox delete hermes
+  ```
+- **Same-origin VSS redeploy / profile swap**: re-run discovery and skill sync so newly added services at the same `VSS_PUBLIC_URL` origin are discovered:
+  ```bash
+  openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
+  openshell sandbox exec -n hermes -- vss-hermes-sync
   ```
 
 ## Troubleshooting
