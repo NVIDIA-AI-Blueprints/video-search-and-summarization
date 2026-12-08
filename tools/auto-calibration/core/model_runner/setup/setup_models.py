@@ -102,28 +102,34 @@ def download_file(url: str, dest: Path) -> None:
     logger.info(f"  Downloading {url}")
     logger.info(f"    -> {dest}")
 
+    tmp_dest = dest.with_name(f"{dest.name}.part")
     try:
         try:
             subprocess.check_call([
                 "wget", "-4", "--progress=bar:force:noscroll",
                 "--timeout=30", "--tries=3",
-                "-O", str(dest), url,
+                "-O", str(tmp_dest), url,
             ])
         except FileNotFoundError:
             try:
                 subprocess.check_call([
-                    "curl", "-L", "--progress-bar",
+                    "curl", "--fail", "-L", "--progress-bar",
                     "--retry", "3", "--retry-delay", "5",
-                    "-o", str(dest), url,
+                    "-o", str(tmp_dest), url,
                 ])
             except FileNotFoundError:
                 import urllib.request
                 logger.info("  (wget/curl not found, using urllib — no progress bar)")
-                urllib.request.urlretrieve(url, str(dest))
+                urllib.request.urlretrieve(url, str(tmp_dest))
+        os.replace(tmp_dest, dest)
     except Exception:
-        if dest.exists():
-            dest.unlink()
+        if tmp_dest.exists():
+            tmp_dest.unlink()
         raise DownloadError(url)
+    except BaseException:
+        if tmp_dest.exists():
+            tmp_dest.unlink()
+        raise
 
 
 def install_deps(repo_path: Path, model_id: str) -> None:
