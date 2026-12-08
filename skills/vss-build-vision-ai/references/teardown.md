@@ -23,31 +23,77 @@ next deploy re-downloads them.
 ## Harness sandbox — before Compose
 
 Run this whenever the build was harnessed — it holds a `sandbox` file naming
-the OpenShell sandbox. Run it first, so the sandbox is not left pointed at an
-origin that has stopped answering.
+the OpenShell or NemoClaw sandbox, or (for an older NemoClaw build) a
+`nemoclaw-setup.log` naming the sandbox. Run it first, so the sandbox is not
+left pointed at an origin that has stopped answering.
 
 A build whose harness bring-up **failed** has the file too: the name is recorded
-before the run, because `sandbox create` is not the last step and a later one can
-still fail over a live sandbox. So run this section for a failed build as well;
-skipping it is how a sandbox gets left behind.
+before the run, because `sandbox create` (or NemoClaw onboarding) is not the
+last step and a later one can still fail over a live sandbox. So run this
+section for a failed build as well; skipping it is how a sandbox gets left
+behind.
+
+For **NemoClaw** builds (`$BUILD_DIR/nemoclaw-setup.log` present, or a sandbox
+managed by `nemoclaw`), `nemoclaw destroy` does not stop the detached
+`dashboard-forward-watchdog.py` and `dashboard-relay.py` helpers the setup
+notebook started. Stop the watchdog **before** destroying the sandbox (so it
+does not keep running `nemoclaw recover`), and stop the relay after (so it
+releases `NEMOCLAW_DASHBOARD_RELAY_PORT`, default `18790`).
 
 ```bash
 REPO="$(git rev-parse --show-toplevel)"
 BUILD_DIR="$REPO/_builds/<name>"
-if [ ! -s "$BUILD_DIR/sandbox" ]; then
+if [ -s "$BUILD_DIR/sandbox" ]; then
+  SANDBOX="$(cat "$BUILD_DIR/sandbox")"
+else  # a NemoClaw build harnessed before the skill wrote the sandbox file
+  SANDBOX="$(sed -n 's/^Sandbox: //p' "$BUILD_DIR/nemoclaw-setup.log" \
+    2>/dev/null | tail -1)"
+fi
+if [ -z "$SANDBOX" ]; then
   # Nothing was named, so nothing was created. Exit 0: the Compose teardown
   # the user asked for still has to run.
   echo "no sandbox recorded in $BUILD_DIR; nothing to delete" >&2
   exit 0
 fi
-SANDBOX="$(cat "$BUILD_DIR/sandbox")"
-# The registration naming the endpoint, as setup resolves it; a reused
-# registration carries whatever name it already had.
-GW="$(openshell gateway list | awk 'NF>4 && $(NF-3)=="http://127.0.0.1:8080"{print $(NF-4)}')"
 
-# Only a build that wired the Web UI has a forward; `|| true` covers the rest.
-openshell -g "$GW" forward stop 8642 "$SANDBOX" 2>/dev/null || true
-openshell -g "$GW" sandbox delete "$SANDBOX"
+# Match the exact --sandbox argument so other sandboxes' helpers stay up.
+SANDBOX_RE="$(printf '%s' "$SANDBOX" | sed 's/[][(){}.*+?^$|\\]/\\&/g')"
+stop_sandbox_process() {  # <script> <label>
+  local pattern="$1 --sandbox ${SANDBOX_RE}( |$)"
+  pkill -f -- "$pattern" 2>/dev/null || true
+  for _ in $(seq 50); do pgrep -f -- "$pattern" >/dev/null || return 0; sleep 0.1; done
+  pgrep -af -- "$pattern"
+  echo "$2 for $SANDBOX still running" >&2
+  exit 1
+}
+
+if [ -f "$BUILD_DIR/nemoclaw-setup.log" ] \
+    || pgrep -f -- "[d]ashboard-(relay|forward-watchdog)\\.py .*--sandbox ${SANDBOX_RE}( |$)" >/dev/null; then
+  # NemoClaw build: stop watchdog -> destroy sandbox -> stop relay.
+  stop_sandbox_process 'dashboard-forward-watchdog\.py' "dashboard-forward watchdog"
+  nemoclaw "$SANDBOX" destroy --yes --cleanup-gateway
+  stop_sandbox_process 'dashboard-relay\.py' "dashboard relay"
+  if ! pgrep -u "$(id -u)" -f '[d]ashboard-(relay|forward-watchdog)\.py .*--sandbox ' >/dev/null; then
+    for log in /tmp/nemoclaw-dashboard-relay.log /tmp/nemoclaw-dashboard-watchdog.log; do
+      [ -O "$log" ] && rm -f "$log"   # -O leaves another user's file alone
+    done
+  fi
+else
+  # OpenShell Hermes build: stop optional Web UI forward, then delete sandbox.
+  # The registration naming the endpoint, as setup resolves it; a reused
+  # registration carries whatever name it already had.
+  GW="$(openshell gateway list | awk 'NF>4 && $(NF-3)=="http://127.0.0.1:8080"{print $(NF-4)}')"
+
+  # Only a build that wired the Web UI has a forward; `|| true` covers the rest.
+  openshell -g "$GW" forward stop 8642 "$SANDBOX" 2>/dev/null || true
+  openshell -g "$GW" sandbox delete "$SANDBOX"
+fi
+
+# A harness built from a harness source ref left a detached worktree under the
+# build directory; remove it before deleting `_builds/<name>/`.
+if [ -d "$BUILD_DIR/harness-src" ]; then
+  git -C "$REPO" worktree remove --force "$BUILD_DIR/harness-src"
+fi
 ```
 
 `delete` removes both of the sandbox's containers and their volumes. A name

@@ -65,6 +65,11 @@ The webhook server is a single relay on `:9090`; Alert Bridge POSTs incidents to
 
 ## Setup
 
+**Where the relay runs (OpenShell Hermes vs. NemoClaw):**
+
+- **OpenShell Hermes sandbox (default harness):** The Hermes sandbox runs with `network_mode=none` and its `.hermes/policy.yaml` intentionally does **not** grant `slack.com:443` egress or inbound `:9090` from Alert Bridge. Run `alert-notify` on the **VSS host** (outside the sandbox, from the repo checkout's `skills/operations/vss-manage-alerts/scripts/alert-notify/`) where outbound HTTPS to `slack.com:443` and inbound Alert Bridge → `:9090` are reachable. If you are running inside an OpenShell Hermes sandbox and asked to start the relay, still apply the credentials gate first, then instruct the operator to launch the relay on the host (never edit `slack_notifier.py` or bypass `auth_test`).
+- **Host / NemoClaw sandbox:** Run the steps below directly in `{baseDir}`.
+
 **Code directory:** `{baseDir}` resolves to `<alerts-skill-root>/scripts/alert-notify/`. All commands below use `{baseDir}` as the working directory.
 
 ```
