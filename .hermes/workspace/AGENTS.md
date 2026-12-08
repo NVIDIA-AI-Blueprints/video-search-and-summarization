@@ -12,8 +12,9 @@
   HTTP in place of a command that failed.
 - The CLI knows the deployment from its own recording: `vss configure show`
   inspects it and `vss configure check` reports which command groups it can
-  serve. Record `VSS_PUBLIC_URL` with `vss configure --base-url` only when
-  nothing is recorded or the recording names another origin.
+  serve. Record `VSS_PUBLIC_URL` with `vss configure --base-url` when nothing
+  is recorded, when the recording names another origin, or when the deployment
+  changed / a CLI command exits 4, and then re-run `vss-hermes-sync`.
 - The sandbox ships no `ngc` CLI (`harness.ngc-cli="false"`). Stage sample
   videos on the host and copy them in with `openshell sandbox upload`; do not
   run `ngc` inside the sandbox.

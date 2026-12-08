@@ -25,6 +25,7 @@ import types
 import logging
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 _stub_modules = [
@@ -243,7 +244,7 @@ class TestVLMErrorStatus:
     def test_timeout_status(self):
         from openai import APITimeoutError
         stub = _make_enhancer()
-        stub._analyze_video_url_with_mode.side_effect = APITimeoutError(request=Mock())
+        stub._analyze_video_url_with_mode.side_effect = APITimeoutError(request=httpx.Request("POST", "http://vlm.test"))
         info = _run(stub)
 
         assert info['verificationResponseCode'] == '504'
@@ -253,7 +254,7 @@ class TestVLMErrorStatus:
     def test_connection_error_status(self):
         from openai import APIConnectionError
         stub = _make_enhancer()
-        stub._analyze_video_url_with_mode.side_effect = APIConnectionError(request=Mock())
+        stub._analyze_video_url_with_mode.side_effect = APIConnectionError(request=httpx.Request("POST", "http://vlm.test"))
         info = _run(stub)
 
         assert info['verificationResponseCode'] == '503'
@@ -264,7 +265,7 @@ class TestVLMErrorStatus:
         from openai import InternalServerError
         stub = _make_enhancer()
         stub._analyze_video_url_with_mode.side_effect = InternalServerError(
-            message="CUDA OOM", response=Mock(), body=None,
+            message="CUDA OOM", response=httpx.Response(500, request=httpx.Request("POST", "http://vlm.test")), body=None,
         )
         info = _run(stub)
 
@@ -277,7 +278,7 @@ class TestVLMErrorStatus:
         from openai import UnprocessableEntityError
         stub = _make_enhancer()
         stub._analyze_video_url_with_mode.side_effect = UnprocessableEntityError(
-            message="Video too large", response=Mock(), body=None,
+            message="Video too large", response=httpx.Response(422, request=httpx.Request("POST", "http://vlm.test")), body=None,
         )
         info = _run(stub)
 

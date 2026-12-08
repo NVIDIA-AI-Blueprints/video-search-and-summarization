@@ -5,8 +5,8 @@
 # Carries upstream Hermes, the `vss` CLI, operational skills, the `vss_cli`
 # plugin, workspace docs, and `/etc/openshell/policy.yaml`.
 
-ARG BASE_IMAGE=nvcr.io/nvidia/base/ubuntu:24.04
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.24
+ARG BASE_IMAGE=nvcr.io/nvidia/base/ubuntu:24.04@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.24@sha256:99ea34acedc870ba4ad11a1f540a1c04267c9f30aadc465a94406f52dfda2c36
 ARG HERMES_REPO=https://github.com/NousResearch/hermes-agent
 ARG HERMES_REF=v2026.9.14
 ARG VSS_PACKAGE_VERSION=0.0.0+local
@@ -68,7 +68,12 @@ RUN mkdir -p /opt/vss-assets/wheels \
     && uv export --frozen --no-dev --no-emit-workspace --no-hashes \
          --all-packages --project /opt/vss-src/libs/vss -o /opt/vss-assets/constraints.txt \
     && SETUPTOOLS_SCM_PRETEND_VERSION="$VSS_PACKAGE_VERSION" \
-       uv build --wheel --all-packages --project /opt/vss-src/libs/vss -o /opt/vss-assets/wheels
+       uv build --wheel --all-packages --project /opt/vss-src/libs/vss -o /opt/vss-assets/wheels \
+    && UV_NO_CACHE=1 uv venv --python /usr/bin/python3.13 /usr/local/vss \
+    && UV_NO_CACHE=1 uv pip install --python /usr/local/vss/bin/python -c /opt/vss-assets/constraints.txt /opt/vss-assets/wheels/*.whl \
+    && UV_NO_CACHE=1 uv pip uninstall --python /usr/local/vss/bin/python opencv-python-headless numpy \
+    && /usr/local/vss/bin/vss --version \
+    && rm -rf /opt/vss-assets/wheels /opt/vss-assets/constraints.txt
 
 FROM ${BASE_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -91,14 +96,11 @@ RUN su sandbox -s /bin/sh -c 'set -e; cd /sandbox; H=/opt/hermes/.venv/bin/herme
       $H config set approvals.mode manual; \
       $H config set browser.restrict_evaluate true' \
     && test -f /sandbox/.hermes/config.yaml
+COPY --from=vss-src /usr/local/vss /usr/local/vss
 COPY --from=vss-src /opt/vss-assets/ /opt/vss-assets/
 COPY .hermes/plugin /opt/vss-assets/plugin
-RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
-    set -eux; export UV_NO_CACHE=1; \
-    uv venv --python /usr/bin/python3.13 /usr/local/vss \
-    && VIRTUAL_ENV=/usr/local/vss uv pip install -c /opt/vss-assets/constraints.txt /opt/vss-assets/wheels/*.whl \
-    && VIRTUAL_ENV=/usr/local/vss uv pip uninstall opencv-python-headless numpy \
-    && vss --version \
+RUN set -eux; \
+    vss --version \
     && ln -s /usr/local/vss/bin/vss /usr/local/bin/vss \
     && mkdir -p /opt/vss-skills \
     && cp -R /opt/vss-assets/skills /opt/vss-skills/skills \
