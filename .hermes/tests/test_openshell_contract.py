@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -49,6 +50,59 @@ def _bash_block(path: Path, heading: str) -> str:
     match = re.search(r"```bash\n(.*?)\n```", section, re.DOTALL)
     assert match, f"missing bash block under {heading} in {path}"
     return match.group(1)
+
+
+def _assert_policy_within_boundary(policy: dict, boundary: dict) -> None:
+    """Per-rule boundary subset check that runs even without openshell-prover."""
+    assert policy["process"] == boundary["process"], (
+        f"process mismatch: {policy['process']!r} != {boundary['process']!r}"
+    )
+    assert set(policy["filesystem_policy"]["read_only"]) <= set(
+        boundary["filesystem_policy"]["read_only"]
+    ), "filesystem_policy.read_only exceeds boundary"
+    assert set(policy["filesystem_policy"]["read_write"]) <= set(
+        boundary["filesystem_policy"]["read_write"]
+    ), "filesystem_policy.read_write exceeds boundary"
+
+    boundary_nets = list(boundary["network_policies"].values())
+    for rule_name, net in policy["network_policies"].items():
+        policy_bins = {b["path"] for b in net.get("binaries", [])}
+        assert policy_bins, f"policy rule {rule_name!r} must restrict binaries"
+        for ep in net["endpoints"]:
+            key = (ep["host"], ep["port"], ep["protocol"])
+            matches = [
+                b_ep
+                for b_net in boundary_nets
+                if policy_bins <= {b["path"] for b in b_net.get("binaries", [])}
+                for b_ep in b_net["endpoints"]
+                if (b_ep["host"], b_ep["port"], b_ep["protocol"]) == key
+            ]
+            assert matches, (
+                f"policy rule {rule_name!r} endpoint {key} with binaries "
+                f"{sorted(policy_bins)} exceeds boundary"
+            )
+            if ep["protocol"] == "rest":
+                assert ep.get("enforcement") == "enforce", (
+                    f"policy rule {rule_name!r} REST endpoint {key} must set "
+                    "enforcement: enforce"
+                )
+                policy_rules = {
+                    (r["allow"]["method"], r["allow"]["path"])
+                    for r in ep.get("rules", [])
+                }
+                covered = any(
+                    policy_rules
+                    <= {
+                        (r["allow"]["method"], r["allow"]["path"])
+                        for r in b_ep.get("rules", [])
+                        if "allow" in r
+                    }
+                    for b_ep in matches
+                )
+                assert covered, (
+                    f"policy rule {rule_name!r} REST endpoint {key} allow rules "
+                    f"{sorted(policy_rules)} exceed boundary"
+                )
 
 
 class PluginContractTests(unittest.TestCase):
@@ -154,27 +208,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
         self.assertEqual(
             policy["process"], {"run_as_user": "998", "run_as_group": "999"}
         )
-        self.assertEqual(policy["process"], boundary["process"])
-        self.assertLessEqual(
-            set(policy["filesystem_policy"]["read_write"]),
-            set(boundary["filesystem_policy"]["read_write"]),
-        )
-
-        allowed_pairs = {
-            (ep["host"], ep["port"], ep["protocol"])
-            for net in boundary["network_policies"].values()
-            for ep in net["endpoints"]
-        }
-        allowed_bins = {
-            b["path"]
-            for net in boundary["network_policies"].values()
-            for b in net.get("binaries", [])
-        }
-        for net in policy["network_policies"].values():
-            for ep in net["endpoints"]:
-                self.assertIn((ep["host"], ep["port"], ep["protocol"]), allowed_pairs)
-            for binary in net.get("binaries", []):
-                self.assertIn(binary["path"], allowed_bins)
+        _assert_policy_within_boundary(policy, boundary)
 
         prover = shutil.which("openshell-prover")
         if prover:
@@ -192,21 +226,52 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
 
+    def test_boundary_checker_rejects_binary_and_method_escalation(self) -> None:
+        policy = yaml.safe_load(
+            (ROOT / ".hermes/policy.yaml").read_text(encoding="utf-8")
+        )
+        boundary = yaml.safe_load(
+            (ROOT / ".hermes/boundary.yaml").read_text(encoding="utf-8")
+        )
+
+        bad_bin = copy.deepcopy(policy)
+        bad_bin["network_policies"]["pypi"]["binaries"].append(
+            {"path": "/usr/bin/curl"}
+        )
+        with self.assertRaises(AssertionError):
+            _assert_policy_within_boundary(bad_bin, boundary)
+
+        bad_method = copy.deepcopy(policy)
+        bad_method["network_policies"]["github"]["endpoints"][0]["rules"].append(
+            {"allow": {"method": "DELETE", "path": "/**"}}
+        )
+        with self.assertRaises(AssertionError):
+            _assert_policy_within_boundary(bad_method, boundary)
+
     def test_docs_use_canonical_ghcr_path_and_provider_rotation_precedence(
         self,
     ) -> None:
-        for rel in ("services/openshell/README.md", "docs/openshell.mdx"):
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn(
-                "ghcr.io/nvidia-ai-blueprints/vss/openshell-hermes-vss:<tag>", text
-            )
-            self.assertNotIn(
-                "ghcr.io/nvidia-ai-blueprints/video-search-and-summarization/openshell-hermes-vss",
-                text,
-            )
+        docs_text = (ROOT / "docs/openshell.mdx").read_text(encoding="utf-8")
+        self.assertIn(
+            "ghcr.io/nvidia-ai-blueprints/vss/openshell-hermes-vss:${VSS_DOCS_IMAGE_TAG:-develop-latest}",
+            docs_text,
+        )
+        self.assertNotIn(
+            "ghcr.io/nvidia-ai-blueprints/video-search-and-summarization/openshell-hermes-vss",
+            docs_text,
+        )
+
+        readme_text = (ROOT / "services/openshell/README.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("docs/openshell.mdx", readme_text)
+        self.assertNotIn(
+            "ghcr.io/nvidia-ai-blueprints/video-search-and-summarization/openshell-hermes-vss",
+            readme_text,
+        )
 
         snippet = _bash_block(
-            ROOT / "services/openshell/README.md", "## Changing Key, Model, or Endpoint"
+            ROOT / "docs/openshell.mdx", "## Rotating Keys, Models, or Endpoints"
         )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

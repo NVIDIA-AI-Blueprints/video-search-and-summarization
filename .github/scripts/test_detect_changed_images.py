@@ -762,21 +762,30 @@ class HermesHarnessSelectionTest(unittest.TestCase):
     """Harness, policy and VSS content all live in the one Hermes image, so
     each of them rebuilds it (the real inventory)."""
 
-    def test_each_change_selects_exactly_its_harness_image(self):
+    def test_each_change_selects_exactly_its_expected_images(self):
         inventory = dci.load_inventory(Path(__file__).resolve().parents[2])
-        harness = {"openshell-hermes-vss"}
         cases = {
             ".hermes/Dockerfile": {"openshell-hermes-vss"},
             ".hermes/policy.yaml": {"openshell-hermes-vss"},
             ".hermes/plugin/__init__.py": {"openshell-hermes-vss"},
-            "skills/operations/vss-ask-video/SKILL.md": {"openshell-hermes-vss"},
-            "libs/vss/cli/src/vss_cli/configure.py": {"openshell-hermes-vss"},
             ".hermes/workspace/AGENTS.md": {"openshell-hermes-vss"},
+            "skills/operations/vss-ask-video/SKILL.md": {
+                "openshell-hermes-vss",
+                "vss-harness-openclaw",
+            },
+            "libs/vss/cli/src/vss_cli/configure.py": {
+                "openshell-hermes-vss",
+                "vss-harness-openclaw",
+                "vss-harness-openclaw-base",
+                "vss-agent",
+                "vss-agent-ui",
+                "vss-alert-ms",
+            },
         }
         for changed, expected in cases.items():
             with self.subTest(changed=changed):
                 entries, _ = dci.select_images(inventory, [changed])
-                self.assertEqual({entry["name"] for entry in entries} & harness, expected)
+                self.assertEqual({entry["name"] for entry in entries}, expected)
 
 
 class ContentTagGapTest(unittest.TestCase):

@@ -22,7 +22,7 @@ the sandbox, the in-stack agent, or no harness at all — never two.
 **Q3 is yes/no:** **yes** *(default)* deploys the host-side OpenShell sandbox;
 **no** leaves host `vss` as the driver. **`vss-agent`** is a separate explicit
 name — skip Q3 and read [`services/agent.md`](services/agent.md). The sandbox is
-the default Hermes image this repo builds; [`services/openshell/README.md`](../../../services/openshell/README.md)
+the default Hermes image this repo builds; [`docs/openshell.mdx`](../../../docs/openshell.mdx)
 owns gateway, policy, and bring-up. Headless builds get **no harness**.
 
 **`vss-agent` is removed on either Q3 answer** unless the request named it.
@@ -33,7 +33,7 @@ ingress, and bring-up apply only on yes.
 
 When a sandbox build includes `vss-ui`, connect its chat sidebar and Chat tab to
 the harness API server through the embedded adapter, per
-[`services/openshell/README.md`](../../../services/openshell/README.md#optional-connect-the-vss-web-ui-chat).
+[`docs/openshell.mdx`](../../../docs/openshell.mdx#optional-connect-the-vss-web-ui-chat).
 Do it **after** the sandbox exists: the bearer is `API_SERVER_KEY`, minted per
 sandbox inside `/sandbox/.hermes/.env`, and a sandbox recreated later invalidates
 both it and the forward.
@@ -152,8 +152,10 @@ with no way to drive it.
 
 - **`docker`, `curl`, `tar` and `sha256sum` on `PATH`**, and outbound reach to
   GitHub releases. **Do not require the `openshell` CLI here**: a fresh host is
-  a supported starting point, and Quickstart step 1 installs `openshell` and
-  `openshell-prover` under `~/.local/bin` at the gateway's release.
+  a supported starting point, and Setup step 1 installs `openshell` and
+  `openshell-prover` under `~/.local/share/openshell-$OPENSHELL_TAG/bin` at the
+  gateway's release (isolated from `~/.local/bin` so it does not collide with
+  NemoClaw).
 - **An agent model provider**, and only the credential that provider needs. This
   is the harness's *own* LLM, unrelated to the build's `LLM_*` and `VLM_*` knobs.
   See [Harness model and provider](#harness-model-and-provider); the credential
@@ -183,7 +185,7 @@ reach — see the provider table below.
 `openshell sandbox list` shows every name on the shared gateway; `create`
 replaces an existing holder and discards its sessions. Record the name in
 `_builds/<name>/sandbox` **before** bring-up. At Q3, ask before replacing any
-name another build or a hand-run Quickstart holds — `hermes` included — unless
+name another build or a hand-run OpenShell setup holds — `hermes` included — unless
 this build's own `_builds/*/sandbox` record already claims it.
 
 ## Harness model and provider
@@ -237,11 +239,11 @@ local profile, and expect KV contention with build traffic. Profile (c) needs an
 ## Bring-up
 
 Do not reimplement any of this.
-[`services/openshell/README.md`](../../../services/openshell/README.md#quickstart) is the
+[`docs/openshell.mdx`](../../../docs/openshell.mdx#setup) is the
 single source of host-side harness logic — CLI install, gateway, image,
-provider, sandbox, skill activation. From the checkout root, run the Quickstart
+provider, sandbox, skill activation. From the checkout root, run Setup
 through step 4, then
-[verify and point the sandbox at VSS](../../../services/openshell/README.md#5-verify-and-point-the-sandbox-at-vss).
+[verify and connect to a running VSS deployment](../../../docs/openshell.mdx#5-verify-and-connect-to-a-running-vss-deployment).
 This section says only what a *build* changes about them.
 
 **OpenShell v0.1.6 idempotency:** `profile import` may report already-exists on
@@ -273,7 +275,7 @@ overrides:
 | `VSS_PUBLIC_URL` | `http://host.openshell.internal:7777` — the `openshell.env` default, unchanged for a Compose build | the origin as **the sandbox** sees it, not `HOST_IP`. Set it only for a Kubernetes deployment, to that cluster's Ingress origin, which then also needs a policy entry |
 | `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_PROVIDER` | the Q3a answers | the model values and the profile that authorizes them; a model change is a re-create, not a rebuild |
 | `HARNESS_API_KEY` | from the environment or the secret store | the selected provider's credential, unquoted. Never into `openshell.env`, `override.env`, a transcript, or a summary |
-| sandbox name | `hermes`, the README's own default, unless this host already holds that name | the handle `sandbox create`, `sandbox delete` and `sandbox exec` take; settled at Q3, per [Sandbox names on a shared host](#sandbox-names-on-a-shared-host) |
+| sandbox name | `hermes`, the guide's own default, unless this host already holds that name | the handle `sandbox create`, `sandbox delete` and `sandbox exec` take; settled at Q3, per [Sandbox names on a shared host](#sandbox-names-on-a-shared-host) |
 
 Record the name before the run, not on success — `create` is not the last step,
 and a failure in a later one still leaves a live sandbox that teardown reaches
@@ -295,8 +297,8 @@ may hold a live sandbox and name it — the claim is on disk, so
 
 Only when SKILL.md's [Harness source ref](../SKILL.md#harness-source-ref)
 selected one. The build reads its context, so the ref is checked out into a
-worktree and the build runs from there in place of Quickstart step 3 (then
-continue at Quickstart step 4 with `$HARNESS_IMAGE`). A ref that does not
+worktree and the build runs from there in place of Setup step 3 (then
+continue at Setup step 4 with `$HARNESS_IMAGE`). A ref that does not
 resolve is a blocker to report rather than a reason to fall back to the
 checkout:
 
@@ -352,13 +354,13 @@ further builds or manage the `_builds/` tree this run produced.
 ## Verification
 
 The checks are in
-[`services/openshell/README.md`](../../../services/openshell/README.md#5-verify-and-point-the-sandbox-at-vss) —
+[`docs/openshell.mdx`](../../../docs/openshell.mdx#5-verify-and-connect-to-a-running-vss-deployment) —
 prover, sandbox state and effective policy, the exposed route, an end-to-end
 agent turn, and the two that need a deployment: the CLI and its grant. Run
 them, then confirm the two things a build adds:
 
-1. **The build's own origin answers from inside the sandbox.** The Quickstart's
-   last step already runs `vss configure --base-url "$VSS_PUBLIC_URL"`; read
+1. **The build's own origin answers from inside the sandbox.** Setup step 5
+   already runs `vss configure --base-url "$VSS_PUBLIC_URL"`; read
    what it prints. A partial deployment is normal, and the inactive skills name
    the service they wanted. A `403 CONNECT tunnel failed` is the egress policy
    (see [Prerequisites](#prerequisites)), not a deployment fault — the two have
@@ -405,7 +407,7 @@ sandbox remains on it, so the next bring-up starts both again.
 
 ## Sources
 
-- [`services/openshell/README.md`](../../../services/openshell/README.md) — the harness itself: architecture, Quickstart, steps, verification
+- [`docs/openshell.mdx`](../../../docs/openshell.mdx) and [`services/openshell/README.md`](../../../services/openshell/README.md) — the harness itself: architecture, setup steps, verification, and layout
 - [`deploy/docker/services/openshell/`](../../../deploy/docker/services/openshell/), [`.hermes/`](../../../.hermes/), [`services/openshell/providers/`](../../../services/openshell/providers/)
 - `deploy/docker/services/ui/compose.yml`
 - `services/ui/DOCKER-README.md`
