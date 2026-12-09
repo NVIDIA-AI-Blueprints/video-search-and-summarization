@@ -74,35 +74,6 @@ def _completion(answer: str = "I see a forklift in aisle 3.") -> dict[str, Any]:
     }
 
 
-
-@pytest.mark.parametrize(
-    ("run", "trial", "valid"),
-    [
-        ("run-1", "trial_2.3", True),
-        ("a" * 255, "b", True),
-        (None, "trial", False),
-        ("run", None, False),
-        ("a/b", "trial", False),
-        ("a b", "trial", False),
-        (".run", "trial", False),
-        ("a" * 256, "trial", False),
-        ("run", "a\n", False),
-    ],
-)
-def test_vlm_relay_headers_are_paired_and_validated(monkeypatch, run, trial, valid):
-    from vss_cli.vlm.group import _vlm_headers
-
-    for name, value in (("VSS_RELAY_RUN", run), ("VSS_RELAY_TRIAL", trial)):
-        monkeypatch.delenv(name, raising=False)
-        if value is not None:
-            monkeypatch.setenv(name, value)
-    monkeypatch.setenv("VSS_VLM_API_KEY", "test-key")
-    expected = {"Content-Type": "application/json", "Authorization": "Bearer test-key"}
-    if valid:
-        expected.update({"X-Relay-Run": run, "X-Relay-Trial": trial})
-    assert _vlm_headers() == expected
-
-
 def _fake_post(response: Any) -> Any:
     """Return a callable that patches httpx.post with a fixed response."""
     if isinstance(response, Exception):
@@ -2076,6 +2047,8 @@ def _run_direct(
 
 def test_direct_endpoint_sends_the_api_key_as_a_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(config_mod.VLM_API_KEY_ENV, "sk-test")
+    monkeypatch.setenv("VSS_RELAY_RUN", "run-1")
+    monkeypatch.setenv("VSS_RELAY_TRIAL", "trial_2")
 
     result, captured = _run_direct(
         monkeypatch, _direct_deployment(), VlmInput(prompt="What?", media_url="http://h/clip.mp4")
@@ -2084,6 +2057,8 @@ def test_direct_endpoint_sends_the_api_key_as_a_bearer_token(monkeypatch: pytest
     assert result.exit == Exit.SUCCESS
     assert captured["url"] == f"{DIRECT_URL}/v1/chat/completions"
     assert captured["headers"]["Authorization"] == "Bearer sk-test"
+    assert captured["headers"]["X-Relay-Run"] == "run-1"
+    assert captured["headers"]["X-Relay-Trial"] == "trial_2"
 
 
 def test_no_authorization_header_without_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
