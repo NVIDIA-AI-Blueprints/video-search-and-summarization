@@ -979,6 +979,8 @@ class CompOpenAIModel(BaseVlmModel):
                 os.environ["AZURE_OPENAI_API_KEY"] = self._key
 
         if self._model_name:
+            if os.environ.get("VIA_VLM_FORWARD_HEADERS", "").strip():
+                logger.warning("Relay header forwarding is not supported by the LangChain transport")
             self._model = AzureChatOpenAI(model=self._model_name, deployment_name=self._model_name)
 
     # Configure common environments between Azure Open AI and Open AI APIs
@@ -1141,17 +1143,6 @@ class CompOpenAIModel(BaseVlmModel):
             height=0,
         )
 
-    def _check_forward_headers(self, config):
-        if (
-            config.forward_headers
-            and self._model
-            and not getattr(self, "_forward_headers_warning_logged", False)
-        ):
-            logger.warning(
-                "Relay header forwarding is not supported by the LangChain transport"
-            )
-            self._forward_headers_warning_logged = True
-
     def _generate_sync(
         self,
         query: str,
@@ -1183,7 +1174,6 @@ class CompOpenAIModel(BaseVlmModel):
 
         # Get generation config with defaults
         config = generation_config or VlmGenerationConfig()
-        self._check_forward_headers(config)
 
         # Set the seed
         numpy.random.seed(config.seed)
@@ -1522,7 +1512,6 @@ class CompOpenAIModel(BaseVlmModel):
         generation_config: Optional[VlmGenerationConfig] = None,
     ) -> List[VlmModelOutput]:
         config = generation_config or VlmGenerationConfig()
-        self._check_forward_headers(config)
         input_tokens = 0
         output_tokens = 0
 
@@ -1581,7 +1570,6 @@ class CompOpenAIModel(BaseVlmModel):
     ):
         """Async generator yielding text deltas for token-level streaming."""
         config = generation_config or VlmGenerationConfig()
-        self._check_forward_headers(config)
 
         kwargs = {
             **_openai_token_kwargs(config.max_new_tokens),
