@@ -1264,6 +1264,26 @@ identify the input images used for encoding, not later upstream resampling. A VI
 clip needs a verified offset before these times can be compared to its original
 recording; the requested clip start is not sufficient.
 
+### Submitted-frame response and persistence
+
+Non-streaming chat responses include the following optional fields when every
+chunk records its submitted sequence:
+
+```json
+{
+  "frame_times": [0.2, 1.2],
+  "frame_time_origin": "submitted_media_pts"
+}
+```
+
+Unavailable evidence omits these keys, preserving the existing response shape.
+An explicit `frame_times: []` with an origin means zero frames were submitted.
+The selected-frame count in captions responses retains its existing meaning;
+chat exposes no additional count. `vss vlm run` returns these fields and persists
+them in `output.ext` for `vss vlm get`, including an explicit empty sequence.
+Older services without these fields remain supported. Actual image capture and
+exact tool-invocation nesting are separate work.
+
 ### Using gpt-4o
 ```bash
 OPENAI_API_KEY=<openai key if using gpt-4o else optional>
