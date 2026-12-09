@@ -44,6 +44,8 @@ env:
     value: ""
   - name: VIA_VLM_OPENAI_TOKEN_PARAM
     value: "max_tokens"
+  - name: VIA_VLM_FORWARD_HEADERS
+    value: ""
   - name: NVIDIA_API_KEY
     value: "NOAPIKEYSET"
   - name: NVIDIA_VISIBLE_DEVICES
