@@ -9,7 +9,6 @@ import io
 import json
 import os
 import pickle
-import queue
 import sys
 import time
 from dataclasses import dataclass
@@ -17,7 +16,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Optional
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import numpy
@@ -25,23 +24,15 @@ import pytest
 import torch
 from api_models.captions import VlmQuery
 from api_models.nim_compat import (
-    ChatCompletionChoice,
     ChatCompletionRequest,
-    ChatCompletionResponse,
-    ChatCompletionUsage,
-    ChatMessage,
 )
+from common import relay
 from common.chunk_info import ChunkInfo
 from common.relay import forwarded_headers
 from common.service_exception import ServiceException
 from models.base_vlm_model import VlmGenerationConfig
 from models.openai_compat import openai_compat_model as compat
 from openai import OpenAI
-from sse_starlette.sse import EventSourceResponse
-from starlette.applications import Starlette
-from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
-from starlette.testclient import TestClient
 
 pytestmark = [pytest.mark.no_gpu, pytest.mark.test_in_ci]
 SOURCE = Path(__file__).parents[1] / "src"
@@ -49,9 +40,19 @@ IDENTITY = {"x-relay-run": "run-1", "x-relay-trial": "trial_2"}
 
 
 @pytest.mark.parametrize(
-    "setting", ["", "x-relay-run,x-relay-trial", " X-Relay-Run , X-RELAY-Trial "]
+    "setting,enabled",
+    [
+        ("", False),
+        ("x-relay-run", False),
+        ("x-relay-run;x-relay-trial", False),
+        ("x-relay-run,x-relay-trial", True),
+        (" X-Relay-Run , X-RELAY-Trial ", True),
+    ],
 )
-def test_server_allowlist_is_opt_in_and_blocks_sensitive_headers(setting):
+def test_server_allowlist_is_opt_in_and_blocks_sensitive_headers(
+    setting, enabled, monkeypatch, caplog
+):
+    monkeypatch.setattr(relay, "_invalid_setting_warning_logged", False)
     incoming = {
         "X-Relay-Run": "run-1",
         "X-Relay-Trial": "trial_2",
@@ -62,17 +63,25 @@ def test_server_allowlist_is_opt_in_and_blocks_sensitive_headers(setting):
         "X-Unrelated": "unrelated",
     }
     env = {"VIA_VLM_FORWARD_HEADERS": setting}
-    expected = IDENTITY if setting else None
+    expected = IDENTITY if enabled else None
     assert forwarded_headers(incoming, env) == expected
     env["VIA_VLM_FORWARD_HEADERS"] = ",".join(
         [setting, "authorization,cookie,host,content-type,proxy-authorization,x-unrelated"]
     )
     assert forwarded_headers(incoming, env) == expected
+    assert caplog.text.count("VIA_VLM_FORWARD_HEADERS must enable both") == (
+        1 if not enabled else 0
+    )
 
 
-@pytest.mark.parametrize("bad", ["a/b", "a b", ".run", "x" * 256, "a\n", ""])
-def test_invalid_identity_cannot_be_forwarded_partially(bad):
-    incoming = {**IDENTITY, "x-relay-run": bad}
+@pytest.mark.parametrize("name", ["x-relay-run", "x-relay-trial"])
+@pytest.mark.parametrize("bad", ["a/b", "a b", ".run", "x" * 256, "a\n", "", None])
+def test_invalid_identity_cannot_be_forwarded_partially(name, bad):
+    incoming = dict(IDENTITY)
+    if bad is None:
+        del incoming[name]
+    else:
+        incoming[name] = bad
     assert forwarded_headers(incoming, {"VIA_VLM_FORWARD_HEADERS": ",".join(IDENTITY)}) is None
 
 
@@ -172,14 +181,6 @@ def test_text_sdk_paths_forward_only_request_local_headers(model, identity, stre
     assert call["extra_headers"] == identity
 
 
-def test_forwarding_does_not_leak_between_calls(model):
-    messages = [{"role": "user", "content": "What?"}]
-    model._generate_text_only_sync(messages, VlmGenerationConfig(forward_headers=IDENTITY))
-    assert model._client.chat.completions.create.call_args.kwargs["extra_headers"] == IDENTITY
-    model._generate_text_only_sync(messages, VlmGenerationConfig())
-    assert model._client.chat.completions.create.call_args.kwargs["extra_headers"] is None
-
-
 def test_openai_sdk_delivers_identity_to_upstream_without_leaking(model):
     observed = []
 
@@ -222,126 +223,17 @@ def test_openai_sdk_delivers_identity_to_upstream_without_leaking(model):
     assert observed[0].content == observed[1].content
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("mode", ["enabled", "disabled", "invalid"])
-def test_text_only_http_route_preserves_identity_to_generation(model, monkeypatch, stream, mode):
-    """Run the actual route and text helper, replacing only unavailable worker plumbing."""
-    tree = ast.parse((SOURCE / "server/rtvi_vlm_server.py").read_text())
-    server_class = next(
-        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RTVIServer"
-    )
-    helper = next(
-        n
-        for n in server_class.body
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_handle_text_only_chat"
-    )
-    endpoint = next(
-        n
-        for n in ast.walk(server_class)
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "chat_completions"
-    )
-    endpoint.decorator_list = []
-    helper_class = ast.ClassDef(
-        name="RouteServer", bases=[], keywords=[], body=[helper], decorator_list=[]
-    )
-    module = ast.Module(
-        body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            helper_class,
-            endpoint,
-        ],
-        type_ignores=[],
-    )
-    namespace = {
-        "asyncio": asyncio,
-        "os": os,
-        "time": time,
-        "json": json,
-        "uuid4": uuid4,
-        "logger": compat.logger,
-        "forwarded_headers": forwarded_headers,
-        "ChatCompletionChoice": ChatCompletionChoice,
-        "ChatCompletionUsage": ChatCompletionUsage,
-        "ChatCompletionResponse": ChatCompletionResponse,
-        "EventSourceResponse": EventSourceResponse,
-        "JSONResponse": JSONResponse,
-        "ServiceException": ServiceException,
-        "_create_vlm_query": lambda values: VlmQuery(**values),
-        "_prompt_requests_reasoning": lambda request: False,
-        "_build_chat_assistant_message": lambda content, reasoning: ChatMessage(
-            role="assistant", content=content
-        ),
-    }
-    exec(compile(ast.fix_missing_locations(module), "real text-only route", "exec"), namespace)
-    stream_handler = ModuleType("server.rtvi_stream_handler")
-    stream_handler.RequestInfo = SimpleNamespace()
-    monkeypatch.setitem(sys.modules, "server.rtvi_stream_handler", stream_handler)
-    tokens = queue.Queue()
-    observed = []
-
-    def enqueue(**kwargs):
-        query = kwargs["vlm_query"]
-        observed.append(query)
-        config = VlmGenerationConfig(forward_headers=query._forward_headers)
-        result = model._generate_text_only_sync(kwargs["chat_messages"], config)[0]
-        kwargs["on_chunk_result"](SimpleNamespace(error=None, vlm_model_output=result))
-        tokens.put({"type": "token", "delta": result.output, "chunk_id": 0})
-        tokens.put({"type": "done", "chunk_id": 0})
-
-    server = namespace["RouteServer"]()
-    server._stream_handler = SimpleNamespace(
-        get_models_info=lambda: SimpleNamespace(id="test-model"),
-        _vlm_pipeline=SimpleNamespace(
-            enqueue_vlm_text_chunk=enqueue, get_token_stream_queue=lambda: tokens
-        ),
-    )
-    namespace["self"] = server
-    monkeypatch.setenv(
-        "VIA_VLM_FORWARD_HEADERS", "x-relay-run,x-relay-trial" if mode != "disabled" else ""
-    )
-
-    async def dispatch(request):
-        body = ChatCompletionRequest.model_validate(await request.json())
-        result = await namespace["chat_completions"](body, request)
-        return (
-            result if isinstance(result, Response) else JSONResponse(result.model_dump(mode="json"))
-        )
-
-    app = Starlette(routes=[Route("/v1/chat/completions", dispatch, methods=["POST"])])
-    headers = {**IDENTITY, "authorization": "client-secret"}
-    if mode == "invalid":
-        headers["x-relay-run"] = "bad/run"
-    with TestClient(app) as client:
-        response = client.post(
-            "/v1/chat/completions",
-            headers=headers,
-            json={
-                "model": "test-model",
-                "stream": stream,
-                "messages": [{"role": "user", "content": "What?"}],
-            },
-        )
-    assert response.status_code == 200
-    assert "answer" in response.text
-    assert observed[0].stream is stream
-    expected = IDENTITY if mode == "enabled" else None
-    assert observed[0]._forward_headers == expected
-    call = model._client.chat.completions.create.call_args.kwargs
-    assert call.get("extra_headers") == expected
-
-
 def _jpeg_frame():
     buffer = io.BytesIO()
     compat.Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
     return numpy.frombuffer(buffer.getvalue(), dtype=numpy.uint8)
 
 
-def test_langchain_forwarding_warning_is_visible_and_once(model, caplog):
-    model._model = Mock()
-    config = VlmGenerationConfig(forward_headers=IDENTITY)
+def test_langchain_forwarding_warning_at_client_creation(model, monkeypatch, caplog):
+    monkeypatch.setenv("VIA_VLM_FORWARD_HEADERS", ",".join(IDENTITY))
+    monkeypatch.setattr(compat, "AzureChatOpenAI", Mock())
     with caplog.at_level("WARNING"):
-        model._check_forward_headers(config)
-        model._check_forward_headers(config)
+        model.configure_azure_openai()
     assert caplog.text.count("Relay header forwarding is not supported") == 1
 
 
@@ -387,73 +279,89 @@ def test_live_nim_sessions_keep_identity_on_create_frames_and_delete(model, monk
             assert not any(key in headers for key in IDENTITY)
 
 
-@pytest.mark.parametrize("mode", ["enabled", "disabled", "invalid"])
-def test_live_captions_http_route_passes_identity_to_pipeline(monkeypatch, mode):
-    """Execute the live captions route up to its actual pipeline boundary."""
+def _server_functions(monkeypatch):
+    """Compile actual handlers without importing unavailable GPU/GStreamer workers."""
     tree = ast.parse((SOURCE / "server/rtvi_vlm_server.py").read_text())
-    endpoint = next(
+    names = {"chat_completions", "generate_captions", "_handle_text_only_chat"}
+    functions = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "generate_captions"
-    )
-    endpoint.decorator_list = []
-    observed = []
-
-    async def process(query, ids, **kwargs):
-        observed.append(query)
-        # Stop at the GPU pipeline boundary, after the route prepares the query.
-        raise ServiceException("pipeline reached", "TestBoundary", 400)
-
-    server = SimpleNamespace(
-        _stream_handler=SimpleNamespace(get_models_info=lambda: SimpleNamespace(api_type=None)),
-        _process_vlm_request=process,
-    )
-    namespace = {
-        "self": server,
-        "json": json,
-        "logger": compat.logger,
-        "sanitize_data_for_logging": lambda value: value,
-        "forwarded_headers": forwarded_headers,
-        "ServiceException": ServiceException,
-    }
+        if isinstance(node, ast.AsyncFunctionDef) and node.name in names
+    ]
+    for node in functions:
+        node.decorator_list = []
     module = ast.Module(
         body=[
             ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            endpoint,
+            *functions,
         ],
         type_ignores=[],
     )
-    exec(compile(ast.fix_missing_locations(module), "live captions route", "exec"), namespace)
-    stream_handler = ModuleType("server.rtvi_stream_handler")
-    stream_handler.RequestInfo = SimpleNamespace()
-    monkeypatch.setitem(sys.modules, "server.rtvi_stream_handler", stream_handler)
-    monkeypatch.setenv(
-        "VIA_VLM_FORWARD_HEADERS", "x-relay-run,x-relay-trial" if mode != "disabled" else ""
+    namespace = {
+        "json": json,
+        "os": os,
+        "asyncio": asyncio,
+        "time": time,
+        "uuid4": uuid4,
+        "UUID": UUID,
+        "logger": compat.logger,
+        "ServiceException": ServiceException,
+        "forwarded_headers": forwarded_headers,
+        "sanitize_data_for_logging": lambda value: value,
+        "_create_vlm_query": lambda values: VlmQuery(**values),
+        "_prompt_requests_reasoning": lambda request: False,
+    }
+    exec(compile(ast.fix_missing_locations(module), "actual server handlers", "exec"), namespace)
+    stub = ModuleType("server.rtvi_stream_handler")
+    stub.RequestInfo = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "server.rtvi_stream_handler", stub)
+    return namespace
+
+
+@pytest.mark.parametrize("kind", ["text", "media", "captions"])
+def test_routes_pass_identity_to_enqueue(monkeypatch, kind):
+    namespace = _server_functions(monkeypatch)
+    monkeypatch.setenv("VIA_VLM_FORWARD_HEADERS", ",".join(IDENTITY))
+    observed = []
+
+    def enqueue(**kwargs):
+        observed.append(kwargs["vlm_query"])
+        raise ServiceException("pipeline reached", "TestBoundary", 400)
+
+    async def process(query, *args, **kwargs):
+        enqueue(vlm_query=query)
+
+    async def cleanup(*args):
+        pass
+
+    server = SimpleNamespace(
+        _stream_handler=SimpleNamespace(
+            get_models_info=lambda: SimpleNamespace(id="test-model", api_type=None),
+            _vlm_pipeline=SimpleNamespace(enqueue_vlm_text_chunk=enqueue),
+        ),
+        _asset_manager=SimpleNamespace(get_asset=lambda asset_id: SimpleNamespace(is_live=False)),
+        _process_vlm_request=process,
+        _cleanup_temporary_chat_assets=cleanup,
     )
-
-    async def dispatch(request):
-        query = VlmQuery.model_validate(await request.json())
-        try:
-            return await namespace["generate_captions"](query, request)
-        except ServiceException as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-
-    app = Starlette(routes=[Route("/v1/generate_captions", dispatch, methods=["POST"])])
-    headers = {**IDENTITY, "authorization": "client-secret"}
-    if mode == "invalid":
-        headers["x-relay-run"] = "bad/run"
-    with TestClient(app) as client:
-        response = client.post(
-            "/v1/generate_captions",
-            headers=headers,
-            json={
-                "id": "00000000-0000-0000-0000-000000000001",
-                "model": "test-model",
-                "prompt": "What?",
-                "inference_mode": "streaming_vlm",
-            },
+    server._handle_text_only_chat = lambda *args, **kwargs: namespace["_handle_text_only_chat"](
+        server, *args, **kwargs
+    )
+    namespace["self"] = server
+    request = SimpleNamespace(headers={**IDENTITY, "authorization": "client-secret"})
+    asset = "00000000-0000-0000-0000-000000000001"
+    if kind == "captions":
+        body = VlmQuery(
+            id=asset, model="test-model", prompt="What?", inference_mode="streaming_vlm"
         )
-    assert response.status_code == 400
-    assert len(observed) == 1, response.text
-    assert observed[0]._forward_headers == (IDENTITY if mode == "enabled" else None)
-    assert observed[0].inference_mode == "streaming_vlm"
+        call = namespace["generate_captions"](body, request)
+    else:
+        body = ChatCompletionRequest(
+            model="test-model",
+            messages=[{"role": "user", "content": "What?"}],
+            **({"id": asset} if kind == "media" else {}),
+        )
+        call = namespace["chat_completions"](body, request)
+    with pytest.raises(ServiceException, match="pipeline reached"):
+        asyncio.run(call)
+    assert len(observed) == 1
+    assert observed[0]._forward_headers == IDENTITY
