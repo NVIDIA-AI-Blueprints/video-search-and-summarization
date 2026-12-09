@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Render RT-VLM with each profile's values to check Relay envOverrides reach the pod."""
+"""Render RT-VLM chart, standalone and profile values to check Relay envOverrides."""
 
 import shutil
 import subprocess
@@ -13,6 +13,7 @@ HELM_DIR = Path(__file__).resolve().parents[1] / "helm"
 CHART = HELM_DIR / "services/rtvi/charts/rtvi-vlm"
 VALUES = [
     CHART / "values.yaml",
+    CHART / "overrides_rtvi_vlm.yaml",
     *(
         HELM_DIR / f"developer-profiles/dev-profile-{name}/values.yaml"
         for name in ("base", "lvs", "search")
@@ -26,7 +27,7 @@ VALUES = [
 @pytest.mark.parametrize("enabled", [False, True])
 def test_relay_env_override_reaches_rtvlm_container(path, enabled, tmp_path):
     values = yaml.safe_load(path.read_text())
-    if path != VALUES[0]:
+    if path.parent != CHART:
         values = values["rtvi"]["vss-rtvi-vlm"]
     if enabled:
         values.setdefault("envOverrides", {})["VIA_VLM_FORWARD_HEADERS"] = (
