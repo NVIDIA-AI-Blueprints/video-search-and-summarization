@@ -1,4 +1,4 @@
-/* SPDX-FileCopyrightText: Copyright (c) 2026 D1 project contributors */
+/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved. */
 /* SPDX-License-Identifier: Apache-2.0 */
 .root { display:grid; grid-template-columns:minmax(0,1fr) minmax(330px,380px); min-width:0; height:clamp(360px,calc(100dvh - 600px),440px); }
 .historyPane { position:relative; min-width:0; min-height:0; }

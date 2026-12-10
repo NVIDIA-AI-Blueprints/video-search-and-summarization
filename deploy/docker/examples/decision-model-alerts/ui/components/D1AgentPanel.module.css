@@ -1,4 +1,4 @@
-/* SPDX-FileCopyrightText: Copyright (c) 2026 D1 project contributors
+/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0 */
 .root { --panel:#fff; --panel-soft:#f5f5f5; --border:#d4d4d4; --text:#262626; --muted:#666; --accent:#507e00; --selected:#f0f0f0; color:var(--text); font-family:'NVIDIA Sans',system-ui,-apple-system,sans-serif; background:var(--panel); min-height:calc(100dvh - 75px); margin:0 auto; }
 :global(.dark) .root { --panel:#171717; --panel-soft:#222; --border:#383838; --text:#e8eaed; --muted:#aaa; --accent:#8ac52a; --selected:#262626; }

@@ -1,4 +1,4 @@
-/* SPDX-FileCopyrightText: Copyright (c) 2026 D1 project contributors */
+/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved. */
 /* SPDX-License-Identifier: Apache-2.0 */
 .liveSection,.cosmosSection { margin-top:14px; border:1px solid var(--pane-border); border-radius:5px; overflow:hidden; background:var(--pane); }
 .cosmosSection { margin-top:28px; }
