@@ -1455,6 +1455,14 @@ jobs:
       - name: Unit-test the release-set tooling
         run: python3 .github/scripts/test_release_set.py
 
+      # Build constraints require pip 25.3+, as in the OpenCV builder's
+      # upgraded pip. Keep this isolated from the runner's system interpreter.
+      - name: Unit-test OpenCV isolated build constraints
+        run: |
+          python3 -m venv "$RUNNER_TEMP/opencv-build-test"
+          "$RUNNER_TEMP/opencv-build-test/bin/python" -m pip install --upgrade 'pip>=25.3'
+          "$RUNNER_TEMP/opencv-build-test/bin/python" .github/scripts/test_opencv_build_constraints.py
+
       - name: Unit-test the build change detection
         run: |
           python3 .github/scripts/test_detect_changed_images.py

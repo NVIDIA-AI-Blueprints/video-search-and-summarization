@@ -320,6 +320,23 @@ class WorkflowRebuildPlanningTest(unittest.TestCase):
                 self.assertEqual(output.read_text(), f"id={rebuild_id}\n")
 
 
+class WorkflowFragmentAdmissionTest(unittest.TestCase):
+    def test_assembly_receives_the_complete_detector_matrix(self):
+        workflow = (
+            Path(__file__).resolve().parents[1] / "workflows" / "build-dev-images.yml"
+        ).read_text()
+        assembly = workflow.split("\n  assemble:", 1)[1]
+        self.assertIn(
+            "REQUIRED_BUILD_MATRIX: ${{ needs.changes.outputs.matrix }}", assembly
+        )
+        self.assertIn('--required-build-matrix "$REQUIRED_BUILD_MATRIX"', assembly)
+        self.assertIn(
+            "needs: [changes, build, build-native-platforms, publish-native-images]",
+            assembly,
+        )
+        self.assertIn("needs.build-native-platforms.result == 'success'", assembly)
+
+
 class WorkflowDiskReclamationTest(unittest.TestCase):
     def test_all_image_build_paths_reclaim_hosted_toolcache(self):
         workflow = (
