@@ -762,10 +762,12 @@ jobs:
     name: Assemble release set
     env:
       IMAGE_REBUILD_ID: ${{ needs.changes.outputs.rebuild-id }}
-    needs: [changes, build, publish-native-images]
+    needs: [changes, build, build-native-platforms, publish-native-images]
     if: >-
       always() && needs.changes.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.build-native-platforms.result == 'success' ||
+       needs.build-native-platforms.result == 'skipped') &&
       (needs.publish-native-images.result == 'success' ||
        needs.publish-native-images.result == 'skipped')
     runs-on: ubuntu-latest
@@ -788,10 +790,13 @@ jobs:
           merge-multiple: true
 
       - name: Assemble and validate the release set
+        env:
+          REQUIRED_BUILD_MATRIX: ${{ needs.changes.outputs.matrix }}
         run: |
           mkdir -p fragments
           python3 .github/scripts/release_set.py assemble \
             --fragments fragments \
+            --required-build-matrix "$REQUIRED_BUILD_MATRIX" \
             --repository "$GITHUB_REPOSITORY" \
             --commit "$GITHUB_SHA" \
             --ref "$GITHUB_REF_NAME" \
