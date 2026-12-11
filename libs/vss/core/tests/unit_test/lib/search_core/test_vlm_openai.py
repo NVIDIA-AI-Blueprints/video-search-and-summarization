@@ -21,6 +21,87 @@ class _VST:
         return "https://vst.example/clip.mp4"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "run,trial,valid",
+    [
+        ("run-1", "trial_2", True),
+        ("a" * 255, "t", True),
+        (None, None, False),
+        (None, "trial", False),
+        ("run", None, False),
+        ("a/b", "t", False),
+        ("r", "a b", False),
+        (".r", "t", False),
+        ("r", "t" * 256, False),
+        ("r", "a\n", False),
+    ],
+)
+async def test_analyzer_sends_only_valid_paired_relay_identity(monkeypatch, caplog, run, trial, valid):
+    for name, value in (("VSS_RELAY_RUN", run), ("VSS_RELAY_TRIAL", trial)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+
+    def handler(request):
+        assert request.headers["authorization"] == "Bearer test-key"
+        if valid:
+            assert request.headers["x-relay-run"] == run
+            assert request.headers["x-relay-trial"] == trial
+        else:
+            assert "x-relay-run" not in request.headers
+            assert "x-relay-trial" not in request.headers
+        return httpx.Response(200, json={"choices": [{"message": {"content": "answer"}}]})
+
+    analyzer = OpenAIVLMAnalyzer(base_url="https://vlm.example/v1", model="model", vst=_VST(), api_key="test-key")
+    analyzer._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        assert (
+            await analyzer.analyze(
+                sensor_id="cam", start_timestamp="0", end_timestamp="5", time_format="offset", prompt="What?"
+            )
+            == "answer"
+        )
+    finally:
+        await analyzer.aclose()
+    warnings = [record.getMessage() for record in caplog.records if record.name == "vss_core.relay"]
+    expected = ["VSS_RELAY_RUN and VSS_RELAY_TRIAL must both be valid; omitting Relay headers"]
+    assert warnings == (expected if not valid and (run is not None or trial is not None) else [])
+
+
+@pytest.mark.asyncio
+async def test_base64_clip_download_does_not_receive_relay_identity(monkeypatch):
+    monkeypatch.setenv("VSS_RELAY_RUN", "run-1")
+    monkeypatch.setenv("VSS_RELAY_TRIAL", "trial_2")
+    methods = []
+
+    def handler(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            assert request.url.host == "vst.example"
+            assert "x-relay-run" not in request.headers
+            assert "x-relay-trial" not in request.headers
+            return httpx.Response(200, content=b"video bytes")
+        assert request.headers["x-relay-run"] == "run-1"
+        assert request.headers["x-relay-trial"] == "trial_2"
+        return httpx.Response(200, json={"choices": [{"message": {"content": "answer"}}]})
+
+    analyzer = OpenAIVLMAnalyzer(
+        base_url="https://vlm.example/v1", model="model", vst=_VST(), media_mode="video_base64"
+    )
+    analyzer._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        assert (
+            await analyzer.analyze(
+                sensor_id="cam", start_timestamp="0", end_timestamp="5", time_format="offset", prompt="What?"
+            )
+            == "answer"
+        )
+    finally:
+        await analyzer.aclose()
+    assert methods == ["GET", "POST"]
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     (
