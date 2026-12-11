@@ -19,7 +19,7 @@ metadata:
 
 - Compose and deploy a self-contained vision application stack — a stock developer profile (`base`, `alerts`, `lvs`, `search`) or the `warehouse` industry profile — not a single microservice on its own
 - Extend or customize that stack as a delta overlay on a developer profile Foundation
-- Change a build's lifecycle: install the NemoClaw/OpenClaw/Hermes harness on it, resize it, or tear it down. Operating the running stack (search, Q&A, summaries, alerts, reports) is not this skill — see below
+- Change a build's lifecycle: install the NemoClaw harness (OpenClaw) or the standalone OpenShell harness (Hermes), resize it, or tear it down. Operating the running stack (search, Q&A, summaries, alerts, reports) is not this skill — see below
 
 ## Do Not Use This Skill For
 
@@ -66,7 +66,7 @@ without requiring credentials, probing services, or changing files:
 | `scripts/resolve_service_graph.py` | This file and `references/composition.md`: enforce service ownership and derive analytics readiness targets. |
 | `scripts/render_warehouse_configurator_env.py` | `references/profiles/warehouse.md`: materialize the warehouse configurator environment. |
 | `scripts/validate_warehouse_env.py` | `references/profiles/warehouse.md`: enforce warehouse constraints that Compose cannot express. |
-| `scripts/stage_vss_src.py` | Snapshots a checkout into `.openclaw/` / `.hermes/` so the sandbox image is built from it instead of `develop`. Run only for a [harness source ref](#harness-source-ref), from that ref's worktree; never for a default build. |
+| `scripts/stage_vss_src.py` | Snapshots the requested [harness source ref](#harness-source-ref) into `.openclaw/` so the NemoClaw image is built from it instead of `develop`. Run from that ref's worktree; never for a default build. |
 | `scripts/sync_skills.py` | Harness runtime utility used by `.openclaw/` and `.hermes/` to activate operation Skills; not part of the build workflow. |
 
 ## Routing
@@ -80,7 +80,8 @@ without requiring credentials, probing services, or changing files:
 | A named profile qualified as headless | Delta mode off that profile, not a stock deploy. |
 | Add or remove alert enhancement — a custom VLM response parser — on an alerts build, new or already running | Delta mode per [`references/services/alerts.md`](references/services/alerts.md#custom-vlm-response-parser-alert-enhancement). Alert Bridge loads the parser at startup, so this is a build change. On a running stack, confirm the global effect first — before Q3, model or any other question, also under autonomous execution; a yes already given in `vss-manage-alerts` counts. CV verification (`2d_cv`) only. |
 | Deploy capabilities with no exact match | Build the smallest delta, then deploy it. |
-| Drive the build from NemoClaw / OpenClaw / Hermes, a sandbox, or a chat UI instead of the in-stack agent | **Warehouse does not support NemoClaw yet.** The NemoClaw harness (`references/agent-harness.md`): a host-side harness step after readiness, plus removal of the in-stack agent and legacy VA-MCP from the service set. NemoClaw uses `vss analytics` through the Video Analytics API, so neither container is needed. Those removals make it a Delta build. Never add a `nemoclaw` key to `COMPOSE_PROFILES`. |
+| Explicitly request Hermes | Follow the [standalone OpenShell guide](../../docs/openshell.mdx) for setup, verification, and teardown. Point Hermes at the ready VSS deployment. For a new build, deploy the requested VSS stack first; skip NemoClaw-specific preflight and onboarding. The NemoClaw notebook only supports OpenClaw. |
+| Drive the build from NemoClaw / OpenClaw, a sandbox, or a chat UI instead of the in-stack agent | **Warehouse does not support NemoClaw yet.** The NemoClaw harness (`references/agent-harness.md`): a host-side harness step after readiness, plus removal of the in-stack agent and legacy VA-MCP from the service set. NemoClaw uses `vss analytics` through the Video Analytics API, so neither container is needed. Those removals make it a Delta build. Never add a `nemoclaw` key to `COMPOSE_PROFILES`. |
 | Install the harness against an already-deployed build (no composition requested) | `references/agent-harness.md` bring-up alone — resolve the origin from the running build, skip Steps 5–8. |
 | Provision, register, or ingest a source (file or live stream) into a deployed build, or fan it out to consumers | `vss-manage-video-io-storage` [`provision-vios-source.md`](../operations/vss-manage-video-io-storage/references/provision-vios-source.md) — Agent-backed and headless registration; the build's mounted notification config fans the source out, so registering it is the whole job; not `vss-search-archive`. |
 | Resolution leaves a blocker the rules cannot settle (unmapped or ambiguous capability, Foundation tie, singleton conflict, or requested/excluded contradiction) | Clarification gate (`references/composition.md`): after one deterministic pass, ask one structured question, then resolve on the answer. Never re-run the same resolution or guess past the blocker. |
@@ -308,8 +309,8 @@ Two things still supersede the common tag, by design:
 
 An input of its own, like the container image tag and independent of it: the
 revision of this repo the NemoClaw sandbox image is built from — its skills,
-the `vss` CLI, the OpenClaw/Hermes plugin and workspace docs. The sandbox
-Dockerfiles fetch `develop` by default, so without a ref a harness always gets
+the `vss` CLI, the OpenClaw plugin and workspace docs. The OpenClaw
+Dockerfile fetches `develop` by default, so without a ref a harness always gets
 develop's skills and CLI **whatever the checkout or the image tag says**.
 Applies only when Q3 selected NemoClaw.
 
