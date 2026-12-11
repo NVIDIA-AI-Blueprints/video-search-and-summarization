@@ -555,6 +555,10 @@ def video_embeds_to_mp4_base64(tensor, frame_times=None, output_dir="/tmp/rtvi/o
         logger.warning("No frames in tensor; mp4 conversion skipped.")
         return None, None
 
+    if frame_times is not None and len(frame_times) != len(numpy_arrays):
+        logger.warning("Frame/timestamp count mismatch; falling back to individual images.")
+        return None, None
+
     fps = 1.0
     if frame_times and len(frame_times) > 1:
         duration = float(frame_times[-1]) - float(frame_times[0])
@@ -655,6 +659,9 @@ def video_embeds_to_mp4_base64(tensor, frame_times=None, output_dir="/tmp/rtvi/o
                     frames_rgb = _decode_jpegs_cpu(numpy_arrays)
                 if not frames_rgb:
                     logger.warning("MP4 pipeline: no frames decoded; mp4 conversion skipped.")
+                    return None, None
+                if len(frames_rgb) != len(numpy_arrays):
+                    logger.warning("CPU JPEG decode dropped frames; falling back to images.")
                     return None, None
                 if not (
                     _encode_h264_pyav(frames_rgb, fps, output_path)
@@ -1190,6 +1197,7 @@ class CompOpenAIModel(BaseVlmModel):
             is_single_image = int(len(video_frames_times_)) == 1
             num_of_frames_in_one_chunk = int(len(video_frames_times_))
             video_list = []
+            submitted_frame_times = list(video_frames_times_)
             fps = None
             mp4_duration = None
             nim_duration = None
@@ -1248,6 +1256,7 @@ class CompOpenAIModel(BaseVlmModel):
                             num_of_frames_in_one_chunk,
                         )
                     video_list = []
+                    submitted_frame_times = []
                     for j in frame_indices:
                         try:
                             b64 = tensor_to_base64_jpeg(video_frames[tidx], j)
@@ -1260,6 +1269,7 @@ class CompOpenAIModel(BaseVlmModel):
                                     },
                                 }
                             )
+                            submitted_frame_times.append(video_frames_times_[j])
                         except (ValueError, Exception) as e:
                             logger.warning(
                                 "Failed to encode frame %d of chunk %d as JPEG: %s",
@@ -1272,10 +1282,10 @@ class CompOpenAIModel(BaseVlmModel):
             string_timestamp = ""
             time_format_str = ""
 
-            for j in range(num_of_frames_in_one_chunk):
+            for frame_time in submitted_frame_times:
                 if chunks:
-                    if tidx <= len(chunks):
-                        string_timestamp = chunks[tidx].get_timestamp(video_frames_times_[j])
+                    if tidx < len(chunks):
+                        string_timestamp = chunks[tidx].get_timestamp(frame_time)
                         if not time_format_str:
                             if chunks[tidx].file.startswith("rtsp://"):
                                 time_format_str = " at timestamps in RFC3339 format"
@@ -1283,24 +1293,24 @@ class CompOpenAIModel(BaseVlmModel):
                                 time_format_str = " at timestamps in seconds"
                     else:
                         logger.error("Chunk ID going out of chunk size")
-                        string_timestamp = str(video_frames_times_[j])
+                        string_timestamp = str(frame_time)
                         time_format_str = " at timestamps in seconds"
                 else:
-                    string_timestamp = str(video_frames_times_[j])
+                    string_timestamp = str(frame_time)
                     time_format_str = " at timestamps in seconds"
 
                 string_of_times += "<" + string_timestamp + "> "
 
-            if video_frames_times_ and len(video_frames_times_) > 0 and is_remote_video_input:
+            if submitted_frame_times and len(submitted_frame_times) > 0 and is_remote_video_input:
                 first_ts = (
-                    chunks[tidx].get_timestamp(video_frames_times_[0])
+                    chunks[tidx].get_timestamp(submitted_frame_times[0])
                     if chunks
-                    else str(video_frames_times_[0])
+                    else str(submitted_frame_times[0])
                 )
                 last_ts = (
-                    chunks[tidx].get_timestamp(video_frames_times_[-1])
+                    chunks[tidx].get_timestamp(submitted_frame_times[-1])
                     if chunks
-                    else str(video_frames_times_[-1])
+                    else str(submitted_frame_times[-1])
                 )
                 frame_mapping = (
                     f"Frame 1 corresponds to timestamp {first_ts} seconds, "
@@ -1457,6 +1467,7 @@ class CompOpenAIModel(BaseVlmModel):
                         input_tokens=input_tokens,
                         output_tokens=output_tokens,
                         reasoning_description=reasoning_description,
+                        submitted_frame_times=submitted_frame_times,
                     )
                 )
         return model_outputs
