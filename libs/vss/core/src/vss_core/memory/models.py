@@ -285,6 +285,15 @@ class UnifiedMemoryRecord(BaseModel):
         cleaned = _omit_empties(raw)
         if not isinstance(cleaned, dict):
             raise TypeError("memory dump must be an object")
+        # An explicit empty submitted-frame sequence means zero images were sent,
+        # not unknown coverage. Preserve this VLM evidence through persistence/get.
+        if (
+            self.job.group == "vlm"
+            and self.output is not None
+            and self.output.ext is not None
+            and self.output.ext.get("frame_times") == []
+        ):
+            cleaned.setdefault("output", {}).setdefault("ext", {})["frame_times"] = []
         # Required discriminator and job block must survive omission.
         cleaned["schema"] = SCHEMA_ID
         if "job" not in cleaned or not isinstance(cleaned["job"], dict):

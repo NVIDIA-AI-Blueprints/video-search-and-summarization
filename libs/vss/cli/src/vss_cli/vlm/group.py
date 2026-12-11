@@ -295,6 +295,7 @@ _VLM_POLICY_FIELDS = (
 )
 
 
+_FRAME_EVIDENCE_KEYS = ("frame_times", "frame_time_origin")
 _ONE_OF_FPS_OR_FRAMES_BACKENDS = frozenset({"rt_vlm", "cosmos_reason_nim"})
 
 
@@ -1033,6 +1034,8 @@ class VlmGroup(CommandGroup):
             "answer": answer,
             "model": completion.get("model") or model,
         }
+        frame_evidence = {key: completion[key] for key in _FRAME_EVIDENCE_KEYS if completion.get(key) is not None}
+        body.update(frame_evidence)
         body["intent"] = inputs.intent
 
         # Point call: write the terminal record once.
@@ -1053,6 +1056,7 @@ class VlmGroup(CommandGroup):
             media_url=None if _use_base64_effective else media_url,
             intent=inputs.intent,
             completion_id=completion_id,
+            frame_evidence=frame_evidence,
         )
         terminal = adapter.terminal_record(
             job_id=job_id,
