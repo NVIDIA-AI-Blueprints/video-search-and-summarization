@@ -104,6 +104,87 @@ GDINO and RT-DETR with Cosmos3 Nano Reasoner (CR3).
 | RT-DETR | 1 | NVFP4 | 3.42 | 4.76 | 4.99 | 1.90 | 0.24 | 0.66 |
 
 </Tab>
+<Tab title="Helm">
+
+RTX PRO 6000 Blackwell Server Edition, **one RT-VLM replica**. These synthetic
+alert verification results use a separate configuration from the platform tabs.
+
+### Test Configuration
+
+| Parameter | Value |
+| --- | --- |
+| RT-VLM allocation | 1 replica, 1 RTX PRO 6000 Blackwell Server Edition GPU |
+| CV model | RT-DETR |
+| Alert category | FOV Count Violation |
+| Verification clip | 10 seconds |
+| Alert rate | 3 synthetic alerts per stream per minute |
+| Test duration | 60 minutes per stream count |
+
+### Throughput and Latency
+
+| Streams | Served req/s (median) | E2E Avg (s) | E2E P90 (s) | E2E P99 (s) | VLM P90 (s) | VST P90 (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Not resolved | 0.6015 | 0.9108 | 2.9129 | 0.4528 | 0.4554 |
+| 10 | 0.50 | 0.5707 | 0.9045 | 0.9950 | 0.4520 | 0.4506 |
+| 20 | 1.00 | 0.5682 | 0.9033 | 0.9936 | 0.4522 | 0.4505 |
+| 40 | 2.00 | 0.6744 | 0.9077 | 0.9985 | 0.6467 | 0.4482 |
+| 60 | 3.00 | 0.6685 | 0.9084 | 0.9992 | 0.5460 | 0.4574 |
+| 70 | 3.60 | 0.6705 | 0.9094 | 1.0529 | 0.5956 | 0.4522 |
+| 80 | 4.00 | 0.6762 | 0.9109 | 1.2576 | 0.5636 | 0.4464 |
+| 90 | 4.40 | 0.6957 | 0.9299 | 2.0897 | 0.6729 | 0.4524 |
+| 100 | 5.00 | 0.7417 | 0.9588 | 2.2982 | 0.8069 | 0.4555 |
+| 120 | 6.00 | 0.8432 | 1.7384 | 2.4365 | 0.9190 | 0.4517 |
+| 140 | 7.00 | 1.0098 | 2.1248 | 2.4962 | 1.0327 | 0.4515 |
+
+Offered load is `streams × 3 / 60` requests/s. Served throughput is the median
+steady-state rate of RT-VLM `video_file_queries_processed`, rather than a count
+of confirmed alerts. The one-stream rate (0.05 requests/s) is below the served
+metric's resolution. Small offered/served differences at 70 and 90 streams
+reflect the reported rate summary, not whole-run completion ratios.
+
+![Offered and median served VLM request throughput for one RT-VLM replica.](./assets/images/alert-verification-performance/request-throughput.svg)
+
+At 140 streams, served throughput reaches **7 requests/s**, with **1.01 s average
+and 2.12 s P90 E2E latency**. No throughput plateau was observed within this
+sweep; the single-replica maximum capacity was not determined. Each point is a
+single one-hour run. The one-stream P99 of 2.9129 s is retained as reported.
+
+<Note>
+The report records zero verification failures at every load. Successful verdicts
+include both confirmed and rejected alerts. At 140 streams, the evaluator counts
+23,040 successful verdicts from 25,199 submitted alerts (25,200 nominal target).
+The source suggests an evaluator counting limit, but the shortfall has not been
+reconciled. Matching served/offered rates and low average consumer lag do not
+establish lossless completion. At all lower loads, every submitted alert has a
+successful verdict.
+</Note>
+
+### Synthetic Alerts and Stage Interpretation
+
+Synthetic alerts bypass the CV and analytics upstream stages. E2E measures the
+verification path after injection, excluding upstream detection and the fixed
+10-second video duration. These results therefore measure a different workload
+from the other platform tabs.
+
+**TODO — Synthetic alert methodology:**
+
+The average latency graph matches the report's stage colors and logarithmic
+latency axis. Tested stream counts are evenly spaced on the x axis, as in the report.
+
+#### Average Latency
+
+![Average stage and E2E latency versus concurrent streams for one RT-VLM replica.](./assets/images/alert-verification-performance/average-stage-latency.svg)
+
+Average VLM inference increases from 0.2761 s at one stream to 0.6810 s at 140,
+while VST fetch averages 0.2493–0.2942 s across the sweep. Average AB consumer
+lag stays below 0.020 s and worker queue wait below 0.001 s. Worker Processing
+and E2E overlap their component stages; do not sum stage timings or percentiles.
+Percentiles are histogram estimates; none of the one-replica values reach the
+report's stated AB consumer lag or E2E histogram ceilings.
+
+**TODO — Stage interpretation:**
+
+</Tab>
 </Tabs>
 
 <Note>
