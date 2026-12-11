@@ -51,6 +51,7 @@ OPENAI_TOKEN_PARAM_ENV = "VIA_VLM_OPENAI_TOKEN_PARAM"
 @dataclass
 class _NimStreamingSession:
     session_id: str
+    forward_headers: Optional[dict[str, str]] = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     close_lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
@@ -781,12 +782,14 @@ class CompOpenAIModel(BaseVlmModel):
     def supports_streaming_vlm(self) -> bool:
         return os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "false").lower() == "true"
 
-    def _nim_streaming_request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def _nim_streaming_request(
+        self, method: str, path: str, payload: dict | None = None, *, forward_headers=None
+    ) -> dict:
         base = self._endpoint.rstrip("/")
         if not base.startswith(("http://", "https://")) or not base.endswith("/v1"):
             raise ValueError("VIA_VLM_ENDPOINT must be an HTTP(S) OpenAI /v1 URL")
         body = json.dumps(payload).encode() if payload is not None else None
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **(forward_headers or {})}
         key = os.environ.get("VIA_VLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -823,11 +826,15 @@ class CompOpenAIModel(BaseVlmModel):
                 },
                 "retention": {"max_video_segments": int(options.get("window_frames") or 8)},
             },
+            forward_headers=config.forward_headers,
         )
         session_id = created.get("session_id")
         if not session_id:
             raise ValueError("NIM streaming session creation returned no session_id")
-        return _NimStreamingSession(session_id=session_id)
+        return _NimStreamingSession(
+            session_id=session_id,
+            forward_headers=dict(config.forward_headers) if config.forward_headers else None,
+        )
 
     def generate_streaming_vlm_step(
         self,
@@ -879,6 +886,7 @@ class CompOpenAIModel(BaseVlmModel):
                         "POST",
                         f"sessions/{session.session_id}/frame",
                         {"image_b64": encoded},
+                        forward_headers=session.forward_headers,
                     )
                 except OSError:
                     if session.closed or not replies:
@@ -931,7 +939,10 @@ class CompOpenAIModel(BaseVlmModel):
         with session.close_lock:
             session.closed = True
             if not session.remote_deleted:
-                self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")
+                self._nim_streaming_request(
+                    "DELETE", f"sessions/{session.session_id}",
+                    forward_headers=session.forward_headers,
+                )
                 session.remote_deleted = True
 
     def configure_azure_openai(
@@ -968,6 +979,8 @@ class CompOpenAIModel(BaseVlmModel):
                 os.environ["AZURE_OPENAI_API_KEY"] = self._key
 
         if self._model_name:
+            if os.environ.get("VIA_VLM_FORWARD_HEADERS", "").strip():
+                logger.warning("Relay header forwarding is not supported by the LangChain transport")
             self._model = AzureChatOpenAI(model=self._model_name, deployment_name=self._model_name)
 
     # Configure common environments between Azure Open AI and Open AI APIs
@@ -1373,6 +1386,7 @@ class CompOpenAIModel(BaseVlmModel):
                             output_tokens = getattr(response_obj.usage_metadata, "output_tokens", 0)
                     elif self._client:
                         resp = self._client.chat.completions.create(
+                            extra_headers=config.forward_headers,
                             model=self._model_name,
                             messages=messages,
                             **token_kwargs,
@@ -1524,6 +1538,7 @@ class CompOpenAIModel(BaseVlmModel):
                 output_tokens = getattr(response_obj.usage_metadata, "output_tokens", 0)
         elif self._client:
             resp = self._client.chat.completions.create(
+                extra_headers=config.forward_headers,
                 model=self._model_name,
                 messages=messages,
                 **kwargs,
@@ -1574,6 +1589,7 @@ class CompOpenAIModel(BaseVlmModel):
 
         if self._client:
             response = self._client.chat.completions.create(
+                extra_headers=config.forward_headers,
                 model=self._model_name,
                 messages=messages,
                 **kwargs,

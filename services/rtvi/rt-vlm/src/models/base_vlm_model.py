@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2024-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -42,6 +42,7 @@ class VlmGenerationConfig:
     media_io_kwargs: Optional[dict] = None
     response_format: Optional[dict] = None
     preserve_reasoning_tags: bool = False
+    forward_headers: Optional[dict[str, str]] = None
 
 
 @dataclass
