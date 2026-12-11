@@ -87,6 +87,14 @@ on:
         description: "Run on the registered Brev Spark-ba-WiFi worker."
         type: boolean
         default: false
+      setup_only:
+        description: "Operational specs: evaluate deployment/setup (step 1) only, including NemoClaw readiness."
+        type: boolean
+        default: false
+      specs:
+        description: "Optional comma-separated spec filename stems; empty runs all selected skills' specs."
+        type: string
+        default: ""
 
 # Authenticate as github-actions[bot] for all GitHub operations (gh pr
 # comment + git push of the adapter commit to the contributor's branch).
@@ -189,6 +197,8 @@ jobs:
           # the old behavior — never blank, which would fall through to the
           # diff path and silently produce an empty matrix.
           MANUAL_SKILLS_FILTER: ${{ github.event_name == 'workflow_dispatch' && (inputs.skills || '*') || '' }}
+          MANUAL_SPECS_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.specs || '' }}
+          SKILLS_EVAL_SETUP_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.setup_only && 'true' || 'false' }}
           SKILLS_EVAL_SPARK_RUNNER: ${{ inputs.spark_runner && 'true' || 'false' }}
         run: python3 .github/skill-eval/plan_matrix.py
 
@@ -266,6 +276,7 @@ jobs:
           CODING_DEPLOYMENT_INPUT: ${{ inputs.coding_deployment || 'hosted-nvidia-inference' }}
           OPERATIONAL_DEPLOYMENT_INPUT: ${{ inputs.operational_deployment || 'hosted-nvidia-inference' }}
           SPARK_RUNNER_INPUT: ${{ inputs.spark_runner && 'true' || 'false' }}
+          SETUP_ONLY_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.setup_only && 'true' || 'false' }}
           CODING_MODEL_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.coding_model || '' }}
           OPERATIONAL_HARNESS_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.operational_harness || 'nemoclaw' }}
           OPERATIONAL_MODEL_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.operational_model || '' }}
@@ -293,6 +304,7 @@ jobs:
           coding_deployment="$CODING_DEPLOYMENT_INPUT"
           operational_deployment="$OPERATIONAL_DEPLOYMENT_INPUT"
           spark_runner="$SPARK_RUNNER_INPUT"
+          setup_only="$SETUP_ONLY_INPUT"
           coding_harness="$CODING_HARNESS_INPUT"
           coding_model="$CODING_MODEL_INPUT"
           operational_harness="$OPERATIONAL_HARNESS_INPUT"
@@ -310,6 +322,7 @@ jobs:
           export SKILLS_EVAL_CODING_DEPLOYMENT="$coding_deployment"
           export SKILLS_EVAL_OPERATIONAL_DEPLOYMENT="$operational_deployment"
           export SKILLS_EVAL_SPARK_RUNNER="$spark_runner"
+          export SKILLS_EVAL_SETUP_ONLY="$setup_only"
           export EVAL_AGENT="$operational_harness"
           export SKILLS_EVAL_CODING_HARNESS="$coding_harness"
           if [ -n "$coding_model" ]; then
@@ -360,6 +373,7 @@ jobs:
           export PR_HEAD_SHA="${{ github.sha }}"
           export PR_REPO="${{ github.repository }}"
           export GITHUB_RUN_ID="${{ github.run_id }}"
+          export GITHUB_RUN_ATTEMPT="${{ github.run_attempt }}"
           # Single-spec mode — plan already decided this leg's target, so
           # the agent skips the diff and processes exactly one (skill, spec).
           export EVAL_KIND="${{ matrix.kind }}"
@@ -382,6 +396,10 @@ jobs:
         if: always()
         env:
           EVAL_SLUG: ${{ matrix.slug }}
+          EVAL_SPEC_PATH: ${{ matrix.spec_path }}
+          OPERATIONAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.operational_harness || 'nemoclaw' }}
+          CLEANUP_JOB_STATUS: ${{ job.status }}
+          CI_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           # This leg's harbor output lives under its own scratch scope,
           # /tmp/skill-eval/results/<slug>/<run_id>/, so the artifact
@@ -392,45 +410,49 @@ jobs:
             echo "no results dir for this leg — blocked before running a trial (expected for blocker outcomes)"
             exit 0
           fi
-          # Exclude per-trial agent/ trajectory subdirs from the tarball
-          # (NOT from the on-disk tree the Harbor viewer serves). Those
-          # files capture every tool_use/tool_result verbatim, so a `.env`
-          # read or `docker compose config` dump would otherwise carry
-          # secret values into the public artifact (PR #516 leaked
-          # NGC_CLI_API_KEY this way). Reward / judge / result.json — what
-          # the report consumes — stay in.
-          # Per-leg tarball path scoped by slug + run_id. `max-parallel`
-          # places multiple legs on one runner host, so a fixed
-          # /tmp/skills-eval-results.tar.gz would let overlapping legs
-          # overwrite each other's archive before upload — each leg then
-          # uploads whichever sibling wrote last. The slug makes the path
-          # unique per (skill,spec,platform).
-          # Redact secrets from the tree before packing: TruffleHog
-          # (--no-verification --fail-on-scan-errors, scan -> replace ->
-          # quarantine -> verify) plus builtin nvapi-/env-value layers
-          # (redact_secrets.py). The verifier files stay in the tarball
-          # because the report consumes them, and a judge explaining "the
-          # agent printed the key" by quoting it would otherwise ship the
-          # credential (PR #1647 run 32535909071), exactly as agent/
-          # trajectories once did (PR #516). leg_report.py runs the same
-          # gate before the PR comment renders; this one covers the artifact
-          # for legs that never reached a report. Fail closed: a scanner
-          # failure exits nonzero and the step stops before tar. The tarball
-          # is removed FIRST — reruns reuse GITHUB_RUN_ID on the same
-          # self-hosted runner, and `if: always()` upload would otherwise
-          # ship a stale, unredacted archive from a previous attempt when
-          # this attempt's scan fails.
-          LEG_TARBALL="/tmp/skills-eval-results-${EVAL_SLUG}-${GITHUB_RUN_ID}.tar.gz"
-          rm -f "$LEG_TARBALL"
-          python3 .github/skill-eval/redact_secrets.py --tree "$LEG_RESULTS"
-          RESULTS=$(find "$LEG_RESULTS" -maxdepth 3 -name "result.json" 2>/dev/null | head -50 || true)
-          if [ -n "$RESULTS" ]; then
-            tar czf "$LEG_TARBALL" \
-              -C "/tmp/skill-eval/results/${EVAL_SLUG}" --exclude='agent' "$GITHUB_RUN_ID"
-            echo "archived $(echo "$RESULTS" | wc -l) result.json files (agent/ trajectories excluded)"
-          else
-            echo "results dir exists but empty — nothing to archive"
+          # Load coordinator + CI secrets on EVERY leg (not only operations/
+          # nemoclaw legs) before redact_secrets.py runs, so _env_secret_values()
+          # masks COMPATIBLE_API_KEY, NGC_*, NVIDIA_API_KEY, ANTHROPIC_API_KEY,
+          # etc. inside agent/trajectory.json and verifier files even when the
+          # agent step timed out or was cancelled before leg_report.py ran.
+          saved_slug="$EVAL_SLUG"
+          saved_spec_path="$EVAL_SPEC_PATH"
+          saved_run_id="$GITHUB_RUN_ID"
+          saved_run_attempt="$GITHUB_RUN_ATTEMPT"
+          saved_ci_anthropic="${CI_ANTHROPIC_API_KEY:-}"
+          if [ -f /home/ubuntu/eval-coordinator/.env ]; then
+            set -a
+            source /home/ubuntu/eval-coordinator/.env
+            set +a
           fi
+          export EVAL_SLUG="$saved_slug" EVAL_SPEC_PATH="$saved_spec_path"
+          export GITHUB_RUN_ID="$saved_run_id" GITHUB_RUN_ATTEMPT="$saved_run_attempt"
+          if [ -n "$saved_ci_anthropic" ]; then
+            export ANTHROPIC_API_KEY="$saved_ci_anthropic"
+          fi
+          # Cancelling the outer SDK agent can kill run_leg's Bash tool before
+          # its finally runs. Reconcile only this leg's receipt, under the same
+          # worker lock, as a separate always() workflow step.
+          if [ "$OPERATIONAL_HARNESS" = nemoclaw ] && [[ "$EVAL_SPEC_PATH" == skills/operations/* ]]; then
+            cleanup_python="$SKILL_EVAL_VENV/bin/python"
+            cleanup_pythonpath="$PWD/.github/skill-eval"
+            cleanup_status="$CLEANUP_JOB_STATUS"
+            eval "$(ssh-agent -s)" > /dev/null
+            trap 'ssh-agent -k > /dev/null 2>&1 || true' EXIT
+            cleanup_code='import sys; from pathlib import Path; from run_leg import cleanup_after_agent_exit'
+            cleanup_code+='; print("Gateway cleanup:", cleanup_after_agent_exit(Path(sys.argv[1]), cancelled=sys.argv[2] == "cancelled"))'
+            PYTHONPATH="$cleanup_pythonpath:${PYTHONPATH:-}" "$cleanup_python" -c "$cleanup_code" "$LEG_RESULTS" "$cleanup_status" || \
+              echo 'Gateway cleanup failed; continuing result collection'
+          fi
+          # Per-leg tarball path scoped by slug + run_id so concurrent matrix
+          # legs on one runner host never overwrite each other's archive.
+          # `redact_secrets.py --tarball` unlinks any stale archive FIRST, runs
+          # fail-closed TruffleHog + builtin/env/JSON-escaped secret redaction
+          # over the tree, and packs verifier/result metadata plus allowlisted
+          # `agent/trajectory.json` (while excluding raw `agent/sessions/`,
+          # `agent/setup/`, `codex.txt`, `claude-code.txt`, and `openclaw*`).
+          LEG_TARBALL="/tmp/skills-eval-results-${EVAL_SLUG}-${GITHUB_RUN_ID}.tar.gz"
+          python3 .github/skill-eval/redact_secrets.py --tree "$LEG_RESULTS" --tarball "$LEG_TARBALL"
 
       - name: Upload results artifact
         if: always()

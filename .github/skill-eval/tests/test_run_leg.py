@@ -580,7 +580,13 @@ class RunCommand(unittest.TestCase):
             rc = run_leg.run_command(self.COMMAND, self.ENV, timeout_sec=42)
 
         self.assertEqual(rc, 128 + run_leg.signal.SIGTERM)
-        cancel_tree.assert_called_once_with(proc, 4321, mock.ANY)
+        cancel_tree.assert_called_once_with(proc, 4321, mock.ANY, external=True)
+
+    def test_external_cancellation_uses_short_grace_without_changing_timeout_grace(self):
+        proc = mock.Mock(pid=4321)
+        with mock.patch.object(run_leg, "_signal_process_group_and_wait", side_effect=[False, False, True]) as wait:
+            self.assertTrue(run_leg._cancel_process_tree(proc, 4321, Path("registry"), external=True))
+        self.assertEqual([call.args[3] for call in wait.call_args_list], [30, 15, 10])
 
     def test_timeout_uses_sigint_first_and_keeps_timeout_outcome(self):
         proc = mock.Mock(pid=4321)
@@ -691,7 +697,30 @@ class RunCommand(unittest.TestCase):
             rc = run_leg.run_command(self.COMMAND, self.ENV, timeout_sec=42)
 
         self.assertEqual(rc, 128 + run_leg.signal.SIGTERM)
-        cancel_tree.assert_called_once_with(proc, 4321, mock.ANY)
+        cancel_tree.assert_called_once_with(proc, 4321, mock.ANY, external=True)
+
+    def test_cancel_removes_owned_gateway_rule_before_harbor_shutdown_grace(self):
+        proc = mock.Mock(pid=4321)
+        proc.wait.side_effect = run_leg._RunCommandInterrupted(signal.SIGTERM)
+        env = {**self.ENV, run_leg.GATEWAY_CANCEL_CLEANUP_ROOT_ENV: "/tmp/current-leg"}
+        events = []
+        with mock.patch.object(run_leg.subprocess, "Popen", return_value=proc), \
+             mock.patch.object(run_leg, "cleanup_gateway_network_policy", side_effect=lambda *a, **kw: events.append("firewall")) as cleanup, \
+             mock.patch.object(run_leg, "_cancel_process_tree", side_effect=lambda *a, **kw: events.append("tree") or True):
+            self.assertEqual(run_leg.run_command(self.COMMAND, env, 42), 143)
+        self.assertEqual(events, ["firewall", "tree"])
+        cleanup.assert_called_once_with("vss-eval-box", Path("/tmp/current-leg"), timeout_sec=20)
+        with mock.patch.object(run_leg.subprocess, "Popen", return_value=proc), \
+             mock.patch.object(run_leg, "cleanup_gateway_network_policy", side_effect=OSError("missing source")), \
+             mock.patch.object(run_leg, "_cancel_process_tree", return_value=True) as cancel:
+            self.assertEqual(run_leg.run_command(self.COMMAND, env, 42), 143)
+        cancel.assert_called_once()
+        proc.wait.side_effect = self._expired(42)
+        with mock.patch.object(run_leg.subprocess, "Popen", return_value=proc), \
+             mock.patch.object(run_leg, "cleanup_gateway_network_policy") as cleanup, \
+             mock.patch.object(run_leg, "_cancel_process_tree", return_value=True):
+            self.assertEqual(run_leg.run_command(self.COMMAND, env, 42), 124)
+        cleanup.assert_not_called()
 
     def test_reaped_strays_do_not_turn_a_finished_trial_into_a_timeout(self):
         """Harbor finished; only its transports lingered, and cleanup won.
@@ -770,7 +799,7 @@ class RunCommand(unittest.TestCase):
             rc = run_leg.run_command(self.COMMAND, self.ENV, timeout_sec=42)
 
         self.assertEqual(rc, 128 + run_leg.signal.SIGTERM)
-        cancel_tree.assert_called_once_with(proc, 4321, mock.ANY)
+        cancel_tree.assert_called_once_with(proc, 4321, mock.ANY, external=True)
 
     def test_repeated_signal_during_timeout_teardown_does_not_skip_cleanup(self):
         proc = mock.Mock(pid=4321)
@@ -1216,15 +1245,23 @@ class RunInvocations(unittest.TestCase):
                     include_task_name=f"step-{index}",
                     chain_key="alerts",
                     step_index=index,
-                    step_count=2,
+                    step_count=3,
                 )
-                for index in (1, 2)
+                for index in (1, 2, 3)
             ]
+            fixture = {"nvstreamer_scan_file": "warehouse_sample.mp4"}
+            spec_path = "skills/operations/vss-manage-alerts/evals/fixtures.json"
+            (root / spec_path).parent.mkdir(parents=True)
+            (root / spec_path).write_text(json.dumps({
+                "sandbox_fixtures": ["warehouse_safety_0001.mp4"],
+                "expects": [{}, {"host_fixture": fixture}, {}],
+            }))
             env = {
                 **self.ENV,
                 "EVAL_AGENT": "nemoclaw",
                 "EVAL_SKILL": "vss-manage-alerts",
-                "EVAL_SPEC_PATH": "skills/operations/vss-ask-video/evals/base_profile_video_understanding.json",
+                "EVAL_SPEC_PATH": spec_path,
+                "SKILL_EVAL_NEMOCLAW_HOST_FIXTURE": "inherited-stale-fixture",
             }
             for invocation in invocations:
                 task = invocation.harbor_root / invocation.include_task_name
@@ -1241,6 +1278,7 @@ class RunInvocations(unittest.TestCase):
 
             with (
                 mock.patch.dict(run_leg.os.environ, env, clear=True),
+                mock.patch.object(run_leg, "REPO_ROOT", root),
                 mock.patch.object(run_leg, "harbor_env", return_value={}),
                 mock.patch.object(run_leg, "build_harbor_command", return_value=["harbor"]) as command,
                 mock.patch.object(run_leg, "run_command", side_effect=run_command) as run,
@@ -1255,6 +1293,7 @@ class RunInvocations(unittest.TestCase):
                 )
 
         self.assertEqual(rc, 0)
+        self.assertTrue(all(e.get(run_leg.GATEWAY_CANCEL_CLEANUP_ROOT_ENV) == str(root / "results") for e in seen_env))
         self.assertEqual(command.call_args_list[0].args[4], "codex")
         self.assertEqual(command.call_args_list[1].args[4], "nemoclaw")
         self.assertEqual(seen_env[0]["SKILLS_EVAL_OPERATIONAL_HARNESS"], "nemoclaw")
@@ -1268,7 +1307,10 @@ class RunInvocations(unittest.TestCase):
             run_leg.NEMOCLAW_SETUP_AGENT_TIMEOUT_MULTIPLIER,
         )
         self.assertNotIn("agent_timeout_multiplier", command.call_args_list[1].kwargs)
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_count, 3)
+        self.assertNotIn("SKILL_EVAL_NEMOCLAW_HOST_FIXTURE", seen_env[0])
+        self.assertEqual(json.loads(seen_env[1]["SKILL_EVAL_NEMOCLAW_HOST_FIXTURE"]), fixture)
+        self.assertNotIn("SKILL_EVAL_NEMOCLAW_HOST_FIXTURE", seen_env[2])
         self.assertEqual(
             seen_env[0]["NEMOCLAW_SANDBOX_NAME"],
             seen_env[1]["NEMOCLAW_SANDBOX_NAME"],
@@ -1500,6 +1542,144 @@ class RunInvocations(unittest.TestCase):
         self.assertEqual(seen_env[0]["COMPATIBLE_API_KEY"], "route-specific-key")
         self.assertNotIn("SKILL_EVAL_LOCAL_NIM_API_KEY", seen_env[0])
         self.assertEqual(seen_env[0]["NVIDIA_API_KEY"], "runner-global-key")
+
+    def test_non_operational_hosted_leg_exports_compatible_api_key(self):
+        for label, extra_env, expected_key in (
+            (
+                "pr-default",
+                {"EVAL_AGENT": "nemoclaw"},
+                "test-secret",
+            ),
+            (
+                "daily-codex",
+                {
+                    "EVAL_AGENT": "codex",
+                    "SKILLS_EVAL_CODING_HARNESS": "codex",
+                    "SKILLS_EVAL_OPERATIONAL_HARNESS": "codex",
+                },
+                "test-secret",
+            ),
+            (
+                "explicit-compatible",
+                {"COMPATIBLE_API_KEY": "explicit-compatible-key"},  # pragma: allowlist secret
+                "explicit-compatible-key",
+            ),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                invocation = run_leg.HarborInvocation(
+                    harbor_root=root / "dataset",
+                    include_task_name="step-3",
+                    chain_key="vdr-1",
+                    step_index=3,
+                    step_count=3,
+                )
+                env = {
+                    **self.ENV,
+                    "EVAL_SKILL": "vss-build-vision-ai",
+                    "EVAL_SPEC_PATH": (
+                        "skills/vss-build-vision-ai/evals/"
+                        "vdr_1_quickstart_vision_agent.json"
+                    ),
+                    **extra_env,
+                }
+                seen_env = []
+
+                def run_command(_cmd, child_env, _timeout):
+                    seen_env.append(child_env.copy())
+                    return 0
+
+                with (
+                    mock.patch.dict(run_leg.os.environ, env, clear=True),
+                    mock.patch.object(
+                        run_leg,
+                        "harbor_env",
+                        return_value={"COMPATIBLE_API_KEY": "stale-key"},  # pragma: allowlist secret
+                    ),
+                    mock.patch.object(
+                        run_leg, "build_harbor_command", return_value=["harbor"]
+                    ),
+                    mock.patch.object(
+                        run_leg, "run_command", side_effect=run_command
+                    ),
+                    mock.patch.object(
+                        run_leg, "latest_reward", return_value="1.0"
+                    ),
+                    mock.patch.object(
+                        run_leg, "publish_trace", return_value=None
+                    ),
+                ):
+                    rc = run_leg.run_invocations(
+                        [invocation],
+                        "vss-eval-box",
+                        root / "results",
+                        root / "scratch",
+                        "vdr_1_quickstart_vision_agent",
+                        "RTXPRO6000BW",
+                        run_leg.DEFAULT_HARBOR_TIMEOUT_SEC,
+                        self.config(env),
+                    )
+
+                self.assertEqual(rc, 0)
+                self.assertEqual(seen_env[0]["COMPATIBLE_API_KEY"], expected_key)
+                self.assertNotIn("NEMOCLAW_GATEWAY_PORT", seen_env[0])
+
+    def test_non_operational_local_nim_leg_strips_hosted_compatible_api_key(self):
+        invocation = run_leg.HarborInvocation(
+            harbor_root=Path("/tmp/datasets/spec"),
+            include_task_name="rtxpro6000bw",
+            chain_key="spec",
+        )
+        env = {
+            **self.ENV,
+            "COMPATIBLE_API_KEY": "hosted-secret",  # pragma: allowlist secret
+            "NGC_API_KEY": "registry-secret",  # pragma: allowlist secret
+            "EVAL_SKILL": "vss-build-vision-ai",
+            "EVAL_SPEC_PATH": (
+                "skills/vss-build-vision-ai/evals/"
+                "vdr_1_quickstart_vision_agent.json"
+            ),
+            "SKILLS_EVAL_CODING_HARNESS": "codex",
+            "SKILLS_EVAL_CODING_DEPLOYMENT": "local-nim",
+            "SKILLS_EVAL_CODING_MODEL": "nvidia/test-model",
+        }
+        seen_env = []
+
+        def run_command(_cmd, child_env, _timeout):
+            seen_env.append(child_env.copy())
+            return 0
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with (
+                mock.patch.dict(run_leg.os.environ, env, clear=True),
+                mock.patch.object(
+                    run_leg,
+                    "harbor_env",
+                    return_value={"COMPATIBLE_API_KEY": "hosted-secret"},  # pragma: allowlist secret
+                ),
+                mock.patch.object(
+                    run_leg, "build_harbor_command", return_value=["harbor"]
+                ),
+                mock.patch.object(
+                    run_leg, "run_command", side_effect=run_command
+                ),
+                mock.patch.object(run_leg, "publish_trace", return_value=None),
+                mock.patch.object(run_leg, "cleanup_local_nims"),
+            ):
+                rc = run_leg.run_invocations(
+                    [invocation],
+                    "vss-eval-box",
+                    root / "results",
+                    root / "scratch",
+                    "vdr_1_quickstart_vision_agent",
+                    "RTXPRO6000BW",
+                    run_leg.DEFAULT_HARBOR_TIMEOUT_SEC,
+                    self.config(env),
+                )
+
+        self.assertEqual(rc, 0)
+        self.assertNotIn("COMPATIBLE_API_KEY", seen_env[0])
 
     def test_operational_claude_uses_independent_models(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1944,30 +2124,25 @@ class TraceUrls(unittest.TestCase):
         result.write_text(json.dumps(payload if payload is not None else self.RESULT))
         return result
 
-    def test_trace_url_matches_the_viewer_route(self):
+    def test_trace_url_matches_gateway_safe_job_route(self):
         with tempfile.TemporaryDirectory() as td:
             result = self._write_result(Path(td) / "step-7__E6dBECL")
             url = run_leg.trace_url(result, self.JOB)
 
         self.assertEqual(
             url,
-            "https://harbor-13xh5gpe7.brevlab.com/jobs/"
-            + self.JOB
-            + "/tasks/l40s/claude-code/aws"
-            + "/anthropic%2Fbedrock-claude-opus-4-6"
-            + "/nvidia-vss%2Fvss-generate-video-report-base-l40s-step-7",
+            "https://harbor-13xh5gpe7.gobrev.dev/jobs/" + self.JOB,
         )
 
-    def test_trace_url_never_ends_in_the_include_task_filter(self):
-        """The exact regression: a bare `step-7` tail renders a blank page."""
+    def test_trace_url_avoids_gateway_rejected_encoded_slashes(self):
+        """The task route's encoded model/task slashes get HTTP 400 at Brev."""
         with tempfile.TemporaryDirectory() as td:
             result = self._write_result(Path(td) / "step-7__E6dBECL")
             url = run_leg.trace_url(result, self.JOB)
 
-        self.assertFalse(url.endswith("/step-7"))
-        self.assertTrue(url.endswith("-step-7"))
-        # Slashes inside <model>/<task> must be segments, not path levels.
-        self.assertEqual(url.count("%2F"), 2)
+        self.assertNotIn("/tasks/", url)
+        self.assertNotIn("%2F", url)
+        self.assertTrue(url.endswith(self.JOB))
 
     def test_trace_url_none_on_incomplete_result(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2014,7 +2189,7 @@ class TraceUrls(unittest.TestCase):
         self.assertEqual(row[0], "step-7")
         self.assertEqual(row[1], "step-7__E6dBECL")
         self.assertEqual(row[2], url)
-        self.assertIn("/jobs/leg__30284131217__2026-07-27__17-16-47/tasks/", url)
+        self.assertTrue(url.endswith("/jobs/leg__30284131217__2026-07-27__17-16-47"))
 
     def test_publish_trace_returns_none_when_trial_produced_no_result(self):
         invocation = run_leg.HarborInvocation(
@@ -2055,10 +2230,18 @@ class PoolCandidates(unittest.TestCase):
     ]
 
     def setUp(self):
+        legacy_harness = mock.patch.dict(
+            run_leg.os.environ, {"SKILLS_EVAL_OPERATIONAL_HARNESS": "claude-code"}
+        )
+        legacy_harness.start()
+        self.addCleanup(legacy_harness.stop)
         self._orig = run_leg._list_pool_instances
         run_leg._list_pool_instances = (
             lambda _skill=None, _spec_stem=None: self.FLEET
         )
+        catalog = mock.patch.object(run_leg, "_catalog_gpu_counts", side_effect=lambda: run_leg._CATALOG_GPU_COUNTS or {})
+        catalog.start()
+        self.addCleanup(catalog.stop)
 
     def tearDown(self):
         run_leg._list_pool_instances = self._orig
@@ -2074,6 +2257,36 @@ class PoolCandidates(unittest.TestCase):
                 "vss-eval-rtx-2g-2",
             ],
         )
+
+    def test_not_ready_single_gpu_worker_does_not_hide_healthy_l40s_capacity(self):
+        # Live Brev row from the failing setup job: the VM is running and
+        # nominally healthy, but its shell is explicitly NOT READY.
+        fleet = [
+            {"name": "vss-eval-l40s-1g", "id": "ddaikq02a", "status": "RUNNING",
+             "build_status": "", "shell_status": "NOT READY", "health_status": "HEALTHY",
+             "instance_type": "massedcompute_L40S", "gpu": "L40S"},
+            {"name": "vss-eval-l40s-3", "status": "RUNNING", "build_status": "COMPLETED",
+             "shell_status": "READY", "health_status": "HEALTHY",
+             "instance_type": "massedcompute_L40Sx2", "gpu": "L40S"},
+        ]
+        with mock.patch.object(run_leg, "_list_pool_instances", return_value=fleet):
+            self.assertEqual(run_leg.pool_candidates({"gpu_type": "L40S", "gpu_count": 1}), ["vss-eval-l40s-3"])
+
+    def test_explicit_unready_states_are_excluded_even_for_gpu_independent_jobs(self):
+        for field in ("shell_status", "health_status"):
+            for value in ("NOT READY", "unhealthy", "Disconnected", "STOPPED", "not_ready", "not-ready"):
+                with self.subTest(field=field, value=value):
+                    worker = {"name": "vss-eval-l40s-1g", "status": "RUNNING", "gpu": "L40S", field: value}
+                    with mock.patch.object(run_leg, "_list_pool_instances", return_value=[worker]):
+                        self.assertEqual(run_leg.pool_candidates({"gpu_count": 0}), [])
+
+    def test_missing_legacy_readiness_fields_do_not_reject_running_worker(self):
+        for fields in ({}, {"shell_status": None, "health_status": ""},
+                       {"shell_status": "READY", "health_status": "HEALTHY"}):
+            with self.subTest(fields=fields):
+                worker = {"name": "vss-eval-l40s-1g", "status": "RUNNING", "gpu": "L40S", **fields}
+                with mock.patch.object(run_leg, "_list_pool_instances", return_value=[worker]):
+                    self.assertEqual(run_leg.pool_candidates({"gpu_count": 0}), ["vss-eval-l40s-1g"])
 
     def test_managed_box_filtered_by_catalog_gpu_count(self):
         """A managed SKU the catalog says is 1-GPU is not offered for 2 GPUs.
@@ -2121,6 +2334,27 @@ class PoolCandidates(unittest.TestCase):
         names = run_leg.pool_candidates({"gpu_type": "L40S", "gpu_count": 1})
         self.assertEqual(names, ["vss-eval-l40s", "vss-eval-l40s-2"])
 
+    def test_launchpad_concatenated_rtxpro6000_matches_without_false_positives(self):
+        fleet = [
+            {"name": "vss-eval-rtx-2g-15", "status": "RUNNING",
+             "gpu": "RTXPRO6000", "instance_type": "dmz.rtxpro6000x2.pcie"},
+            {"name": "vss-eval-rtx-2g-16", "status": "RUNNING",
+             "gpu": "-", "instance_type": "dmz.rtxpro6000x2.pcie"},
+            {"name": "vss-eval-rtx-ada", "status": "RUNNING",
+             "gpu": "RTX 6000 Ada", "instance_type": "rtx6000ada"},
+            {"name": "vss-eval-l40s-1", "status": "RUNNING",
+             "gpu": "L40S", "instance_type": "massedcompute_L40S"},
+        ]
+        with mock.patch.object(run_leg, "_list_pool_instances", return_value=fleet):
+            self.assertEqual(
+                run_leg.pool_candidates({"gpu_type": "RTX PRO 6000", "gpu_count": 2}),
+                ["vss-eval-rtx-2g-15", "vss-eval-rtx-2g-16"],
+            )
+            self.assertEqual(
+                run_leg.pool_candidates({"gpu_type": "L4", "gpu_count": 1}),
+                [],
+            )
+
     def test_gpu_count_zero_accepts_any_running_pool_box(self):
         names = run_leg.pool_candidates({"gpu_count": 0})
         self.assertEqual(len(names), 5)
@@ -2167,6 +2401,18 @@ class PoolCandidates(unittest.TestCase):
         self.assertEqual(registered["status"], "RUNNING")
         self.assertEqual(registered["gpu"], "RTX PRO 6000")
         self.assertTrue(registered["_registered"])
+
+    def test_nemoclaw_pool_excludes_registered_nodes_even_if_allowlisted(self):
+        managed = {"name": "vss-eval-rtx-2g-6", "status": "RUNNING"}
+        registered = {"name": "vss-eval-rtx-2g-VM1b", "status": "Connected"}
+        with mock.patch.object(run_leg, "_list_brev_instances", return_value=[managed]), \
+             mock.patch.object(run_leg, "_list_registered_nodes", return_value=[registered]) as nodes, \
+             mock.patch.dict(run_leg.os.environ, {
+                 "SKILLS_EVAL_OPERATIONAL_HARNESS": "nemoclaw",
+                 "BREV_REGISTERED_POOL": registered["name"],
+             }):
+            self.assertEqual(self._orig(), [managed])
+        nodes.assert_not_called()
 
     def test_registered_pool_requires_explicit_allowlist(self):
         orig_managed = run_leg._list_brev_instances
@@ -2528,6 +2774,234 @@ class InstrumentationNeverChangesTheVerdict(unittest.TestCase):
                  ):
                 self.assertEqual(run_leg.main(self._argv(tmp)), 42)
 
+    def test_shared_judge_preflight_runs_under_lock_before_harbor(self):
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            self._dataset(tmp)
+            tests = Path(tmp) / "dataset" / "chain" / "l40s" / "tests"
+            tests.mkdir()
+            (tests / "generic_judge.py").touch()
+            with self._held_lock(), \
+                 mock.patch.object(
+                     run_leg, "prepare_judge_verifier_runtime",
+                     side_effect=lambda *_: events.append("preflight"),
+                 ), \
+                 mock.patch.object(
+                     run_leg, "run_invocations",
+                     side_effect=lambda *_: events.append("harbor") or 0,
+                 ):
+                self.assertEqual(run_leg.main(self._argv(tmp)), 0)
+        self.assertEqual(events, ["preflight", "harbor"])
+
+    def test_failed_nemoclaw_leg_cleans_worker_and_gateway(self):
+        events = []
+        routes = mock.Mock()
+        routes.operational.runtime = "nemoclaw"
+        with tempfile.TemporaryDirectory() as tmp:
+            self._dataset(tmp)
+            with mock.patch.dict(os.environ, {
+                "EVAL_SPEC_PATH": "skills/operations/vss-manage-alerts/evals/cv_mode_gate.json",
+                run_leg.CLEAN_WORKER_AFTER_LEG_ENV: "true",
+            }), self._held_lock(), \
+                 mock.patch.object(run_leg, "resolve_model_routes", return_value=routes), \
+                 mock.patch.object(run_leg, "prepare_judge_verifier_runtime"), \
+                 mock.patch.object(run_leg, "run_invocations", return_value=1), \
+                 mock.patch.object(run_leg, "cleanup_worker_after_leg",
+                                   side_effect=lambda *args: events.append("cleanup")), \
+                 mock.patch.object(run_leg, "cleanup_gateway_network_policy",
+                                   side_effect=lambda *args: events.append("policy")):
+                self.assertEqual(run_leg.main(self._argv(tmp)), 1)
+        self.assertEqual(events, ["cleanup", "policy"])
+
+    def test_nemoclaw_cancellation_cleans_firewall_before_releasing_worker(self):
+        held = False
+        @contextlib.contextmanager
+        def locked(*args, **kwargs):
+            nonlocal held
+            held = True
+            try:
+                yield "box-a"
+            finally:
+                held = False
+        def cleanup(instance, root):
+            self.assertTrue(held)
+            self.assertEqual(instance, "box-a")
+        with tempfile.TemporaryDirectory() as tmp:
+            self._dataset(tmp)
+            with mock.patch.dict(os.environ, {
+                "EVAL_SPEC_PATH": "skills/operations/vss-ask-video/evals/test.json",
+                "SKILLS_EVAL_OPERATIONAL_HARNESS": "nemoclaw",
+            }), mock.patch.object(run_leg, "hold_pool_lock", locked), \
+                 mock.patch.object(run_leg, "run_invocations", side_effect=SystemExit(143)), \
+                 mock.patch.object(run_leg, "cleanup_gateway_network_policy", side_effect=cleanup) as remove:
+                with self.assertRaises(SystemExit):
+                    run_leg.main(self._argv(tmp))
+        remove.assert_called_once()
+        self.assertFalse(held)
+
+    def test_outer_agent_cleanup_reacquires_lock_and_validates_leg(self):
+        held = False
+        @contextlib.contextmanager
+        def locked(candidates, lock_dir, timeout):
+            nonlocal held
+            self.assertEqual(candidates(), ["Spark-ba-WiFi"])
+            self.assertEqual(timeout, 60)
+            held = True
+            try:
+                yield "Spark-ba-WiFi"
+            finally:
+                held = False
+        def cleanup(instance, root):
+            self.assertTrue(held)
+            self.assertEqual(instance, "Spark-ba-WiFi")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+            "EVAL_SLUG": "vios__DGX-SPARK", "GITHUB_RUN_ID": "123",
+        }):
+            root = Path(tmp)
+            receipt = root / "machine.txt"
+            with mock.patch.object(run_leg, "hold_pool_lock", locked), \
+                 mock.patch.object(run_leg, "cleanup_gateway_network_policy", side_effect=cleanup) as remove:
+                self.assertEqual(run_leg.cleanup_after_agent_exit(root), "not_claimed")
+                for value in ("Spark-ba-WiFi\tvios__DGX-SPARK\t122\t1\n", "box/path\tvios__DGX-SPARK\t123\t1\n"):  # pragma: allowlist secret (synthetic receipts)
+                    receipt.write_text(value)
+                    with self.assertRaises(ValueError):
+                        run_leg.cleanup_after_agent_exit(root)
+                remove.assert_not_called()
+                receipt.write_text("Spark-ba-WiFi\tvios__DGX-SPARK\t123\t2\n")  # pragma: allowlist secret (synthetic receipt)
+                self.assertEqual(run_leg.cleanup_after_agent_exit(root), "not_claimed")
+                remove.assert_not_called()
+                receipt.write_text("Spark-ba-WiFi\tvios__DGX-SPARK\t123\t1\n")  # pragma: allowlist secret (synthetic receipt)
+                self.assertEqual(run_leg.cleanup_after_agent_exit(root), "attempted")
+                remove.assert_called_once()
+            with mock.patch.object(run_leg, "hold_pool_lock", side_effect=run_leg.LockTimeoutError("busy")), \
+                 mock.patch.object(run_leg, "cleanup_gateway_network_policy") as remove:
+                self.assertEqual(run_leg.cleanup_after_agent_exit(root), "worker_busy")
+                remove.assert_not_called()
+            receipt.unlink()
+            source = root / "source"
+            source.write_text("Spark-ba-WiFi\tvios__DGX-SPARK\t123\t1\n")  # pragma: allowlist secret (synthetic receipt)
+            receipt.symlink_to(source)
+            with self.assertRaises(ValueError):
+                run_leg.cleanup_after_agent_exit(root)
+        self.assertFalse(held)
+
+    def test_opt_in_worker_cleanup_destroys_sandbox_and_resets_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+            "EVAL_SLUG": "alerts__cv_mode_gate__L40S", "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "2",
+        }), mock.patch.object(run_leg, "harbor_env", return_value={}), \
+             mock.patch.object(
+                 run_leg.subprocess,
+                 "run",
+                 return_value=subprocess.CompletedProcess([], 0, stdout="worker cleanup OK\n", stderr=""),
+             ) as execute:
+            root = Path(tmp)
+            run_leg.cleanup_worker_after_leg("box-a", root)
+            command = execute.call_args.args[0][-2]
+            sandbox = run_leg.nemoclaw_sandbox_name("123", "alerts__cv_mode_gate__L40S")
+            self.assertIn(f"nemoclaw {sandbox} destroy --yes --cleanup-gateway", command)
+            self.assertIn("--lookup-port", command)
+            self.assertIn('NEMOCLAW_GATEWAY_PORT="$gateway_port"', command)
+            subprocess.run(["bash", "-n", "-c", command], check=True)
+            self.assertIn("docker rm -f", command)
+            self.assertIn("docker volume rm -f", command)
+            self.assertIn("sudo find", command)
+            receipt = (root / "worker-cleanup.txt").read_text()
+            self.assertIn("status=ok", receipt)
+            self.assertIn("attempt=2", receipt)
+            self.assertIn(f"sandbox={sandbox}", receipt)
+
+    def test_new_worker_claim_invalidates_previous_cleanup_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+            "GITHUB_RUN_ATTEMPT": "3",
+        }):
+            root = Path(tmp)
+            (root / "worker-cleanup.txt").write_text("status=ok\nworker=old-box\n")
+            run_leg.record_machine(root, "new-box", "alerts__L40S", "123")
+            self.assertFalse((root / "worker-cleanup.txt").exists())
+            self.assertEqual((root / "machine.txt").read_text(), "new-box\talerts__L40S\t123\t3\n")
+
+    def test_fallback_skips_only_matching_cleanup_receipt(self):
+        @contextlib.contextmanager
+        def locked(*_args):
+            yield "new-box"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+            "EVAL_SLUG": "alerts__L40S", "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "3", run_leg.CLEAN_WORKER_AFTER_LEG_ENV: "true",
+        }):
+            root = Path(tmp)
+            sandbox = run_leg.nemoclaw_sandbox_name("123", "alerts__L40S")
+            (root / "machine.txt").write_text("new-box\talerts__L40S\t123\t3\n")
+            cleanup_receipt = root / "worker-cleanup.txt"
+            with mock.patch.object(run_leg, "hold_pool_lock", locked), \
+                 mock.patch.object(run_leg, "cleanup_gateway_network_policy"), \
+                 mock.patch.object(run_leg, "cleanup_worker_after_leg") as cleanup:
+                for worker, attempt in (("old-box", "3"), ("new-box", "2")):
+                    cleanup_receipt.write_text(
+                        f"status=ok\nworker={worker}\nattempt={attempt}\nsandbox={sandbox}\n"
+                    )
+                    self.assertEqual(run_leg.cleanup_after_agent_exit(root), "attempted")
+                self.assertEqual(cleanup.call_count, 2)
+                cleanup_receipt.write_text(
+                    f"status=ok\nworker=new-box\nattempt=3\nsandbox={sandbox}\n"
+                )
+                self.assertEqual(run_leg.cleanup_after_agent_exit(root), "attempted")
+                self.assertEqual(cleanup.call_count, 2)
+
+    def test_cancelled_workflow_stops_only_its_recorded_wrapper_then_locks_worker(self):
+        if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+            self.skipTest("Linux pidfd required")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            script = repo / ".github/skill-eval/run_leg.py"
+            script.parent.mkdir(parents=True)
+            locks = repo / "locks"
+            locks.mkdir()
+            lock_path = locks / "box-a.lock"
+            script.write_text("import fcntl,time\n"
+                              f"lock=open({str(lock_path)!r},'w')\n"
+                              "fcntl.flock(lock,fcntl.LOCK_EX)\n"
+                              "print('ready',flush=True)\ntime.sleep(60)\n")
+            env = {**os.environ, "EVAL_SLUG": "leg-a", "GITHUB_RUN_ID": "123",
+                   "GITHUB_RUN_ATTEMPT": "2"}
+            proc = subprocess.Popen([sys.executable, ".github/skill-eval/run_leg.py"],
+                                    cwd=repo, env=env, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
+                root = repo / "results"
+                root.mkdir()
+                (root / "machine.txt").write_text("box-a\tleg-a\t123\t2\n")
+                with mock.patch.dict(os.environ, env), mock.patch.object(run_leg, "REPO_ROOT", repo):
+                    run_leg._record_wrapper_owner(root, "box-a", "leg-a", "123")
+                    owner = root / "wrapper-owner.json"
+                    value = json.loads(owner.read_text())
+                    value.update(pid=proc.pid, start_time=run_leg._process_start_time(proc.pid))
+                    for field, wrong in (("attempt", "1"), ("start_time", "0"), ("run_id", "124")):
+                        owner.write_text(json.dumps({**value, field: wrong}))
+                        self.assertFalse(run_leg._signal_cancelled_wrapper(root, "box-a", "leg-a", "123"))
+                        self.assertIsNone(proc.poll())
+                    owner.write_text(json.dumps(value))
+                    owner.chmod(0o644)
+                    self.assertFalse(run_leg._signal_cancelled_wrapper(root, "box-a", "leg-a", "123"))
+                    owner.chmod(0o600)
+                    def cleanup(instance, results):
+                        self.assertEqual((instance, results), ("box-a", root))
+                        # A second descriptor cannot acquire the lock: fallback
+                        # owns it after the cancelled child released it.
+                        with lock_path.open("a") as stream:
+                            with self.assertRaises(BlockingIOError):
+                                run_leg.fcntl.flock(stream, run_leg.fcntl.LOCK_EX | run_leg.fcntl.LOCK_NB)
+                    with mock.patch.object(run_leg, "cleanup_gateway_network_policy", side_effect=cleanup) as remove, \
+                            mock.patch.object(run_leg.time, "sleep", side_effect=lambda _: proc.wait(timeout=5)):
+                        self.assertEqual(run_leg.cleanup_after_agent_exit(root, lock_dir=locks, cancelled=True), "attempted")
+                        remove.assert_called_once()
+                    self.assertEqual(proc.wait(timeout=5), -signal.SIGTERM)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+                proc.stdout.close()
+
     def test_instrumentation_logging_swallows_a_broken_pipe(self):
         # BrokenPipeError on a closed stdout is the realistic version of this.
         # Scoped to the instrumentation path on purpose: run_leg's pre-existing
@@ -2802,6 +3276,31 @@ class GatewayAllocation(unittest.TestCase):
         result = subprocess.CompletedProcess([], 1, '', 'connection unavailable')
         with mock.patch.object(run_leg.subprocess, 'run', return_value=result), self.assertRaisesRegex(RuntimeError, 'allocation failed'):
             run_leg.allocate_gateway_ports('vss-eval-box', 'a' * 64, [23000,23001,23002], {})
+
+
+class SetupOnlySelection(unittest.TestCase):
+    def test_keeps_each_original_chain_setup_and_its_declared_checks(self):
+        invocations = [
+            run_leg.HarborInvocation(Path(chain), f"step-{step}", chain, step, 3)
+            for chain in ("l40s-remote-all", "spark-remote-all") for step in (1, 2, 3)
+        ]
+        selected = run_leg.select_setup_invocations(invocations, "skills/operations/alerts/evals/cv.json")
+        self.assertEqual(selected, [invocations[0], invocations[3]])
+        self.assertIs(selected[0], invocations[0])
+        self.assertEqual(selected[0].step_count, 3)
+
+    def test_non_operational_spec_is_rejected_before_worker_acquisition(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {**RunInvocations.ENV, "SKILLS_EVAL_SETUP_ONLY": "true", "EVAL_SPEC_PATH": "skills/vss-build-vision-ai/evals/a.json"}, clear=True), \
+             mock.patch.object(run_leg, "SKILL_EVAL_PYTHON_VERSION", sys.version_info[:2]), \
+             mock.patch.object(leg_timing, "start_heartbeat", return_value=(mock.Mock(), mock.Mock())), \
+             mock.patch.object(run_leg, "discover_invocations", return_value=[]), \
+             mock.patch.object(run_leg, "hold_pool_lock") as lock, \
+             mock.patch.object(run_leg, "run_invocations") as trial:
+            rc = run_leg.main(["--dataset-root", tmp, "--results-root", str(Path(tmp) / "results")])
+        self.assertEqual(rc, 1)
+        lock.assert_not_called()
+        trial.assert_not_called()
 
 
 if __name__ == "__main__":

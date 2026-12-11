@@ -14,7 +14,7 @@
  */
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import { SearchComponent } from '../../lib-src/SearchComponent';
 import { SearchComponentProps } from '../../lib-src/types';
 
@@ -51,7 +51,7 @@ describe('SearchComponent', () => {
     searchData: {
       systemStatus: 'active',
       agentApiUrl: 'http://test-agent-api.com',
-      vstApiUrl: 'http://test-vst-api.com',
+      viosApiUrl: 'http://test-vios-api.com',
     },
   };
 

@@ -45,6 +45,7 @@ immutable release tree disagreeing with its own tag forever, which is worse.
 |---|---|---|
 | `vX.Y.Z` | a release | maintainers, manually, **after** stamping (below) |
 | `vX.Y.ZrcN` (also `aN`, `bN`) | develop now targets X.Y.Z; annotated, on develop | maintainers, once per line, when the line starts |
+| `docs-vX.Y.Z-N` | a docs refresh of release X.Y.Z, on its release branch (`docs/README.md`) | the product team, when the refreshed docs are validated; not a version input |
 | `nightly-*`, `dev-*`, `pr*`, anything else | bookmarks for other jobs | not a version input; **invisible to every rule here** |
 
 Everything derives from `git describe --tags --match 'v[0-9]*'`: the nearest
@@ -251,6 +252,12 @@ tags become docs versions; pre-releases name no published image and are
 skipped. These are checkout refs and registry tags, not package versions — the
 rc marker never appears in docs. See `docs/README.md`.
 
+Separately, a `nightly-*` tag push runs `preview-nightly-docs.yml`, producing
+a named preview with the nightly checkout as its default version. Its docs
+values are `nightly-*` / `nightly-*` / `nightly-*-sbsa`, using the image aliases
+published by the nightly pipeline. Nightlies remain outside the package-version
+rules and production docs version list.
+
 ## What is deliberately out of scope
 
 - **`Chart.yaml` `version:`** is the chart artifact's version, hand-bumped at
@@ -267,7 +274,7 @@ rc marker never appears in docs. See `docs/README.md`.
   the GitLab promotion, derived from commits and trees, not from the version.
 - Version-shaped image *coordinates* that stay hand-pinned because the images
   are built elsewhere: `vssAgentVersion: "3.3.0-65576357eb80"` (NGC staging
-  tag), `VSS_AUTO_CALIBRATION_TAG=3.3.0-7`, `VSS_REID_EMBED_TAG=3.3.0-26.09.2`.
+  tag), `VSS_AUTO_CALIBRATION_TAG=3.3.0-7`.
 - The NGC release image tag format assumed by the docs publish (`X.Y.Z`,
   `X.Y.Z-sbsa`) was inferred from `containers.env` conventions when this was
   written; confirm against the promotion pipeline before the first release

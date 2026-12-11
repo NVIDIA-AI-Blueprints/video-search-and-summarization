@@ -36,6 +36,7 @@ import re
 import shutil
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -173,6 +174,8 @@ DEFAULT_WHOLE_LEG_BUDGET_SEC = 12 * 60 * 60 - AGENT_VERDICT_RESERVE_SEC
 WORK_DEADLINE_ENV = "SKILL_EVAL_HARBOR_DEADLINE_MONOTONIC"
 SDK_DEADLINE_ENV = "SKILL_EVAL_WORK_DEADLINE_MONOTONIC"
 TRANSPORT_PGID_REGISTRY_ENV = "BREV_TRANSPORT_PGID_FILE"
+GATEWAY_CANCEL_CLEANUP_ROOT_ENV = "SKILL_EVAL_GATEWAY_CANCEL_CLEANUP_ROOT"
+CLEAN_WORKER_AFTER_LEG_ENV = "SKILLS_EVAL_CLEAN_WORKER_AFTER_LEG"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -272,6 +275,16 @@ def discover_invocations(dataset_root: Path) -> list[HarborInvocation]:
             )
         )
     return invocations
+
+
+def select_setup_invocations(invocations: list[HarborInvocation], spec_path: str) -> list[HarborInvocation]:
+    """Select each operational chain's original setup task without changing it."""
+    if not spec_path.startswith("skills/operations/"):
+        raise ValueError("setup_only requires an operational spec")
+    setups = [item for item in invocations if item.step_index in (None, 1)]
+    if not setups:
+        raise ValueError("no deployment/setup task found")
+    return setups
 
 
 def _api_base_v1(base_url: str) -> str:
@@ -617,6 +630,16 @@ def _list_pool_instances(
 ) -> list[dict]:
     """Return managed instances plus connected registered pool nodes."""
     instances = list(_list_brev_instances())
+    # Security boundary for the NemoClaw transition: external registered
+    # nodes are not approved, even if they are Connected and allowlisted for
+    # the legacy harness. Use Brev-managed cloud instances only.
+    operational_runtime = (
+        os.environ.get("SKILLS_EVAL_OPERATIONAL_HARNESS")
+        or os.environ.get("EVAL_AGENT")
+        or "nemoclaw"
+    ).strip().lower()
+    if operational_runtime == "nemoclaw":
+        return instances
     seen = {(inst.get("name") or "").lower() for inst in instances}
     registered_allowlist = _registered_pool_allowlist(skill, spec_stem)
     rtx4090_allowlist = _parse_pool_names(
@@ -651,12 +674,18 @@ def _list_pool_instances(
 
 
 def _loose_gpu_match(want: str, have: str) -> bool:
-    """`RTX PRO 6000` ⊆ `RTX PRO SERVER 6000` — all tokens of `want` must
-    appear in `have` (substring fallback for dashed variants). Mirrors
-    envs.brev_env._check_instance_matches."""
+    """`RTX PRO 6000` ⊆ `RTX PRO SERVER 6000` or concatenated `RTXPRO6000` /
+    `dmz.rtxpro6000x2.pcie`. Mirrors envs.brev_env._loose_gpu_match."""
     want_tokens = set(want.replace("-", " ").split())
     have_tokens = set(have.replace("-", " ").split())
-    return want_tokens.issubset(have_tokens) or want in have
+    if want_tokens and want_tokens.issubset(have_tokens):
+        return True
+    compact_want = re.sub(r"[^A-Z0-9]+", "", want.upper())
+    compact_have = re.sub(r"[^A-Z0-9]+", "", have.upper())
+    return bool(
+        compact_want
+        and re.search(rf"{re.escape(compact_want)}(?![0-9])", compact_have)
+    )
 
 
 # How many refusals a leg absorbs before reporting the last one. The pool is
@@ -768,6 +797,15 @@ def pool_candidates(
         if not name.startswith("vss-eval-"):
             continue
         if (inst.get("status") or "").upper() != "RUNNING":
+            continue
+        # Brev can report a running VM whose SSH shell is explicitly NOT
+        # READY. Do not prefer that broken worker merely because its name
+        # matches the requested GPU count. Missing legacy fields remain valid.
+        if any(
+            str(inst.get(field) or "").strip().upper().replace("_", " ").replace("-", " ")
+            in {"NOT READY", "UNHEALTHY", "DISCONNECTED", "STOPPED"}
+            for field in ("shell_status", "health_status")
+        ):
             continue
         if required_count > 0:
             # Applies to managed instances too, not just registered nodes.
@@ -1114,13 +1152,14 @@ def _cancel_process_tree(
     proc: subprocess.Popen,
     pgid: int,
     registry_path: Path,
+    *, external: bool = False,
 ) -> bool:
     """Escalate INT → TERM → KILL across Harbor and detached transports."""
     exited = _signal_process_group_and_wait(
         proc,
         pgid,
         signal.SIGINT,
-        HARBOR_SIGINT_GRACE_SEC,
+        30 if external else HARBOR_SIGINT_GRACE_SEC,
         registry_path,
     )
     if not exited:
@@ -1132,7 +1171,7 @@ def _cancel_process_tree(
             proc,
             pgid,
             signal.SIGTERM,
-            HARBOR_SIGTERM_GRACE_SEC,
+            15 if external else HARBOR_SIGTERM_GRACE_SEC,
             registry_path,
         )
     if not exited:
@@ -1256,7 +1295,21 @@ def run_command(cmd: list[str], env: dict[str, str], timeout_sec: int) -> int:
         # process tree. A later SIGKILL remains the unavoidable hard ceiling.
         for sig in previous_handlers:
             signal.signal(sig, signal.SIG_IGN)
-        exited = _cancel_process_tree(proc, pgid, registry_path)
+        if outcome >= 128 and env.get(GATEWAY_CANCEL_CLEANUP_ROOT_ENV) and env.get("BREV_INSTANCE"):
+            # The locked leg is terminal. Remove its narrowly owned firewall
+            # rule before Harbor's long shutdown grace keeps the lock occupied
+            # and an outer CI agent can kill this wrapper before its finally.
+            try:
+                cleanup_gateway_network_policy(
+                    env["BREV_INSTANCE"], Path(env[GATEWAY_CANCEL_CLEANUP_ROOT_ENV]),
+                    timeout_sec=20,
+                )
+            except Exception as exc:
+                print(f"[run-leg] cancellation gateway cleanup failed: {type(exc).__name__}", file=sys.stderr)
+        if outcome >= 128:
+            exited = _cancel_process_tree(proc, pgid, registry_path, external=True)
+        else:
+            exited = _cancel_process_tree(proc, pgid, registry_path)
         if not exited:
             print(
                 "[run-leg] Harbor tree could not be reaped after SIGKILL; "
@@ -1355,17 +1408,14 @@ def _coordinator_env_id() -> str | None:
 
 
 def trace_url(result_json: Path, job_name: str) -> str | None:
-    """Harbor viewer deep-link for one finished trial.
+    """Gateway-safe Harbor job link for one finished trial.
 
-    Every segment is read from the trial's own result.json, so the link
-    cannot drift from what the viewer indexes. `task_name` in particular is
-    Harbor's fully-qualified name (`nvidia-vss/<dataset>-step-N`), NOT the
-    `--include-task-name` filter (`step-N`) that selects the task here — the
-    viewer resolves its task route by the former. A bare `step-N` matches
-    nothing and renders a BLANK PAGE rather than a 404, because the viewer
-    is a client-side SPA where every route returns the same HTTP 200 shell.
-    That failure mode is indistinguishable from missing trace data, which is
-    why the URL is built here instead of being assembled by hand.
+    The viewer accepts a task route with %2F-encoded model/task names locally,
+    but the gobrev.dev gateway rejects that path with HTTP 400 before it
+    reaches Harbor. Each invocation is published as its own dated viewer job,
+    whose /jobs/<job_name> route contains the trial without encoded slashes.
+    Keep requiring complete result metadata so incomplete trials do not get
+    misleading links.
     """
     env_id = _coordinator_env_id()
     if not env_id:
@@ -1385,10 +1435,8 @@ def trace_url(result_json: Path, job_name: str) -> str | None:
     ]
     if not all(parts):
         return None
-    # safe="" so the slashes inside <model> and <task> encode as %2F — the
-    # viewer expects them as single path segments, not extra path levels.
-    encoded = "/".join(urllib.parse.quote(str(part), safe="") for part in parts)
-    return f"https://harbor-{env_id}.brevlab.com/jobs/{job_name}/tasks/{encoded}"
+    encoded_job = urllib.parse.quote(job_name, safe="")
+    return f"https://harbor-{env_id}.gobrev.dev/jobs/{encoded_job}"
 
 
 def publish_trace(
@@ -1471,7 +1519,7 @@ def write_skip_markers(
 def record_machine(
     results_root: Path, instance: str, leg_slug: str, run_id: str
 ) -> None:
-    """Persist the (machine, run, leg) triple the moment the box is claimed.
+    """Persist the (machine, run, leg, attempt) claim before Harbor starts.
 
     This is the only point in the pipeline where all three coexist, and
     ``run_leg.py`` runs as a Bash *tool call* inside the outer agent session —
@@ -1498,12 +1546,16 @@ def record_machine(
             pass
 
     _say(f"[run-leg] machine: {instance} leg={leg_slug} run={run_id}")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     # Broad excepts + explicit utf-8: a non-UTF-8 runner locale would otherwise
     # raise UnicodeEncodeError (not an OSError) and fail the leg. Nothing here
     # may propagate.
     try:
+        # A new trial on this worker must never inherit a previous successful
+        # cleanup receipt, even within the same GitHub run attempt.
+        (results_root / "worker-cleanup.txt").unlink(missing_ok=True)
         (results_root / "machine.txt").write_text(
-            f"{instance}\t{leg_slug}\t{run_id}\n", encoding="utf-8"
+            f"{instance}\t{leg_slug}\t{run_id}\t{attempt}\n", encoding="utf-8"
         )
     except Exception as exc:  # noqa: BLE001
         _say(f"[run-leg] machine.txt write failed: {exc!r}")
@@ -1644,6 +1696,299 @@ def _probe_spark_ssh(name: str, status: str | None) -> None:
             flush=True,
         )
         time.sleep(delay)
+
+
+def cleanup_gateway_network_policy(instance: str, results_root: Path, *, timeout_sec: int = 120) -> None:
+    """Remove only this leg's gateway firewall chain while its worker lock is held."""
+    slug = os.environ.get("EVAL_SLUG") or results_root.parent.name
+    run_id = os.environ.get("GITHUB_RUN_ID") or results_root.name
+    owner = hashlib.sha256(f"{run_id}:{slug}".encode()).hexdigest()
+    script = (REPO_ROOT / ".github/skill-eval/nemoclaw/gateway_state.py").read_text()
+    command = "python3 -c " + shlex.quote(script) + " " + shlex.join([owner, "--cleanup-firewall"])
+    try:
+        result = subprocess.run(
+            ["uvx", "--python", sys.executable, "--from", HARBOR_REQUIREMENT, "python", "-c",
+             "import asyncio,sys; from envs.brev_env import _run_brev_exec_retry; "
+             "r=asyncio.run(_run_brev_exec_retry(sys.argv[1],sys.argv[2],timeout=int(sys.argv[3]))); "
+             "print(r.stdout or ''); print(r.stderr or '',file=sys.stderr); sys.exit(r.return_code)",
+             instance, command, str(min(90, max(1, timeout_sec - 10)))],
+            cwd=REPO_ROOT, env=harbor_env(instance), timeout=timeout_sec, check=False,
+        )
+        if result.returncode:
+            raise RuntimeError(f"cleanup exited {result.returncode}")
+    except Exception as exc:
+        print(f"[run-leg] owned gateway network policy cleanup failed: {type(exc).__name__}", file=sys.stderr)
+
+
+def needs_judge_verifier_runtime(dataset_root: Path) -> bool:
+    """Any dataset containing the shared judge needs its worker-side runtime."""
+    return next(dataset_root.rglob("generic_judge.py"), None) is not None
+
+
+def prepare_judge_verifier_runtime(instance: str, *, timeout_sec: int = 300) -> None:
+    """Ensure judge-based legs have a pinned worker-side Python runtime.
+
+    The coordinator's Python 3.12 venv is not available over Brev SSH. Keep
+    this runtime outside the checkout and trial scratch so normal worker
+    cleanup preserves it, and check it under the worker lock before Harbor.
+    """
+    command = """set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+command -v uv >/dev/null || { echo "uv missing on worker" >&2; exit 1; }
+venv="$HOME/.cache/vss-skill-eval/verifier-py312-sdk-0.2.128"
+check_runtime() {
+  [ -x "$venv/bin/python" ] && "$venv/bin/python" -c 'import importlib.metadata, sys; assert sys.version_info[:2] == (3, 12); assert importlib.metadata.version("claude-agent-sdk") == "0.2.128"; import claude_agent_sdk'
+}
+if ! check_runtime; then
+  mkdir -p "$(dirname "$venv")"
+  uv venv --python 3.12 --clear "$venv"
+  uv pip install --python "$venv/bin/python" 'claude-agent-sdk==0.2.128'
+  check_runtime
+fi
+echo "judge verifier runtime ready: $venv"
+"""
+    result = subprocess.run(
+        [
+            "uvx", "--python", sys.executable, "--from", HARBOR_REQUIREMENT,
+            "python", "-c",
+            "import asyncio,sys; from envs.brev_env import _run_brev_exec_retry; "
+            "r=asyncio.run(_run_brev_exec_retry(sys.argv[1],sys.argv[2],timeout=int(sys.argv[3]))); "
+            "print(r.stdout or ''); print(r.stderr or '',file=sys.stderr); sys.exit(r.return_code)",
+            instance, command, str(max(1, timeout_sec - 30)),
+        ],
+        cwd=REPO_ROOT,
+        env=harbor_env(instance),
+        timeout=timeout_sec,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    detail = "\n".join(filter(None, (result.stdout, result.stderr))).strip()[-1500:]
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"judge verifier bootstrap failed on {instance} "
+            f"(exit {result.returncode}): {detail}"
+        )
+    print(f"[run-leg] {detail}", flush=True)
+
+
+def cleanup_worker_after_leg(instance: str, results_root: Path, *, timeout_sec: int = 720) -> None:
+    """Destroy this leg's NemoClaw client and wipe trial state from its locked worker.
+
+    The Brev instance and cached images remain. This is opt-in because the
+    production nightly historically leaves the final deployment for operator
+    inspection; the one-leg canary requests a fully clean hand-back instead.
+    """
+    slug = os.environ.get("EVAL_SLUG") or results_root.parent.name
+    run_id = os.environ.get("GITHUB_RUN_ID") or results_root.name
+    sandbox = nemoclaw_sandbox_name(run_id, slug)
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    owner = hashlib.sha256(f"{run_id}:{slug}".encode()).hexdigest()
+    gateway_script = (REPO_ROOT / ".github/skill-eval/nemoclaw/gateway_state.py").read_text()
+    lookup_command = "python3 -c " + shlex.quote(gateway_script) + " " + shlex.join([owner, "--lookup-port"])
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", sandbox):
+        raise ValueError("invalid derived NemoClaw sandbox name")
+    sandbox_re = re.escape(sandbox)
+    command = f"""set -uo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+cleanup_failed=0
+if command -v openshell >/dev/null 2>&1 && openshell sandbox get {shlex.quote(sandbox)} >/dev/null 2>&1; then
+  if ! command -v nemoclaw >/dev/null 2>&1; then
+    echo "nemoclaw CLI missing while sandbox still exists" >&2
+    cleanup_failed=1
+  elif ! gateway_port=$({lookup_command}); then
+    echo "owned NemoClaw gateway port unavailable for {sandbox}" >&2
+    cleanup_failed=1
+  elif ! NEMOCLAW_GATEWAY_PORT="$gateway_port" nemoclaw {shlex.quote(sandbox)} destroy --yes --cleanup-gateway; then
+    echo "failed to destroy NemoClaw sandbox {sandbox}" >&2
+    cleanup_failed=1
+  fi
+fi
+pkill -f -- '[d]ashboard-forward-watchdog\\.py --sandbox {sandbox_re}( |$)' 2>/dev/null || true
+pkill -f -- '[d]ashboard-relay\\.py --sandbox {sandbox_re}( |$)' 2>/dev/null || true
+rm -f /tmp/nemoclaw-dashboard-relay.log /tmp/nemoclaw-dashboard-watchdog.log
+sudo rm -rf /tmp/vss-sample-data /tmp/skill-eval/uploads
+sudo rm -f /tmp/.harbor_dl_*.b64
+docker info >/dev/null 2>&1 || {{ echo "docker daemon unreachable" >&2; exit 1; }}
+cids=$(docker ps -aq); [ -n "$cids" ] && docker rm -f $cids >/dev/null 2>&1 || true
+vols=$(docker volume ls -q); [ -n "$vols" ] && docker volume rm -f $vols >/dev/null 2>&1 || true
+docker network prune -f >/dev/null 2>&1 || true
+docker info >/dev/null 2>&1 || {{ echo "docker daemon died during reset" >&2; exit 1; }}
+rc=$(docker ps -aq | wc -l | tr -d ' ')
+rv=$(docker volume ls -q | wc -l | tr -d ' ')
+rn=$(docker network ls --filter type=custom -q | wc -l | tr -d ' ')
+if [ "$rc" != 0 ] || [ "$rv" != 0 ] || [ "$rn" != 0 ]; then
+  echo "docker reset incomplete: $rc containers, $rv volumes, $rn custom networks" >&2
+  exit 1
+fi
+purged=""
+for root in /opt/vss-data "$HOME"/vss-data; do
+  [ -d "$root" ] || continue
+  for sub in data_log nvstreamer/videos nvstreamer/videos-upload nvstreamer/vst_data videos/nvstreamer; do
+    d="$root/$sub"; [ -d "$d" ] || continue
+    sudo find "$d" -mindepth 1 -delete || {{ echo "failed to purge $d" >&2; exit 1; }}
+    purged="$purged $d"
+  done
+done
+if command -v openshell >/dev/null 2>&1 && openshell sandbox get {shlex.quote(sandbox)} >/dev/null 2>&1; then
+  echo "NemoClaw sandbox survived teardown: {sandbox}" >&2
+  cleanup_failed=1
+fi
+[ "$cleanup_failed" = 0 ] || exit 1
+echo "worker cleanup OK: sandbox absent; docker runtime empty; host trial data purged"
+"""
+    result = subprocess.run(
+        [
+            "uvx", "--python", sys.executable, "--from", HARBOR_REQUIREMENT,
+            "python", "-c",
+            "import asyncio,sys; from envs.brev_env import _run_brev_exec_retry; "
+            "r=asyncio.run(_run_brev_exec_retry(sys.argv[1],sys.argv[2],timeout=int(sys.argv[3]))); "
+            "print(r.stdout or ''); print(r.stderr or '',file=sys.stderr); sys.exit(r.return_code)",
+            instance, command, str(max(1, timeout_sec - 30)),
+        ],
+        cwd=REPO_ROOT,
+        env=harbor_env(instance),
+        timeout=timeout_sec,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    detail = (result.stdout or result.stderr or "").strip()[-2000:]
+    status = "ok" if result.returncode == 0 else f"failed (exit {result.returncode})"
+    try:
+        fd, name = tempfile.mkstemp(prefix=".worker-cleanup-", dir=results_root)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(
+                    f"status={status}\nworker={instance}\nattempt={attempt}\nsandbox={sandbox}\n{detail}\n"
+                )
+            os.replace(name, results_root / "worker-cleanup.txt")
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name)
+    except OSError:
+        pass
+    if result.returncode:
+        raise RuntimeError(f"worker cleanup failed on {instance}: {detail[-500:]}")
+
+
+
+def _process_start_time(pid: int) -> str:
+    # comm can contain spaces and parentheses; field 22 follows the final ')'.
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def _record_wrapper_owner(results_root: Path, instance: str, slug: str, run_id: str) -> None:
+    """Identify the locked wrapper, including PID reuse and workflow reruns."""
+    try:
+        value = {
+            "pid": os.getpid(), "start_time": _process_start_time(os.getpid()),
+            "run_id": run_id, "attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+            "slug": slug, "instance": instance,
+        }
+        fd, name = tempfile.mkstemp(prefix=".wrapper-owner-", dir=results_root)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(value, stream)
+            os.replace(name, results_root / "wrapper-owner.json")
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name)
+    except OSError as exc:
+        print(f"[run-leg] wrapper owner receipt unavailable: {type(exc).__name__}", file=sys.stderr)
+
+
+def _signal_cancelled_wrapper(results_root: Path, instance: str, slug: str, run_id: str) -> bool:
+    """Signal only the recorded live wrapper from this exact cancelled attempt."""
+    pidfd = None
+    try:
+        with os.fdopen(os.open(results_root / "wrapper-owner.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "r") as stream:
+            metadata = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                    or metadata.st_nlink != 1 or stat.S_IMODE(metadata.st_mode) != 0o600
+                    or metadata.st_size > 4096):
+                return False
+            value = json.loads(stream.read(4097))
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+        if (not isinstance(value, dict) or not attempt
+                or any(value.get(k) != v for k, v in {
+                    "run_id": run_id, "attempt": attempt, "slug": slug, "instance": instance,
+                }.items())):
+            return False
+        pid = value.get("pid")
+        if type(pid) is not int or pid <= 1 or pid == os.getpid():
+            return False
+        # Pin the kernel process identity before validation. No raw-PID fallback:
+        # an unsupported host or a recycled PID must leave other legs untouched.
+        pidfd = os.pidfd_open(pid)
+        proc = Path(f"/proc/{pid}")
+        if proc.stat().st_uid != os.geteuid() or _process_start_time(pid) != value.get("start_time"):
+            return False
+        argv = (proc / "cmdline").read_bytes().split(b"\0")
+        if len(argv) < 2:
+            return False
+        script = Path(os.fsdecode(argv[1]))
+        if not script.is_absolute():
+            script = (proc / "cwd").resolve() / script
+        if script.resolve() != REPO_ROOT / ".github/skill-eval/run_leg.py":
+            return False
+        environment = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
+        if any(environment.get(k.encode()) != v.encode() for k, v in {
+            "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": attempt, "EVAL_SLUG": slug,
+        }.items()):
+            return False
+        signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        return True
+    except (OSError, ValueError, AttributeError, IndexError):
+        return False
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
+def cleanup_after_agent_exit(results_root: Path, *, lock_dir: Path = Path("/tmp/brev"), cancelled: bool = False) -> str:
+    """Workflow fallback when the outer agent kills run_leg before its finally."""
+    slug = os.environ.get("EVAL_SLUG", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    receipt = results_root / "machine.txt"
+    if not receipt.exists():
+        return "not_claimed"
+    if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 4096:
+        raise ValueError("invalid cleanup worker receipt")
+    fields = receipt.read_text().strip().split("\t")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    if len(fields) != 4 or fields[1:3] != [slug, run_id] or not slug or not run_id:
+        raise ValueError("cleanup worker receipt does not match this leg")
+    if fields[3] != attempt:
+        return "not_claimed"
+    instance = fields[0]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", instance):
+        raise ValueError("invalid cleanup worker name")
+    if cancelled:
+        stopped = _signal_cancelled_wrapper(results_root, instance, slug, run_id)
+        print(f"[run-leg] cancelled wrapper signal delivered: {stopped}", flush=True)
+    try:
+        # Never reconcile even an owned chain while a sibling holds the worker.
+        # A busy worker remains untouched; the fallback has a bounded CI budget.
+        with hold_pool_lock(lambda: [instance], lock_dir, 120 if cancelled else 60):
+            if os.environ.get(CLEAN_WORKER_AFTER_LEG_ENV) == "true":
+                cleanup_receipt = results_root / "worker-cleanup.txt"
+                already_clean = (
+                    cleanup_receipt.is_file()
+                    and not cleanup_receipt.is_symlink()
+                    and cleanup_receipt.stat().st_size <= 4096
+                    and cleanup_receipt.read_text(encoding="utf-8").splitlines()[:4] == [
+                        "status=ok", f"worker={instance}", f"attempt={attempt}",
+                        f"sandbox={nemoclaw_sandbox_name(run_id, slug)}",
+                    ]
+                )
+                if not already_clean:
+                    cleanup_worker_after_leg(instance, results_root)
+            cleanup_gateway_network_policy(instance, results_root)
+        return "attempted"
+    except LockTimeoutError:
+        print("[run-leg] gateway cleanup deferred: worker is busy", file=sys.stderr)
+        return "worker_busy"
 
 
 def spark_instance() -> str:
@@ -1866,10 +2211,14 @@ def _run_invocations(
             coding_setups.setdefault(invocation.chain_key, invocation)
 
     nemoclaw_setups: dict[str, HarborInvocation] = {}
+    host_fixtures: dict[int, dict] = {}
     deferred_agent_marker: str | None = None
     operational_config = model_routes.operational
     env["SKILLS_EVAL_OPERATIONAL_HARNESS"] = operational_config.runtime
+    env.pop(GATEWAY_CANCEL_CLEANUP_ROOT_ENV, None)
     if operational_eval and operational_config.runtime == "nemoclaw":
+        _record_wrapper_owner(results_root, instance, leg_slug, run_id)
+        env[GATEWAY_CANCEL_CLEANUP_ROOT_ENV] = str(results_root)
         nemoclaw_setups = coding_setups
 
         derived_sandbox_name = nemoclaw_sandbox_name(run_id, leg_slug)
@@ -1901,9 +2250,15 @@ def _run_invocations(
         fixture_spec = REPO_ROOT / spec_path
         env.pop("SKILL_EVAL_NEMOCLAW_FIXTURES", None)
         if fixture_spec.is_file():
-            fixtures = json.loads(fixture_spec.read_text()).get("sandbox_fixtures", [])
+            fixture_declarations = json.loads(fixture_spec.read_text())
+            fixtures = fixture_declarations.get("sandbox_fixtures", [])
             if fixtures:
                 env["SKILL_EVAL_NEMOCLAW_FIXTURES"] = json.dumps(fixtures)
+            host_fixtures = {
+                step: task["host_fixture"]
+                for step, task in enumerate(fixture_declarations.get("expects", []), 1)
+                if "host_fixture" in task
+            }
         env.setdefault("NEMOCLAW_RECREATE_SANDBOX", "0")
         env.update(
             {
@@ -1931,6 +2286,21 @@ def _run_invocations(
             )
         )
         deferred_agent_marker = deferred_agent_run_marker(run_id, leg_slug)
+    elif not operational_eval:
+        if model_routes.coding.provider == "local-nim":
+            env.pop("COMPATIBLE_API_KEY", None)
+        else:
+            compatible_api_key = (
+                os.environ.get("COMPATIBLE_API_KEY", "").strip()
+                or (
+                    operational_config.api_key
+                    if operational_config.provider != "local-nim"
+                    else ""
+                )
+                or model_routes.coding.api_key
+            )
+            if compatible_api_key:
+                env["COMPATIBLE_API_KEY"] = compatible_api_key
     skipped_after: dict[str, int] = {}
     overall_rc = 0
 
@@ -2015,6 +2385,9 @@ def _run_invocations(
             **command_kwargs,
         )
         invocation_env = env.copy()
+        invocation_env.pop("SKILL_EVAL_NEMOCLAW_HOST_FIXTURE", None)
+        if invocation_agent == "nemoclaw" and invocation.step_index in host_fixtures:
+            invocation_env["SKILL_EVAL_NEMOCLAW_HOST_FIXTURE"] = json.dumps(host_fixtures[invocation.step_index])
         if invocation_agent == "claude-code":
             # Harbor resolves the ${...} --ae templates from its process env,
             # then scopes the resulting ANTHROPIC_* values to agent setup/run.
@@ -2125,7 +2498,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--instance",
-        default=os.environ.get("BREV_INSTANCE") or None,
+        default=(os.environ.get("SKILLS_EVAL_TARGET_INSTANCE")
+                 or os.environ.get("BREV_INSTANCE") or None),
         help="Operator override: pin the leg to this Brev instance instead "
              "of pool selection (still lock-guarded; waits if held)",
     )
@@ -2203,6 +2577,9 @@ def main(argv: list[str] | None = None) -> int:
         leg_log(f"heartbeat unavailable ({exc!r}); leg continues without it")
     try:
         invocations = discover_invocations(args.dataset_root)
+        if os.environ.get("SKILLS_EVAL_SETUP_ONLY") == "true":
+            invocations = select_setup_invocations(invocations, os.environ.get("EVAL_SPEC_PATH", ""))
+            print("[run-leg] setup-only scope: operational steps were not requested", flush=True)
         print(f"[run-leg] discovered {len(invocations)} harbor invocation(s)", flush=True)
         for invocation in invocations:
             print(
@@ -2219,10 +2596,18 @@ def main(argv: list[str] | None = None) -> int:
                 "whole-leg deadline cannot fit one complete Harbor invocation"
             )
         effective_lock_timeout = min(args.lock_timeout_sec, max_lock_wait)
-        # Pin precedence: CLI/--instance (incl. BREV_INSTANCE env default)
+        # Pin precedence: CLI/--instance (incl. dedicated CI pin or
+        # BREV_INSTANCE env default)
         # > task.toml brev_instance > pool selection.
         pinned = selected_instance(args.instance, metadata, args.platform)
         if pinned:
+            if model_routes.operational.runtime == "nemoclaw":
+                managed_names = {inst.get("name") for inst in _list_brev_instances()}
+                if pinned not in managed_names:
+                    raise ValueError(
+                        f"NemoClaw worker {pinned!r} is not a Brev-managed instance; "
+                        "registered external nodes are not approved"
+                    )
             print(f"[run-leg] pinned instance: {pinned} (pool selection skipped)",
                   flush=True)
             candidates_fn = lambda: [pinned]  # noqa: E731
@@ -2279,17 +2664,30 @@ def main(argv: list[str] | None = None) -> int:
                     # phases below set their own labels.
                     leg_timing.set_phase(outer_phase)
                     dispatch_started = time.time()
-                    rc = run_invocations(
-                        invocations,
-                        instance,
-                        args.results_root,
-                        args.scratch,
-                        args.spec_stem,
-                        args.platform,
-                        args.harbor_timeout_sec,
-                        model_routes,
-                        work_deadline,
-                    )
+                    if needs_judge_verifier_runtime(args.dataset_root):
+                        prepare_judge_verifier_runtime(instance)
+                    try:
+                        rc = run_invocations(
+                            invocations,
+                            instance,
+                            args.results_root,
+                            args.scratch,
+                            args.spec_stem,
+                            args.platform,
+                            args.harbor_timeout_sec,
+                            model_routes,
+                            work_deadline,
+                        )
+                    finally:
+                        if (
+                            model_routes.operational.runtime == "nemoclaw"
+                            and os.environ.get("EVAL_SPEC_PATH", "").startswith("skills/operations/")
+                        ):
+                            try:
+                                if os.environ.get(CLEAN_WORKER_AFTER_LEG_ENV) == "true":
+                                    cleanup_worker_after_leg(instance, args.results_root)
+                            finally:
+                                cleanup_gateway_network_policy(instance, args.results_root)
                     if rc == 0:
                         return rc
                     refusal = box_rejected_for_capacity(

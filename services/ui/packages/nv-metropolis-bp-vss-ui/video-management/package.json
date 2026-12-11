@@ -23,13 +23,14 @@
     "dev": "swc lib-src -d lib --config-file .swcrc -w",
     "clean": "rm -rf lib && rm -rf node_modules",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
     "test": "jest --runInBand",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage"
   },
   "dependencies": {
     "@nv-metropolis-bp-vss-ui/chat": "*",
-    "@nvidia/foundations-react-core": "0.607.4",
+    "@nvidia/foundations-react-core": "1.17.0",
     "@tabler/icons-react": "^3.46.0",
     "common": "*",
     "react": "^19.2.8",

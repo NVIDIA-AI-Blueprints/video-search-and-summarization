@@ -63,8 +63,8 @@ export interface SearchComponentProps {
   searchData?: {
     systemStatus: string;
     agentApiUrl?: string;
-    vstApiUrl?: string;
-    mdxWebApiUrl?: string;
+    viosApiUrl?: string;
+    videoAnalyticsWebApiUrl?: string;
     mediaWithObjectsBbox?: boolean;
   };
   serverRenderTime?: string;
@@ -89,13 +89,10 @@ export interface SearchComponentProps {
 
 export interface SearchParams {
   query?: string;
-  startDate?: Date | null;
-  endDate?: Date | null;
   videoSources?: string[];
   similarity?: number;
   agentMode?: boolean;
   topK?: number;
-  sourceType?: string;
 }
 
 export interface FilterTag {
@@ -105,7 +102,7 @@ export interface FilterTag {
 }
 
 export interface FilterProps {
-  vstApiUrl?: string;
+  viosApiUrl?: string;
 }
 
 export interface StreamInfo {

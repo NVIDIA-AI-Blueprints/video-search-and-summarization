@@ -110,7 +110,6 @@ def generate_test_script(step: int, spec_name: str) -> str:
         "set -uo pipefail\n"
         "\n"
         'TEST_DIR="$(cd "$(dirname "$0")" && pwd)"\n'
-        "python3 -m pip install --quiet 'anthropic>=0.40.0' >/dev/null 2>&1 || true\n"
         "\n"
         'python3 "$TEST_DIR/generic_judge.py" \\\n'
         f'    --spec "$TEST_DIR/{spec_name}" --step {step}\n'
@@ -224,15 +223,9 @@ def generate_task(platform: str, profile: str, spec: dict, output_root: Path,
         (tests_dir / "test.sh").write_text(generate_test_script(idx, spec_name))
         if GENERIC_JUDGE.exists():
             shutil.copy(GENERIC_JUDGE, tests_dir / "generic_judge.py")
-        spec_src = skill_dir / "evals" / spec_name
-        if not spec_src.exists():
-            legacy = skill_dir / "eval" / spec_name
-            if legacy.exists():
-                spec_src = legacy
-        if spec_src.exists():
-            shutil.copy(spec_src, tests_dir / spec_name)
-        else:
-            (tests_dir / spec_name).write_text(json.dumps(spec, indent=2))
+        # The judge must see the same platform substitution as the agent.
+        rendered_spec = json.loads(json.dumps(spec).replace("{{platform}}", platform))
+        (tests_dir / spec_name).write_text(json.dumps(rendered_spec, indent=2))
 
         solution_dir = step_dir / "solution"
         solution_dir.mkdir(exist_ok=True)

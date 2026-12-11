@@ -33,6 +33,7 @@ models/openai_compat/openai_compat_model.py
 models/openai_compat/internal/util.py
 models/vllm_compatible/__init__.py
 models/vllm_compatible/adaptive_preprocess_limiter.py
+models/vllm_compatible/dlalgo_streaming.py
 models/vllm_compatible/vllm_compatible_model.py
 vllm_cosmos3/__init__.py
 vllm_cosmos3/edge_attention_backend.py
@@ -57,6 +58,7 @@ utils/otel_helper.py
 utils/request_profiler.py
 vlm_pipeline/__init__.py
 vlm_pipeline/errors.py
+vlm_pipeline/file_decoder_gc.py
 vlm_pipeline/ipc_frame_source.py
 vlm_pipeline/model_path_policy.py
 vlm_pipeline/ngc_model_downloader.py

@@ -15,15 +15,12 @@ const defaultProps = {
     { name: 'RTSP-1', type: 'sensor_rtsp' },
   ],
   filterParams: {
-    startDate: null,
-    endDate: null,
     videoSources: [],
     similarity: 0,
     topK: 10,
   },
   setFilterParams: jest.fn(),
   disabled: false,
-  sourceType: 'video_file',
 };
 
 describe('FilterDialog', () => {
@@ -38,16 +35,14 @@ describe('FilterDialog', () => {
 
   it('renders when isOpen is true', () => {
     render(<FilterDialog {...defaultProps} />);
-    expect(screen.getByText('From:')).toBeInTheDocument();
-    expect(screen.getByText('To:')).toBeInTheDocument();
     expect(screen.getByText('Video sources:')).toBeInTheDocument();
     expect(screen.getByText('Min Cosine Similarity:')).toBeInTheDocument();
   });
 
-  it('renders Show top K Results label with required marker', () => {
+  it('renders Show top K Results label', () => {
     render(<FilterDialog {...defaultProps} />);
     expect(screen.getByText(/Show top K Results/)).toBeInTheDocument();
-    expect(screen.getByText('*')).toBeInTheDocument();
+    expect(screen.queryByText('*')).not.toBeInTheDocument();
   });
 
   it('renders Apply and Cancel buttons', () => {
@@ -167,5 +162,29 @@ describe('FilterDialog', () => {
     expect(handleConfirm).toHaveBeenCalled();
     const last = handleConfirm.mock.calls[handleConfirm.mock.calls.length - 1][0];
     expect(Number(last.topK)).toBe(25);
+  });
+
+  it('resets the similarity input when filterParams clear while inline stays open', () => {
+    const { rerender } = render(
+      <FilterDialog
+        {...defaultProps}
+        inline
+        filterParams={{ ...defaultProps.filterParams, similarity: 0.01 }}
+      />,
+    );
+
+    const similarityInput = () =>
+      screen.getByTestId('search-filter-similarity').querySelector('input') as HTMLInputElement;
+    expect(similarityInput().value).toBe('0.01');
+
+    rerender(
+      <FilterDialog
+        {...defaultProps}
+        inline
+        filterParams={{ ...defaultProps.filterParams, similarity: 0 }}
+      />,
+    );
+
+    expect(similarityInput().value).toBe('0.00');
   });
 });

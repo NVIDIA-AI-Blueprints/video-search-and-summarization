@@ -226,12 +226,13 @@ describe('ChatPanel', () => {
     expect(screen.getByTestId('chat-message-user')).toHaveTextContent('first question');
   });
 
-  it('reflows a narrow chat panel when conversation history opens', () => {
+  it('reflows a narrow chat panel when conversation history opens', async () => {
     render(
       <div style={{ width: 380 }}>
         <ChatPanel endpoint={endpoint} features={noHeader} />
       </div>,
     );
+    await act(async () => {});
 
     expect(screen.queryByRole('complementary', { name: 'Conversation history' })).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-textarea')).toBeInTheDocument();
@@ -246,8 +247,9 @@ describe('ChatPanel', () => {
     expect(screen.getByRole('button', { name: 'Show conversation history' })).toBeInTheDocument();
   });
 
-  it('shows only one new-chat action while conversation history is open', () => {
+  it('shows only one new-chat action while conversation history is open', async () => {
     render(<ChatPanel endpoint={endpoint} />);
+    await act(async () => {});
 
     expect(screen.getAllByRole('button', { name: 'New chat' })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Show conversation history' }));
@@ -505,6 +507,22 @@ describe('ChatPanel', () => {
     );
   });
 
+  it('paints the Chat History switch NVIDIA green when on, in both themes', async () => {
+    const { rerender } = render(
+      <ChatPanel endpoint={endpoint} features={{ ...noHeader, headerMenu: true }} theme="light" />,
+    );
+    await act(async () => {});
+    const toggle = screen.getByRole('switch', { name: 'Chat History' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(toggle).toHaveClass('bg-[#76b900]');
+    expect(toggle.className.split(/\s+/)).not.toContain('bg-black');
+
+    rerender(
+      <ChatPanel endpoint={endpoint} features={{ ...noHeader, headerMenu: true }} theme="dark" />,
+    );
+    expect(screen.getByRole('switch', { name: 'Chat History' })).toHaveClass('bg-[#76b900]');
+  });
+
   it('sends the whole thread when chat history is on, and one turn when off', async () => {
     const fetchMock = jest.fn().mockResolvedValue(sseResponse(['data: [DONE]\n\n']));
     global.fetch = fetchMock as any;
@@ -543,6 +561,30 @@ describe('ChatPanel', () => {
     expect(answer).toBe('done');
     expect(typeof conversationId).toBe('string');
     expect(conversationId).not.toHaveLength(0);
+  });
+
+  it('renders caller-info tab links returned by onAnswer under the assistant card', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      sseResponse(['data: {"choices":[{"delta":{"content":"rule created"}}]}\n\n', 'data: [DONE]\n\n']),
+    ) as any;
+
+    render(
+      <ChatPanel
+        endpoint={endpoint}
+        features={noHeader}
+        onAnswer={() =>
+          '<div class="vss-caller-info-panel"><div class="caller-info-body"><div class="caller-info-title">See all results in:</div><ul><li><a class="vss-caller-info-tab-link" href="#vss-mt-alerts">Alerts Tab</a></li></ul></div></div>'
+        }
+      />,
+    );
+    await act(async () => typeAndSend('start alert'));
+
+    const panel = await screen.findByTestId('chat-caller-info');
+    expect(panel).toHaveTextContent('See all results in:');
+    expect(within(panel).getByRole('link', { name: 'Alerts Tab' })).toHaveAttribute(
+      'href',
+      '#vss-mt-alerts',
+    );
   });
 
   it('signals completion before delivering the answer', async () => {
@@ -1283,7 +1325,7 @@ describe('ChatPanel', () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText(/backend event stream ended before the response completed/),
+        screen.getByText(/The agent connection closed before the response completed/),
       ).toBeInTheDocument(),
     );
     fireEvent.click(screen.getByText(/Intermediate steps \(1\)/));
