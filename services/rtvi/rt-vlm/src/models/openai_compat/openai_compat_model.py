@@ -26,6 +26,7 @@ import time as _time
 import uuid
 from dataclasses import dataclass, field
 from typing import List, Optional
+from urllib.error import HTTPError
 from urllib import request as urlrequest
 
 import numpy
@@ -779,7 +780,12 @@ def tensor_to_base64_jpeg(numpy_arrays, idx=0):
 
 class CompOpenAIModel(BaseVlmModel):
     def supports_streaming_vlm(self) -> bool:
-        return os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "false").lower() == "true"
+        return os.environ.get("VIA_VLM_STREAMING_NIM_ENABLED", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
 
     def _nim_streaming_request(self, method: str, path: str, payload: dict | None = None) -> dict:
         base = self._endpoint.rstrip("/")
@@ -931,7 +937,12 @@ class CompOpenAIModel(BaseVlmModel):
         with session.close_lock:
             session.closed = True
             if not session.remote_deleted:
-                self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")
+                try:
+                    self._nim_streaming_request("DELETE", f"sessions/{session.session_id}")
+                except HTTPError as error:
+                    error.close()
+                    if error.code not in (404, 410):
+                        raise
                 session.remote_deleted = True
 
     def configure_azure_openai(
