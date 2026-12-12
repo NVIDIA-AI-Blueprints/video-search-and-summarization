@@ -73,6 +73,9 @@ public:
     bool performHealthCheck() override;
     std::string getLastError() const override;
 
+    void setObjectMetadata(const ObjectMetadata& metadata) override;
+    void setSessionTags(const std::string& session_id, const ObjectMetadata& tags) override;
+
 protected:
     // CloudStorageWriter abstract methods
     bool doWriteData(const std::string& session_id, const uint8_t* data, size_t size, int64_t pts,
@@ -125,12 +128,20 @@ private:
                 : part_number(num), etag(tag) {}
         };
         std::vector<PartInfo> m_parts;
+
+        // Tags set on the object after CompleteMultipartUpload
+        std::map<std::string, std::string> m_tags;
     };
 
     std::map<std::string, std::unique_ptr<MultipartSession>, std::less<>> m_active_sessions;
     mutable std::mutex m_session_mutex;
     std::atomic<uint64_t> m_session_counter{0};
     std::string m_current_stream_id; // Store current streamId for session generation
+
+    // Sanitised user metadata sent with CreateMultipartUpload (guarded by m_session_mutex)
+    ObjectMetadata m_object_metadata;
+    // Cleared after the store refuses PutObjectTagging once, so a store without tagging is not asked again
+    std::atomic<bool> m_tagging_enabled{true};
 
     // Internal helper methods
     std::string generateObjectKey(const std::string& remote_path) const;
@@ -141,10 +152,11 @@ private:
     bool ensureClientInitialized();
 
     // Multipart upload operations using MinIO SDK
-    bool startMultipartUpload(MultipartSession& session);
+    bool startMultipartUpload(MultipartSession& session, const ObjectMetadata& user_metadata);
     bool uploadPart(MultipartSession& session, const std::vector<uint8_t>& data);
     bool completeMultipartUpload(MultipartSession& session);
     bool abortMultipartUpload(MultipartSession& session);
+    void applyObjectTags(const MultipartSession& session);
 
     // Single operations using MinIO SDK
     bool putObject(const std::string& bucket_name, const std::string& object_key, const std::vector<uint8_t>& data);

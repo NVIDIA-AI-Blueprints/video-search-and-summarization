@@ -457,6 +457,8 @@ public:
     void updateErrorStatus(const std::pair<StreamStatus, std::string> error, bool updateDB = true);
     void updateVideoEncoderValues(const SensorVideoEncoderSettingsValues&, bool updateDB = true);
     SensorVideoEncoderSettingsValues& getvideoEncoderValues();
+    // The video encoding copied under m_streamLock (updateVideoEncoderValues writes it under that lock).
+    [[nodiscard]] std::string getVideoEncoding();
     void updateVideoEncoderOptions(const SensorEncoderSettingsOptions&);
     SensorEncoderSettingsOptions& getvideoEncoderOptions();
     void updateAudioEncoderValues(const SensorAudioEncoderSettingsValues&, bool updateDB = true);
