@@ -22,7 +22,6 @@
 # Main host matches the quick start: vss-alerts.<EXTERNAL_HOST>.nip.io.
 # /rtvi-cv is verification only; real-time disables vss-rtvi-cv, so delete
 # that path and its rewrite lines before a real-time apply.
-# /llm exists only while nims.nemotron35 is enabled.
 # /rtvi-vlm is enabled in both mode files.
 #
 # Regenerate rather than hand-editing:
@@ -43,8 +42,6 @@ metadata:
     haproxy.org/path-rewrite: |
       ^/storage/(.*) /vst/storage/\1
       ^/storage /vst/storage
-      /va-mcp/(.*) /\1
-      /va-mcp /
       /alert-bridge/(.*) /\1
       /alert-bridge /
       /video-analytics-api/(.*) /\1
@@ -55,10 +52,6 @@ metadata:
       /rtvi-cv /
       /rtvi-vlm/(.*) /\1
       /rtvi-vlm /
-      /phoenix/(.*) /\1
-      /phoenix /
-      /llm/(.*) /\1
-      /llm /
 spec:
   ingressClassName: haproxy
   rules:
@@ -72,13 +65,6 @@ spec:
             name: vss-vios-ingress
             port:
               number: 30888
-      - path: /va-mcp
-        pathType: Prefix
-        backend:
-          service:
-            name: vss-va-mcp
-            port:
-              number: 9901
       - path: /alert-bridge
         pathType: Prefix
         backend:
@@ -114,22 +100,5 @@ spec:
         backend:
           service:
             name: vss-rtvi-vlm
-            port:
-              number: 8000
-      - path: /phoenix
-        pathType: Prefix
-        backend:
-          service:
-            name: phoenix
-            port:
-              number: 6006
-      # Only present when this profile runs its own LLM NIM (nims.nemotron35).
-      # Point a hosted-LLM deployment at the provider directly and drop this
-      # route rather than mounting it at a Service that does not exist.
-      - path: /llm
-        pathType: Prefix
-        backend:
-          service:
-            name: nemotron-35-lightning-30b-a3b
             port:
               number: 8000

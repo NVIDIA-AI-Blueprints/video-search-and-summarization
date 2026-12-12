@@ -23,7 +23,6 @@ description: |
     - infra                 : Infra stack (Phoenix, Redis, SDRC workload controller, Elasticsearch, Kibana, Kafka, Logstash)
     - rtvi                  : RTVI umbrella (vss-rtvi-cv, vss-rtvi-embed, vss-rtvi-vlm)
     - analytics             : VSS analytics umbrella (vss-behavior-analytics search_and_alerts for Search + vss-video-analytics-api)
-    - agent                 : VSS agent umbrella (vss-agent; vss-va-mcp off by default)
     - vss-agent-ui          : VSS UI frontend
     - nims                  : NVIDIA NIM models (Nemotron 3.5 Lightning 30B A3B LLM; Cosmos3 VLM NIM off by default — VLM served by rtvi.vss-rtvi-vlm)
 
@@ -104,13 +103,6 @@ dependencies:
     repository: "file://../../services/analytics"
     condition: analytics.enabled
 
-  # ---------------------------------------------------------------------------
-  # Agent services (search blueprint)
-  # ---------------------------------------------------------------------------
-  - name: agent
-    version: 3.4.0
-    repository: "file://../../services/agent"
-    condition: agent.enabled
 
   - name: vss-agent-ui
     version: 3.4.0
