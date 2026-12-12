@@ -12,6 +12,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from nvidia_vision_ai.memory import JobError
 from nvidia_vision_ai.memory import JobQuery
 from nvidia_vision_ai.memory import JobRecord
@@ -84,6 +86,18 @@ def test_new_store_files_are_owner_only(tmp_path: Path) -> None:
     store = SqliteJobStore(tmp_path / "memory" / "main.db")
     assert store.path.stat().st_mode & 0o777 == 0o600
     assert store.path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_store_opens_when_another_process_creates_its_folder_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two first commands both find the folder missing; the other one creates it before this one does.
+    path = tmp_path / "memory" / "main.db"
+    path.parent.mkdir(mode=0o700)
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, *a, **k: False if self == path.parent else exists(self, *a, **k))
+    store = SqliteJobStore(path)
+    assert store.path.is_file()
 
 
 _HAMMER = """

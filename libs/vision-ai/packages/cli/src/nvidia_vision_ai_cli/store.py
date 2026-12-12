@@ -46,7 +46,8 @@ class SqliteJobStore:
     def __init__(self, path: Path) -> None:
         self._path = path
         if not path.parent.exists():
-            path.parent.mkdir(mode=0o700, parents=True)
+            # Another first command can create it between the check and here.
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not path.exists():
             os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         self._init_schema()
