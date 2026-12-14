@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,15 +15,11 @@ import runtime_cleanup as rc
 
 @pytest.fixture
 def owned(tmp_path, monkeypatch):
-    work = Path(tempfile.mkdtemp(prefix='alerts-perf-'))
+    monkeypatch.setattr(rc, 'RUNTIME_ROOT', tmp_path / 'benchmark')
     registry = tmp_path / 'runtime-owner.json'
-    record = rc.register(work, registry, 'test-run')
+    work = rc.create_runtime(registry, 'test-run')
     monkeypatch.setattr(rc, 'assert_unused', lambda *_, **__: None)
-    yield work, registry, record
-    if work.is_dir() and not work.is_symlink():
-        shutil.rmtree(work)
-    elif os.path.lexists(work):
-        work.unlink()
+    return work, registry, rc.private_json(registry, os.getuid())
 
 
 def clean(registry):
@@ -33,6 +28,8 @@ def clean(registry):
 
 def test_cleanup_preserves_external_data_and_is_idempotent(owned, tmp_path):
     work, registry, _ = owned
+    other_run = rc.create_runtime(tmp_path / 'other-owner.json', 'other-run')
+    (other_run / 'keep').touch()
     external = tmp_path / 'dataset'
     external.mkdir()
     (external / 'video.mp4').write_text('preserve')
@@ -41,6 +38,7 @@ def test_cleanup_preserves_external_data_and_is_idempotent(owned, tmp_path):
     (work / 'clip_storage/clip.mp4').write_text('temporary')
     assert clean(registry)['status'] == 'clean'
     assert not work.exists()
+    assert (other_run / 'keep').is_file()
     assert (external / 'video.mp4').read_text() == 'preserve'
     assert clean(registry)['status'] == 'clean'
 
@@ -126,13 +124,43 @@ def test_failed_privileged_retry_retains_ownership(owned, monkeypatch, failure):
     assert rc.validate(registry, os.getuid(), 'test-run') == work
 
 
-def test_container_mount_blocks_removal(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('source', 'kind', 'writable', 'blocked'), [
+    ('/', 'bind', False, False),
+    ('/', 'bind', True, True),
+    ('/', 'bind', None, True),
+    ('/', 'volume', False, True),
+    ('{runtime}', 'bind', False, True),
+    ('{runtime}/child', 'bind', False, True),
+    ('{parent}', 'bind', False, True),
+])
+def test_container_mount_scope(tmp_path, monkeypatch, source, kind, writable, blocked):
+    runtime = tmp_path / 'runtime'
+    source = source.format(runtime=runtime, parent=tmp_path)
+
     def docker(argv, **kwargs):
-        text = 'container-id' if 'ps' in argv else json.dumps([{'Mounts': [{'Source': str(tmp_path)}]}])
+        text = 'container-id' if 'ps' in argv else json.dumps([
+            {'Mounts': [{'Source': source, 'Type': kind, 'RW': writable}]},
+        ])
         return SimpleNamespace(stdout=text)
     monkeypatch.setattr(rc.subprocess, 'run', docker)
-    with pytest.raises(RuntimeError, match='container still references'):
-        rc.assert_unused(tmp_path, ['docker'])
+    if blocked:
+        with pytest.raises(RuntimeError, match='container still references'):
+            rc.assert_unused(runtime, ['docker'])
+    else:
+        rc.assert_unused(runtime, ['docker'])
+
+
+@pytest.mark.parametrize('symlink', [False, True])
+def test_runtime_root_rejects_untrusted_directory(tmp_path, monkeypatch, symlink):
+    root = tmp_path / 'benchmark'
+    monkeypatch.setattr(rc, 'RUNTIME_ROOT', root)
+    if symlink:
+        root.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        root.mkdir()
+        root.chmod(0o777)
+    with pytest.raises(RuntimeError, match='Unsafe benchmark runtime root'):
+        rc.create_runtime(tmp_path / 'runtime-owner.json', 'test-run')
 
 
 def test_host_mount_blocks_removal(tmp_path, monkeypatch):
@@ -160,8 +188,19 @@ def test_real_permission_failure_can_be_recovered(owned):
     assert clean(registry)['status'] == 'clean'
 
 
-def test_cli_cleanup_and_retry_without_original_checkout(owned, tmp_path):
-    work, registry, _ = owned
+def test_cli_recovers_legacy_directory_without_original_checkout(tmp_path):
+    with tempfile.TemporaryDirectory(prefix='alerts-perf-') as legacy:
+        work = Path(legacy)
+        st = work.lstat()
+        registry = tmp_path / 'runtime-owner.json'
+        record = dict(version=1, uid=os.getuid(), run_id='test-run', path=legacy,
+                      device=st.st_dev, inode=st.st_ino, token='legacy')
+        rc.save(work / rc.MARKER, record)
+        rc.save(registry, record)
+        check_pinned_helper_cleanup(work, registry, tmp_path)
+
+
+def check_pinned_helper_cleanup(work, registry, tmp_path):
     (work / 'clip_storage').mkdir()
     helper = tmp_path / 'pinned-cleanup.py'
     helper.write_bytes(Path(rc.__file__).read_bytes())

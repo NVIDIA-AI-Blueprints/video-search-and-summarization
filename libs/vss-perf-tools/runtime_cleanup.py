@@ -14,6 +14,8 @@ import tempfile
 import uuid
 
 MARKER = '.perf-runtime-owner.json'
+RUNTIME_ROOT = Path('/tmp/benchmark')
+RUNTIME_PREFIX = 'alerts-perf-'
 
 
 @contextlib.contextmanager
@@ -44,18 +46,31 @@ def save(path, value):
             os.unlink(temporary)
 
 
-def register(work, registry, run_id):
-    work = Path(work)
+def validate_runtime_root(uid):
+    st = RUNTIME_ROOT.lstat()
+    mode = stat.S_IMODE(st.st_mode)
+    private = st.st_uid == uid and mode == 0o700
+    shared = st.st_uid == 0 and mode == 0o1777
+    if not stat.S_ISDIR(st.st_mode) or not (private or shared):
+        raise RuntimeError('Unsafe benchmark runtime root ownership or permissions')
+
+
+def create_runtime(registry, run_id):
+    uid = os.getuid()
+    RUNTIME_ROOT.mkdir(mode=0o700, exist_ok=True)
+    validate_runtime_root(uid)
+    work = Path(tempfile.mkdtemp(prefix=RUNTIME_PREFIX, dir=RUNTIME_ROOT))
     st = work.lstat()
-    if work.parent != Path(tempfile.gettempdir()).resolve() or not work.name.startswith('alerts-perf-'):
-        raise RuntimeError('Runtime must be a direct alerts-perf-* temporary directory')
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-        raise RuntimeError('Invalid runtime ownership')
-    record = dict(version=1, uid=os.getuid(), run_id=run_id, path=str(work),
+    record = dict(version=1, uid=uid, run_id=run_id, path=str(work),
                   device=st.st_dev, inode=st.st_ino, token=uuid.uuid4().hex)
-    save(work / MARKER, record)
-    save(registry, record)
-    return record
+    try:
+        save(work / MARKER, record)
+        save(registry, record)
+    except OSError:
+        (work / MARKER).unlink(missing_ok=True)
+        work.rmdir()
+        raise
+    return work
 
 
 def private_json(path, uid):
@@ -72,8 +87,11 @@ def validate(registry, uid, run_id):
     if record.get('version') != 1 or record.get('uid') != uid or record.get('run_id') != run_id:
         raise RuntimeError('Cleanup record does not match the owning run')
     path = Path(record['path'])
-    if path.parent != Path(tempfile.gettempdir()).resolve() or not path.name.startswith('alerts-perf-'):
+    # Continue to recover owned directories registered before /tmp/benchmark.
+    if path.parent not in (RUNTIME_ROOT, Path(tempfile.gettempdir()).resolve()) or not path.name.startswith(RUNTIME_PREFIX):
         raise RuntimeError('Cleanup path is outside the permitted runtime directory')
+    if path.parent == RUNTIME_ROOT and os.path.lexists(RUNTIME_ROOT):
+        validate_runtime_root(uid)
     if not os.path.lexists(path):
         return path
     st = path.lstat()
@@ -99,7 +117,13 @@ def assert_unused(path, docker_prefix, env=None):
         for container in json.loads(result.stdout):
             for mount in container.get('Mounts', []):
                 source = mount.get('Source')
-                if source and related(path, Path(source).resolve()):
+                if not source:
+                    continue
+                # Monitoring commonly observes the entire host. A read-only
+                # root bind is separate from a bind of the runtime itself.
+                if source == '/' and mount.get('Type') == 'bind' and mount.get('RW') is False:
+                    continue
+                if related(path, Path(source).resolve()):
                     raise RuntimeError('A container still references this runtime; refusing removal')
     for line in Path('/proc/self/mountinfo').read_text().splitlines():
         mount = line.split()[4]

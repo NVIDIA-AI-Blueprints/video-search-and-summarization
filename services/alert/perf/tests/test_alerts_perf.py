@@ -226,6 +226,7 @@ def test_pipeline_outcome_and_canonical_report(
         runner.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0)
     )
     monkeypatch.setattr(runner, "collect_diagnostics", lambda *_: None)
+    monkeypatch.setattr(runner.runtime_cleanup, "RUNTIME_ROOT", tmp_path / "benchmark")
     monkeypatch.setattr(runner.runtime_cleanup, "assert_unused", lambda *_, **__: None)
     if cleanup_failure:
         def fail_cleanup(registry, *_, **__):

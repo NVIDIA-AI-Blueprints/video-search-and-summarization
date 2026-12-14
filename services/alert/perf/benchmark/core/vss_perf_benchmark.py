@@ -17,7 +17,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 
@@ -432,7 +431,6 @@ def main(argv=None):
         for binary in ("docker", "curl", "jq", "ip", "bash", "nvidia-smi"):
             if not shutil.which(binary):
                 raise ValueError(f"Required host executable is missing: {binary}")
-        work = Path(tempfile.mkdtemp(prefix="alerts-perf-"))
         cleanup_registry = output / "diagnostics/runtime-owner.json"
         if env.get("PERF_SESSION_DIR"):
             session = Path(env["PERF_SESSION_DIR"])
@@ -445,7 +443,7 @@ def main(argv=None):
             helper_copy.write_bytes(helper_bytes)
             helper_copy.chmod(0o700)
             runtime_cleanup.save(session / "runtime-tool.json", {"sha256": hashlib.sha256(helper_bytes).hexdigest()})
-        runtime_cleanup.register(work, cleanup_registry, cleanup_run_id)
+        work = runtime_cleanup.create_runtime(cleanup_registry, cleanup_run_id)
         if subprocess.run(
             ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         ).returncode:

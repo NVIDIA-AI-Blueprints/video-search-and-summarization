@@ -60,10 +60,19 @@ loader, deployment defaults, build-argument forwarding, and Compose interpolatio
 Compose tests need the Docker Compose CLI but do not start containers or pull images.
 
 `runtime_cleanup.py` provides the Alerts adapter with standard-library-only cleanup
-of registered private runtime directories. It validates a private ownership record,
+of registered private per-run directories under `/tmp/benchmark`. The runner
+creates a private parent if missing. On hosts with multiple benchmark users,
+the parent can be provisioned as a root-owned sticky directory (mode `1777`).
+It validates a private ownership record,
 directory inode/device, and marker; checks container bind references and host
 mounts; and uses a bounded `sudo -n` retry only when ordinary removal is denied.
+A read-only bind of the host root used for monitoring does not block cleanup.
 It never prunes containers or volumes, follows directory symlinks, or deletes
 shared data. Permission failures include ownership metadata in the cleanup receipt.
 The internal lifecycle guard retains a versioned copy for later recovery, so a
 previous checkout is not required. Existing unregistered leftovers are not adopted.
+An older session with the original helper can still hit the monitoring-mount
+blocker. During maintenance, run the reviewed updated helper against that
+session's original registry as the Jenkins agent user, using the original
+execution ID and Docker access. Leave the pinned helper and lifecycle metadata
+in place so Jenkins can reconcile the session on its next reservation.
