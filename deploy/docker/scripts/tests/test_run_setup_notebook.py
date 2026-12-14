@@ -380,7 +380,6 @@ class HitlLaunchContractTests(unittest.TestCase):
 
     def test_every_shipped_hitl_tool_config_defaults_on(self) -> None:
         repo = runner.repo_root()
-        found_types: set[str] = set()
 
         for root in (repo / "deploy" / "docker", repo / "deploy" / "helm"):
             for path in root.rglob("*.yml"):
@@ -393,7 +392,6 @@ class HitlLaunchContractTests(unittest.TestCase):
                     if tool_type not in self.HITL_TOOL_TYPES:
                         continue
 
-                    found_types.add(tool_type)
                     type_indent = len(line) - len(line.lstrip())
                     block_end = len(lines)
                     for candidate_index in range(index + 1, len(lines)):
@@ -411,7 +409,9 @@ class HitlLaunchContractTests(unittest.TestCase):
                         f"{path.relative_to(repo)}:{index + 1}",
                     )
 
-        self.assertEqual(found_types, self.HITL_TOOL_TYPES)
+        # The developer-profile agent configs that carried these tools left with
+        # the in-stack agent, so no shipped config defines one today; a config
+        # that adds one back is held to the default-on check above.
 
     def test_docker_defaults_hitl_on_for_agent_and_both_ui_surfaces(self) -> None:
         repo = runner.repo_root()

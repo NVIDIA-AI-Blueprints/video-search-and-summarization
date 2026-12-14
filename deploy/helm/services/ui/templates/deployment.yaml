@@ -74,6 +74,14 @@ spec:
             {{- $wsSch := ternary "wss" "ws" (eq $es "https") }}
             {{- $globalWs := ternary (ternary (printf "%s://%s:%s" $wsSch $eh $ep) (printf "%s://%s" $wsSch $eh) (ne $ep "")) "" (ne $eh "") }}
             {{- $ov := dict }}{{ range .Values.envOverrides }}{{ $_ := set $ov .name .value }}{{ end }}
+            {{- /* The chat sidebar follows the external harness adapter unless a profile sets
+                   NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR in envOverrides (profiles that ship an
+                   in-stack agent, such as warehouse-2d-app, set it true). */}}
+            {{- $adapter := .Values.agentAdapter | default dict }}
+            {{- $adapterEnabled := (default false $adapter.enabled) }}
+            {{- if not (hasKey $ov "NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR") }}
+            {{- $_ := set $ov "NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR" ($adapterEnabled | toString) }}
+            {{- end }}
             {{- if not (hasKey $ov "NEXT_PUBLIC_APP_SUBTITLE") }}
             {{- if ne (.Values.appSubtitle | default "" | trim) "" }}
             {{- $_ := set $ov "NEXT_PUBLIC_APP_SUBTITLE" .Values.appSubtitle }}
@@ -178,8 +186,6 @@ spec:
               Adapter keys are always emitted so a Deployment restart is enough
               to toggle behaviour without a template change.
             */}}
-            {{- $adapter := .Values.agentAdapter | default dict }}
-            {{- $adapterEnabled := (default false $adapter.enabled) }}
             - name: AGENT_ADAPTER_ENABLED
               value: {{ $adapterEnabled | quote }}
             - name: AGENT_BACKEND_PROTOCOL

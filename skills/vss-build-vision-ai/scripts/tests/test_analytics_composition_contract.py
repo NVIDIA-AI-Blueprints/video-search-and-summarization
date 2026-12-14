@@ -6,7 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -17,6 +17,11 @@ QUERY_SKILL = SKILLS_ROOT / "operations" / "vss-query-analytics"
 SCRIPTS = BUILD_SKILL / "scripts"
 ALERTS_PROFILE = REPOSITORY / "deploy/docker/developer-profiles/dev-profile-alerts"
 BASE_PROFILE = REPOSITORY / "deploy/docker/developer-profiles/dev-profile-base"
+# In-container path of a shipped VA-MCP config, for builds that request the server.
+WAREHOUSE_VA_MCP_CONFIG = (
+    PurePosixPath("/vss-agent/deploy/docker/industry-profiles/warehouse-operations")
+    / "vss-agent/configs/va_mcp_server_config.yml"
+)
 
 
 def _docker_compose_available() -> bool:
@@ -66,6 +71,12 @@ def _alerts_profiles(mode: str = "CV") -> tuple[str, ...]:
     return tuple(value.split(","))
 
 
+def _llm_key(profile: Path) -> str:
+    overrides = profile / "overrides.env"
+    mode = _env_value(overrides, "LLM_MODE")
+    return f"llm_{mode}_{_env_value(overrides, 'LLM_NAME_SLUG')}"
+
+
 def _base_profiles() -> tuple[str, ...]:
     overrides = BASE_PROFILE / "overrides.env"
     value = _env_value(overrides, "COMPOSE_PROFILES")
@@ -81,6 +92,7 @@ def _compose_config(
     tmp_path: Path,
     profiles: tuple[str, ...],
     foundation_profile: Path = ALERTS_PROFILE,
+    extra_env: tuple[str, ...] = (),
 ) -> dict:
     override = tmp_path / "override.env"
     override.write_text(
@@ -90,6 +102,7 @@ def _compose_config(
                 f"VSS_APPS_DIR={REPOSITORY / 'deploy/docker'}",
                 f"VSS_DATA_DIR={tmp_path / 'data'}",
                 "HOST_IP=127.0.0.1",
+                *extra_env,
             )
         )
         + "\n"
@@ -123,10 +136,12 @@ def _compose_config(
 
 
 @pytest.mark.parametrize("mode", ("CV", "VLM"))
-def test_stock_alerts_keeps_va_mcp_with_the_in_stack_agent(mode: str) -> None:
+def test_stock_alerts_ships_no_in_stack_agent(mode: str) -> None:
+    # The developer profiles leave the agent to an external harness, so neither
+    # the agent nor the peers only it used ship in the stock lists.
     profiles = _alerts_profiles(mode)
-    assert "vss-agent" in profiles
-    assert "vss-va-mcp" in profiles
+    assert {"vss-agent", "vss-va-mcp", "phoenix"}.isdisjoint(profiles)
+    assert not any(profile.startswith("llm_") for profile in profiles)
 
 
 def test_host_cli_honors_explicit_legacy_mcp_delta() -> None:
@@ -138,16 +153,15 @@ def test_host_cli_honors_explicit_legacy_mcp_delta() -> None:
     assert profiles == ("alert-bridge", "vss-va-mcp")
 
 
-def test_base_no_harness_delta_removes_the_agent_and_its_peers() -> None:
+def test_stock_base_is_already_harness_only() -> None:
+    # base ships without the agent, phoenix (its trace sink) and the llm_* key (its
+    # LLM), so the host-CLI rules have nothing left to remove.
     foundation = _base_profiles()
     profiles = resolve_service_profiles(foundation, host_cli=True)
 
     validate_harness_only_delta(foundation, profiles)
-    removed = set(foundation) - set(profiles)
-    # The agent, phoenix (its trace sink) and the llm_* key (its LLM, with no other
-    # consumer left in base) leave together; everything else stays.
-    assert {"vss-agent", "phoenix"} <= removed
-    assert len(removed) == 3 and any(p.startswith("llm_") for p in removed)
+    assert profiles == foundation
+    assert {"vss-agent", "phoenix"}.isdisjoint(foundation)
     assert {
         "vss-ui",
         "vss-haproxy-ingress",
@@ -163,19 +177,22 @@ def test_base_no_harness_delta_removes_the_agent_and_its_peers() -> None:
 
 def test_llm_peer_stays_while_a_consumer_is_enabled() -> None:
     # lvs-server calls the LLM (LVS_LLM_*); alert-bridge does not (its URL rewriting
-    # keys on VLM_MODE), so an alerts build drops the NIM and an alerts+LVS build keeps it.
-    alerts = resolve_service_profiles(_alerts_profiles(), host_cli=True)
+    # keys on VLM_MODE). A Foundation that still carries the in-stack agent and its
+    # LLM (an industry profile, say) drops the NIM with the agent unless LVS stays.
+    llm_key = _llm_key(ALERTS_PROFILE)
+    legacy = (*_alerts_profiles(), "vss-agent", "phoenix", llm_key)
+    alerts = resolve_service_profiles(legacy, host_cli=True)
     assert not any(p.startswith("llm_") for p in alerts)
     with_lvs = resolve_service_profiles(
-        _alerts_profiles(), requested_profiles=("lvs-server",), host_cli=True
+        legacy, requested_profiles=("lvs-server",), host_cli=True
     )
-    assert any(p.startswith("llm_") for p in with_lvs)
+    assert llm_key in with_lvs
 
 
 def test_explicitly_requested_llm_peer_is_kept() -> None:
     # A harness pointed at the build's own NIM (route (a)) names the key.
     foundation = _base_profiles()
-    llm_key = next(p for p in foundation if p.startswith("llm_"))
+    llm_key = _llm_key(BASE_PROFILE)
     profiles = resolve_service_profiles(
         foundation, requested_profiles=(llm_key,), host_cli=True
     )
@@ -345,24 +362,22 @@ def test_base_harness_only_compose_keeps_foundation_services(tmp_path: Path) -> 
 
 
 @requires_docker_compose
-def test_stock_alerts_compose_includes_agent_mcp_tools(tmp_path: Path) -> None:
+def test_stock_alerts_compose_has_no_agent_or_va_mcp(tmp_path: Path) -> None:
     document = _compose_config(tmp_path, _alerts_profiles())
     services = set(document["services"])
-    assert {"vss-agent", "vss-va-mcp"} <= services
-    assert document["services"]["vss-va-mcp"]["command"][0:3] == [
-        "mcp",
-        "serve",
-        "--config_file",
-    ]
+    assert {"vss-agent", "vss-va-mcp", "phoenix"}.isdisjoint(services)
+    assert not any("nemotron" in name for name in services)
 
 
 @requires_docker_compose
 def test_nemoclaw_alerts_lvs_resolves_without_agent_or_va_mcp(
     tmp_path: Path,
 ) -> None:
+    # lvs-server needs the LLM, which the alerts Foundation no longer ships, so
+    # the build requests the llm_* key with it.
     profiles = resolve_service_profiles(
         _alerts_profiles(),
-        requested_profiles=("lvs-server",),
+        requested_profiles=("lvs-server", _llm_key(ALERTS_PROFILE)),
         host_cli=True,
     )
     document = _compose_config(tmp_path, profiles)
@@ -403,7 +418,13 @@ def test_explicit_legacy_mcp_selection_remains_available(tmp_path: Path) -> None
         requested_profiles=("vss-va-mcp",),
         host_cli=True,
     )
-    document = _compose_config(tmp_path, profiles)
+    # The alerts profile no longer ships a VA-MCP config, so a build that asks for
+    # the legacy server supplies one (the SOP report path stages its own).
+    document = _compose_config(
+        tmp_path,
+        profiles,
+        extra_env=(f"VSS_VA_MCP_CONFIG_FILE={WAREHOUSE_VA_MCP_CONFIG}",),
+    )
     services = set(document["services"])
 
     assert "vss-va-mcp" in services

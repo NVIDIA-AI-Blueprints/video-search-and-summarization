@@ -29,19 +29,17 @@ Authoritative source:
 `2d_cv`:
 
 ```text
-vss-behavior-analytics-alerts,nvstreamer-alerts,perception-alerts,kibana-init-container-alerts,vss-video-analytics-api,vss-va-mcp,vss-agent,alert-bridge,phoenix,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-vlm,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,llm_${LLM_MODE}_${LLM_NAME_SLUG}
+vss-behavior-analytics-alerts,nvstreamer-alerts,perception-alerts,kibana-init-container-alerts,vss-video-analytics-api,alert-bridge,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-vlm,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms
 ```
 
 `2d_vlm`:
 
 ```text
-nvstreamer-alerts,kibana-init-container-alerts,vss-video-analytics-api,vss-va-mcp,vss-agent,alert-bridge,phoenix,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-vlm,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,llm_${LLM_MODE}_${LLM_NAME_SLUG}
+nvstreamer-alerts,kibana-init-container-alerts,vss-video-analytics-api,alert-bridge,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-vlm,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms
 ```
 
-Stock modes keep `vss-va-mcp` because `vss-agent` still calls
-`video_analytics_mcp` from `incident_report_agent` and `rtvi_vlm_alert`. A
-NemoClaw or host-CLI delta removes both keys; SOP-report deltas that need MCP
-without the agent add `vss-va-mcp` explicitly (`services/sop.md`).
+Stock modes ship neither `vss-agent` nor `vss-va-mcp`. SOP-report deltas that
+need MCP add `vss-va-mcp` explicitly (`services/sop.md`).
 
 ## Capability owners present
 
@@ -53,10 +51,9 @@ without the agent add `vss-va-mcp` explicitly (`services/sop.md`).
 | RT-VLM | `rtvi-vlm` (both modes: `2d_cv` per-clip verification, `2d_vlm` real-time) |
 | ELK | `elasticsearch`, `elasticsearch-init-container`, `kafka`, `kafka-topic-init-container`, `redis`, `kibana`, `logstash`, `broker-health-check`, `kibana-init-container-alerts` |
 | VIOS | `nvstreamer-alerts`, `centralizedb`, `vst-ingress`, `sensor-ms`, `streamprocessing-ms` |
-| Agent/UI | `vss-agent`, `vss-ui`, `phoenix` |
+| UI | `vss-ui` |
 | Video-analytics MCP (required while stock agent configs use it) | `vss-va-mcp` |
 | Ingress | `vss-haproxy-ingress` |
-| LLM NIM | `llm_${LLM_MODE}_${LLM_NAME_SLUG}` |
 
 ## Profile-specific environment knobs
 
