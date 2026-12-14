@@ -78,9 +78,12 @@ COPY --chown=root:root --chmod=0555 services/agent/packages/vss_agents/src /src/
 # `--no-editable` below bakes it into .venv, so only .venv reaches the runtime
 # stage and this staging path never ships.
 COPY --chown=root:root --chmod=0444 libs/vss/pyproject.toml /src/libs/vss/pyproject.toml
-COPY --chown=root:root --chmod=0444 libs/vss/core/pyproject.toml /src/libs/vss/core/pyproject.toml
+# Besides pyproject.toml and src, hatchling reads each package's README.md and
+# LICENSE (project.readme / license-files), and the cli's hatch_build.py (the
+# metadata hook that pins nvidia-vss-core to the cli's own version).
+COPY --chown=root:root --chmod=0444 libs/vss/core/pyproject.toml libs/vss/core/README.md libs/vss/core/LICENSE /src/libs/vss/core/
 COPY --chown=root:root --chmod=0555 libs/vss/core/src /src/libs/vss/core/src
-COPY --chown=root:root --chmod=0444 libs/vss/cli/pyproject.toml /src/libs/vss/cli/pyproject.toml
+COPY --chown=root:root --chmod=0444 libs/vss/cli/pyproject.toml libs/vss/cli/README.md libs/vss/cli/LICENSE libs/vss/cli/hatch_build.py /src/libs/vss/cli/
 COPY --chown=root:root --chmod=0555 libs/vss/cli/src /src/libs/vss/cli/src
 COPY --chown=root:root --chmod=0444 services/agent/docker/cleanup_vulnerabilities.py /src/services/agent/cleanup_vulnerabilities.py
 
