@@ -40,6 +40,14 @@ global:
   vlmBaseUrl: ""
   llmName: "nvidia/nemotron-3.5-lightning-30b-a3b"
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
+  # Optional east-west routing through the HAProxy Ingress controller Service
+  # for L7 per-request load balancing across vss-rtvi-vlm replicas (when
+  # replicas > 1). Off by default; set enabled: true when scaling rtvi-vlm.
+  rtviInternalIngress:
+    enabled: false
+    rtviVlmPath: /rtvi-vlm
+    controllerService: "haproxy-kubernetes-ingress.haproxy-controller"
+    controllerPort: 80
 
 # Shared umbrella helm/services/nims — override gpuType here (see dev-profile-alerts/values.yaml for full nims.* defaults).
 nims:
@@ -74,6 +82,7 @@ vssIngress:
   vaMcpPort: 9901
   elasticsearchPort: 9200
   rtviCvPort: 9010
+  rtviVlmPort: 8000
   kibanaPort: 5601
   phoenixPort: 6006
   streamerPort: 31000

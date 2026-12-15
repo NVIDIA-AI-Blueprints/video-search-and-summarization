@@ -430,6 +430,36 @@ helm upgrade --install haproxy-kubernetes-ingress haproxytech/kubernetes-ingress
 
 **2. Install or upgrade this chart** with **`vssIngress.enabled: true`**, **`vssIngress.ingressClassName: haproxy`**, and **`global.externalHost`** set.
 
+**Optional — In-cluster L7 load balancing for `vss-rtvi-vlm` (`replicas > 1`):**
+
+By default (`global.rtviInternalIngress.enabled: false`), `vss-agent` calls `vss-rtvi-vlm:8000` directly over Kubernetes ClusterIP (L4). With HTTP keep-alive, L4 pins connections to a single pod. To enable L7 per-request load balancing across multiple `vss-rtvi-vlm` replicas through the cluster HAProxy Ingress controller:
+
+1. **Enable the HAProxy controller ClusterIP Service** (instead of `controller.service.enabled=false` above) and raise `timeout-client` so long VLM requests are not cut off at the 50s default:
+   ```bash
+   helm upgrade --install haproxy-kubernetes-ingress haproxytech/kubernetes-ingress \
+     --version 1.49.0 \
+     -n haproxy-controller --create-namespace \
+     --set controller.kind=DaemonSet \
+     --set controller.service.enabled=true \
+     --set controller.service.type=ClusterIP \
+     --set controller.daemonset.useHostPort=true \
+     --set controller.daemonset.hostPorts.http=80 \
+     --set controller.daemonset.hostPorts.https=443 \
+     --set controller.config.timeout-client=600s
+   ```
+   Confirm the Service exists:
+   ```bash
+   kubectl get svc -n haproxy-controller haproxy-kubernetes-ingress
+   ```
+2. **Enable east-west routing in this chart** (`values.yaml`, `values-verification.yaml`, or `--set`):
+   ```bash
+   --set global.rtviInternalIngress.enabled=true \
+   --set rtvi.vss-rtvi-vlm.service.loadBalance=roundrobin \
+   --set rtvi.vss-rtvi-vlm.ingressTimeoutServer=600s
+   ```
+   - `vss-agent` then targets `http://<controllerService>:<controllerPort>/rtvi-vlm` (defaults: `haproxy-kubernetes-ingress.haproxy-controller:80`, `/rtvi-vlm`). Override `global.rtviInternalIngress.controllerService` / `controllerPort` if HAProxy uses a different release name or namespace.
+   - The chart renders a dedicated east-west Ingress rule scoped to `host: <controllerService>` so `/rtvi-vlm` is not exposed on the external listener, and annotates the `vss-rtvi-vlm` Service with `haproxy.org/load-balance` (`roundrobin` or `leastconn`) and `haproxy.org/timeout-server`.
+
 **3. Optional — manual Ingress:** edit **`vss-ingress-example.yaml`** and **`vss-ingress-example-rewrites.yaml`** (**`RELEASE_NAME`**, **`NAMESPACE`**, **`EXTERNAL_HOST`**), then:
 
 ```bash
