@@ -80,6 +80,11 @@ service:
 # outlasts it.
 ingressTimeoutServer: ""
 
+# HAProxy load-balancing algorithm for this backend when traffic enters through
+# HAProxy Ingress (e.g. "roundrobin" or "leastconn"). Empty leaves the
+# controller default; inert on direct ClusterIP traffic.
+loadBalance: ""
+
 # Container identity, shared memory, and GPU defaults.
 securityContext:
   runAsUser: 1001

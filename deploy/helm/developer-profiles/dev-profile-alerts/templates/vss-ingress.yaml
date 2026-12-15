@@ -105,7 +105,7 @@
 {{- end }}
 {{- include "vss.ingress.assertBackends" (dict "backends" $b) }}
 {{- $rii := index ($global | default dict) "rtviInternalIngress" | default dict }}
-{{- $rtviRule := and (include $en (dict "vals" $rii "default" false)) (or (index $b "rtvi-cv") (index $b "rtvi-embed")) }}
+{{- $rtviRule := and (include $en (dict "vals" $rii "default" false)) (or (index $b "rtvi-cv") (index $b "rtvi-embed") (index $b "rtvi-vlm")) }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -147,7 +147,7 @@ spec:
     # external listener included -- which is why it is not rendered by default.
     - http:
         paths:
-          {{- include "vss.ingress.paths" (dict "backends" $b "only" (list "rtvi-cv" "rtvi-embed")) | nindent 10 }}
+          {{- include "vss.ingress.paths" (dict "backends" $b "only" (list "rtvi-cv" "rtvi-embed" "rtvi-vlm")) | nindent 10 }}
 {{- end }}
 {{- if $kibanaEnabled }}
     - host: {{ $kibanaHost }}

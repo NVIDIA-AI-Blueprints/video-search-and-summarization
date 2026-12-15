@@ -384,6 +384,110 @@ def check_examples(main_paths: dict[str, set]) -> list[str]:
     return fails
 
 
+def check_alerts_rtvi_vlm_internal_ingress(verbose: bool) -> list[str]:
+    """Verify dev-profile-alerts east-west routing and HAProxy annotations for rtvi-vlm."""
+    fails: list[str] = []
+    profile_dir = PROFILES_DIR / "dev-profile-alerts"
+    expected_url = "http://haproxy-kubernetes-ingress.haproxy-controller:80/rtvi-vlm"
+
+    def render_all(extra_args: list[str]) -> list[dict]:
+        cmd = [
+            "helm",
+            "template",
+            "vss",
+            str(profile_dir),
+            "--set",
+            f"global.externalHost={HOST}",
+            "--set",
+            "rtvi.vss-rtvi-vlm.enabled=true",
+            *extra_args,
+        ]
+        out = subprocess.check_output(cmd, text=True)
+        return [d for d in yaml.safe_load_all(out) if d]
+
+    # 1. Default (global.rtviInternalIngress.enabled=false): direct ClusterIP, no host-less rule.
+    default_docs = render_all([])
+    for doc in default_docs:
+        kind = doc.get("kind")
+        name = doc.get("metadata", {}).get("name")
+        if kind == "Ingress":
+            hostless = [r for r in doc["spec"]["rules"] if "host" not in r]
+            if hostless:
+                fails.append("dev-profile-alerts: renders host-less rule when rtviInternalIngress is off")
+        elif kind == "Service" and name == "vss-rtvi-vlm":
+            ann = doc.get("metadata", {}).get("annotations") or {}
+            if "haproxy.org/load-balance" in ann:
+                fails.append("dev-profile-alerts: vss-rtvi-vlm Service sets load-balance by default")
+        elif kind in ("Deployment", "StatefulSet") and name in ("vss-alert-bridge", "vss-agent"):
+            envs = {
+                e["name"]: e.get("value")
+                for c in doc["spec"]["template"]["spec"]["containers"]
+                for e in (c.get("env") or [])
+            }
+            if envs.get("VLM_BASE_URL") != "http://vss-rtvi-vlm:8000":
+                fails.append(
+                    f"dev-profile-alerts: {name} default VLM_BASE_URL={envs.get('VLM_BASE_URL')!r} "
+                    f"(expected 'http://vss-rtvi-vlm:8000')"
+                )
+
+    # 2. Enabled (global.rtviInternalIngress.enabled=true + Service annotations):
+    enabled_docs = render_all([
+        "--set", "global.rtviInternalIngress.enabled=true",
+        "--set", "rtvi.vss-rtvi-vlm.loadBalance=roundrobin",
+        "--set", "rtvi.vss-rtvi-vlm.ingressTimeoutServer=300s",
+    ])
+    saw_hostless_vlm = False
+    saw_vlm_svc = False
+    saw_bridge = False
+    saw_agent = False
+    for doc in enabled_docs:
+        kind = doc.get("kind")
+        name = doc.get("metadata", {}).get("name")
+        if kind == "Ingress":
+            for rule in doc["spec"]["rules"]:
+                if "host" not in rule:
+                    paths = {p["path"]: p["backend"]["service"] for p in rule["http"]["paths"]}
+                    stray = set(paths) - (EAST_WEST | {"/rtvi-vlm"})
+                    if stray:
+                        fails.append(f"dev-profile-alerts: host-less rule carries stray paths {sorted(stray)}")
+                    if "/rtvi-vlm" in paths and paths["/rtvi-vlm"]["name"] == "vss-rtvi-vlm":
+                        saw_hostless_vlm = True
+        elif kind == "Service" and name == "vss-rtvi-vlm":
+            saw_vlm_svc = True
+            ann = doc.get("metadata", {}).get("annotations") or {}
+            if ann.get("haproxy.org/load-balance") != "roundrobin":
+                fails.append(f"dev-profile-alerts: vss-rtvi-vlm load-balance={ann.get('haproxy.org/load-balance')!r}")
+            if ann.get("haproxy.org/timeout-server") != "300s":
+                fails.append(f"dev-profile-alerts: vss-rtvi-vlm timeout-server={ann.get('haproxy.org/timeout-server')!r}")
+        elif kind in ("Deployment", "StatefulSet") and name in ("vss-alert-bridge", "vss-agent"):
+            envs = {
+                e["name"]: e.get("value")
+                for c in doc["spec"]["template"]["spec"]["containers"]
+                for e in (c.get("env") or [])
+            }
+            if name == "vss-alert-bridge":
+                saw_bridge = True
+            else:
+                saw_agent = True
+            if envs.get("VLM_BASE_URL") != expected_url:
+                fails.append(
+                    f"dev-profile-alerts: {name} VLM_BASE_URL={envs.get('VLM_BASE_URL')!r} "
+                    f"(expected {expected_url!r})"
+                )
+
+    if not saw_hostless_vlm:
+        fails.append("dev-profile-alerts: rtviInternalIngress enabled but /rtvi-vlm missing from host-less rule")
+    if not saw_vlm_svc:
+        fails.append("dev-profile-alerts: Service/vss-rtvi-vlm not rendered")
+    if not saw_bridge:
+        fails.append("dev-profile-alerts: vss-alert-bridge not rendered")
+    if not saw_agent:
+        fails.append("dev-profile-alerts: vss-agent not rendered")
+    if verbose and not fails:
+        print("\ndev-profile-alerts rtvi-vlm internal ingress check passed")
+    return fails
+
+
 def main() -> int:
     verbose = "--verbose" in sys.argv
     rows = canonical_table()
@@ -396,6 +500,7 @@ def main() -> int:
 
     failures += check_disabled(verbose)
     failures += check_examples(main_paths)
+    failures += check_alerts_rtvi_vlm_internal_ingress(verbose)
 
     for profile in WAREHOUSE_PROFILES:
         failures += check_warehouse_profile(profile, rows, verbose)

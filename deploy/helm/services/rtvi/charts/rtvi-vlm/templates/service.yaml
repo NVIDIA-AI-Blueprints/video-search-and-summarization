@@ -21,13 +21,18 @@ metadata:
   labels:
     app.kubernetes.io/name: vss-rtvi-vlm
     app.kubernetes.io/instance: {{ .Release.Name }}
-  {{- /* Server-side timeout for this backend when it is published through an
-         ingress. Set here rather than on the Ingress so a long call to this
-         service does not raise the ceiling for every other route sharing the
-         origin. Empty leaves the controller default. */}}
-  {{- with .Values.ingressTimeoutServer }}
+  {{- /* Server-side timeout and load-balancing algorithm for this backend when
+         it is published through an ingress. Set here rather than on the Ingress
+         so they apply only to this backend. Empty leaves the controller
+         default. */}}
+  {{- if or .Values.ingressTimeoutServer .Values.loadBalance }}
   annotations:
+    {{- with .Values.ingressTimeoutServer }}
     haproxy.org/timeout-server: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.loadBalance }}
+    haproxy.org/load-balance: {{ . | quote }}
+    {{- end }}
   {{- end }}
 spec:
   type: {{ .Values.service.type }}

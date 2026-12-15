@@ -60,6 +60,15 @@ global:
   vios:
     useSdrc: true
     maxDevicesSupported: 100
+  # Optional east-west routing through the HAProxy Ingress controller Service
+  # for L7 per-request load balancing across vss-rtvi-vlm replicas (when
+  # replicas > 1). Off by default so installs without a controller ClusterIP
+  # Service continue to reach vss-rtvi-vlm:8000 directly.
+  rtviInternalIngress:
+    enabled: false
+    rtviVlmPath: /rtvi-vlm
+    controllerService: "haproxy-kubernetes-ingress.haproxy-controller"
+    controllerPort: 80
 
 # External access: set global.externalScheme / externalHost / externalPort in your values file (no separate externalAccess.baseUrl).
 
@@ -293,7 +302,7 @@ agent:
       - name: VIDEO_ANALYSIS_MCP_URL
         value: '{{- if (trim (.Values.videoAnalysisMcpUrl | default "")) }}{{ trim .Values.videoAnalysisMcpUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $host := ternary (printf "%s-vss-va-mcp" .Release.Name) "vss-va-mcp" $pfx }}{{- printf "http://%s:9901" $host -}}{{- end }}'
       - name: RTVI_VLM_BASE_URL
-        value: '{{- if (trim (.Values.rtviVlmBaseUrl | default "")) }}{{ trim .Values.rtviVlmBaseUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.rtviVlmServiceName | default "vss-rtvi-vlm") }}{{- printf "http://%s:8000" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}'
+        value: '{{- if (trim (.Values.rtviVlmBaseUrl | default "")) }}{{ trim .Values.rtviVlmBaseUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $rii := (index $g "rtviInternalIngress") | default dict }}{{- if $rii.enabled }}{{- $svc := default "haproxy-kubernetes-ingress.haproxy-controller" $rii.controllerService }}{{- $port := $rii.controllerPort | default 80 }}{{- $path := default "/rtvi-vlm" $rii.rtviVlmPath }}{{- printf "http://%s:%v%s" $svc $port $path -}}{{- else }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.rtviVlmServiceName | default "vss-rtvi-vlm") }}{{- printf "http://%s:8000" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}{{- end }}'
       - name: ALERT_BRIDGE_URL
         value: '{{- if (trim (.Values.alertBridgeUrl | default "")) }}{{ trim .Values.alertBridgeUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.alertBridgeServiceName | default "vss-alert-bridge") }}{{- printf "http://%s:9080" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}'
       - name: NVIDIA_API_KEY
@@ -320,7 +329,7 @@ agent:
       - name: LLM_BASE_URL
         value: '{{- $g := .Values.global | default dict }}{{- $llm := (default "" (coalesce .Values.llmBaseUrl (index $g "llmBaseUrl"))) | toString | trim }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $def := ternary (printf "http://%s-nemotron-35-lightning-30b-a3b:8000" .Release.Name) "http://nemotron-35-lightning-30b-a3b:8000" $pfx }}{{- if $llm }}{{ $llm }}{{- else }}{{ $def }}{{- end }}'
       - name: VLM_BASE_URL
-        value: '{{- if (trim (.Values.rtviVlmBaseUrl | default "")) }}{{ trim .Values.rtviVlmBaseUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.rtviVlmServiceName | default "vss-rtvi-vlm") }}{{- printf "http://%s:8000" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}'
+        value: '{{- if (trim (.Values.rtviVlmBaseUrl | default "")) }}{{ trim .Values.rtviVlmBaseUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $rii := (index $g "rtviInternalIngress") | default dict }}{{- if $rii.enabled }}{{- $svc := default "haproxy-kubernetes-ingress.haproxy-controller" $rii.controllerService }}{{- $port := $rii.controllerPort | default 80 }}{{- $path := default "/rtvi-vlm" $rii.rtviVlmPath }}{{- printf "http://%s:%v%s" $svc $port $path -}}{{- else }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.rtviVlmServiceName | default "vss-rtvi-vlm") }}{{- printf "http://%s:8000" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}{{- end }}'
       - name: VST_EXTERNAL_URL
         value: '{{- $g := .Values.global | default dict }}{{- $eh := index $g "externalHost" | default "" | trim }}{{- $es := index $g "externalScheme" | default "http" }}{{- $ep := index $g "externalPort" | default "" | trim }}{{- $globalBase := ternary (ternary (printf "%s://%s:%s" $es $eh $ep) (printf "%s://%s" $es $eh) (ne $ep "")) "" (ne $eh "") }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $vssAgentHttp := ternary (printf "http://%s-vss-agent:8000" .Release.Name) "http://vss-agent:8000" $pfx }}{{ coalesce .Values.vssAgentExternalUrl .Values.vstExternalUrl $globalBase $vssAgentHttp }}'
       - name: VST_INTERNAL_URL
@@ -389,7 +398,7 @@ vss-alert-bridge:
   # Redis removed: Alert MS keeps dedup/filter state in-process and durable
   # state (verdict protection, alert configs) in Elasticsearch.
   elasticHosts: ""
-  vlmBaseUrl: '{{- if (trim (.Values.rtviVlmBaseUrl | default "")) }}{{ trim .Values.rtviVlmBaseUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.rtviVlmServiceName | default "vss-rtvi-vlm") }}{{- printf "http://%s:8000" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}'
+  vlmBaseUrl: '{{- if (trim (.Values.rtviVlmBaseUrl | default "")) }}{{ trim .Values.rtviVlmBaseUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $rii := (index $g "rtviInternalIngress") | default dict }}{{- if $rii.enabled }}{{- $svc := default "haproxy-kubernetes-ingress.haproxy-controller" $rii.controllerService }}{{- $port := $rii.controllerPort | default 80 }}{{- $path := default "/rtvi-vlm" $rii.rtviVlmPath }}{{- printf "http://%s:%v%s" $svc $port $path -}}{{- else }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $svc := trim (.Values.rtviVlmServiceName | default "vss-rtvi-vlm") }}{{- printf "http://%s:8000" (ternary (printf "%s-%s" .Release.Name $svc) $svc $pfx) -}}{{- end }}{{- end }}'
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
   vstBaseUrl: ""
   alertReviewMediaBaseDir: ""
