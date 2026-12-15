@@ -2996,14 +2996,14 @@ class TestDenseCaptionCacheSpanLifecycle:
         provider.add_span_processor(SimpleSpanProcessor(exporter))
         return provider.get_tracer(__name__), exporter
 
-    def _trigger_with_cached_chunks(self, tmp_path, monkeypatch, cached_chunks):
+    def _trigger_with_cached_chunks(self, tmp_path, monkeypatch, cached_chunks, flag="true"):
         import via_stream_handler as vsh
         from via_stream_handler import RequestInfo, ViaStreamHandler
 
         tracer, exporter = self._memory_tracer()
         monkeypatch.setattr(vsh, "is_tracing_enabled", lambda: True)
         monkeypatch.setattr(vsh, "get_tracer", lambda: tracer)
-        monkeypatch.setenv("ENABLE_DENSE_CAPTION", "true")
+        monkeypatch.setenv("ENABLE_DENSE_CAPTION", flag)
         monkeypatch.setenv("VIA_LOG_DIR", str(tmp_path))
 
         req_info = RequestInfo()
@@ -3016,6 +3016,11 @@ class TestDenseCaptionCacheSpanLifecycle:
 
         handler = ViaStreamHandler.__new__(ViaStreamHandler)
         handler._on_vlm_chunk_response = MagicMock()
+        # Only reached when the cache is skipped: fail the live RTVI query early.
+        handler._vlm_pipeline = MagicMock()
+        handler._vlm_pipeline.get_models_info.side_effect = RuntimeError("no RTVI")
+        handler._metrics = MagicMock()
+        handler._process_output = MagicMock()
         handler._trigger_query(req_info)
         return handler, exporter
 
@@ -3039,3 +3044,12 @@ class TestDenseCaptionCacheSpanLifecycle:
         # here, so nothing should have closed them: _trigger_query closing
         # them itself would truncate the trace.
         assert len(exporter.get_finished_spans()) == 0
+
+    @pytest.mark.parametrize("flag", ["false", "False", "0", ""])
+    def test_disabled_flag_does_not_replay_the_cache(self, tmp_path, monkeypatch, flag):
+        handler, _exporter = self._trigger_with_cached_chunks(
+            tmp_path, monkeypatch, ["chunk-a"], flag=flag
+        )
+
+        handler._on_vlm_chunk_response.assert_not_called()
+        handler._vlm_pipeline.get_models_info.assert_called_once()
