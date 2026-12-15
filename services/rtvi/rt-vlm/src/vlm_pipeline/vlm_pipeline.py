@@ -132,6 +132,13 @@ def _validate_native_streaming_worker_count(num_vlm_procs: int) -> None:
         )
 
 
+def _validate_streaming_nim_worker_count(num_vlm_procs: int) -> None:
+    if _parse_bool_env("VIA_VLM_STREAMING_NIM_ENABLED") and num_vlm_procs != 1:
+        raise ValueError(
+            "NIM Streaming VLM requires exactly one VLM process so frame updates stay ordered"
+        )
+
+
 def _fast_image_asset_chunk_decode_enabled() -> bool:
     return os.environ.get(FAST_IMAGE_ASSET_CHUNK_DECODE_ENV, "false").strip().lower() in (
         "1",
@@ -430,6 +437,14 @@ def _fselect_emits_empty_static_chunks() -> bool:
         return int(raw) == 0
     except ValueError:
         return False
+
+
+def _fit_nim_live_frame(query: VlmQuery, model_type: VlmModelType) -> bool:
+    return (
+        model_type == VlmModelType.OPENAI_COMPATIBLE
+        and query.inference_mode == "streaming_vlm"
+        and _parse_bool_env("VIA_VLM_STREAMING_NIM_ENABLED", False)
+    )
 
 
 class DecoderProcess(ProcessBase):
@@ -1025,6 +1040,7 @@ class DecoderProcess(ProcessBase):
             enable_jpeg_output=self._enable_jpeg_tensors,
             data_type_int8=self._data_type_int8,
             audio_support=self._enable_audio,
+            fit_live_frame=_fit_nim_live_frame(vlm_query, self._vlm_model_type),
         )
 
         with self._live_stream_handle_info_lock:
@@ -1289,10 +1305,12 @@ class VlmProcess(ProcessBase):
         self._streaming_vlm_sessions = {}
         self._streaming_vlm_failed_closes = {}
         self._closed_streaming_vlm_streams = {}
+        self._streaming_vlm_close_threads = {}
 
     def _initialize(self):
         # Thread locks belong to the child, not the pickled spawn state.
         self._streaming_vlm_lock = Lock()
+        self._streaming_vlm_close_stop = Event()
         # Determine the class path to use
         class_path = get_model_class_path(
             self._vlm_model_type, self._model_path, self._model_implementation_path
@@ -1359,18 +1377,13 @@ class VlmProcess(ProcessBase):
                 ]
                 failed_closes = getattr(self, "_streaming_vlm_failed_closes", {})
                 self._streaming_vlm_failed_closes = failed_closes
-                for failed_id, (key, session) in tuple(failed_closes.items()):
+                for _failed_id, (key, session) in tuple(failed_closes.items()):
                     if key[0] == stream_id and (
                         request_id is None or key[1] == request_id
                     ):
                         sessions.append((key, session))
-                        failed_closes.pop(failed_id)
             for key, session in sessions:
-                Thread(
-                    target=self._close_streaming_vlm_session,
-                    args=(stream_id, session, key),
-                    daemon=True,
-                ).start()
+                self._start_streaming_vlm_close(stream_id, session, key)
             return None
         if command == "open-streaming-vlm-session":
             stream_id = kwargs["stream_id"]
@@ -1380,44 +1393,82 @@ class VlmProcess(ProcessBase):
                     self._closed_streaming_vlm_streams.pop((stream_id, kwargs["request_id"]), None)
             return None
 
-    def _close_streaming_vlm_session(self, stream_id, session, session_key=None):
-        for attempt in range(3):
+    def _start_streaming_vlm_close(self, stream_id, session, session_key):
+        close_id = id(session)
+        with self._streaming_vlm_lock:
+            if close_id in self._streaming_vlm_close_threads:
+                return
+            # Track the session before starting the worker so shutdown can always drain it.
+            self._streaming_vlm_failed_closes[close_id] = (session_key, session)
+            thread = Thread(
+                target=self._close_streaming_vlm_session,
+                args=(stream_id, session, session_key),
+                daemon=True,
+            )
+            self._streaming_vlm_close_threads[close_id] = thread
+        thread.start()
+
+    def _close_streaming_vlm_session(self, stream_id, session, session_key):
+        close_id = id(session)
+        attempt = 0
+        delay = 0.1
+        closed = False
+        try:
+            while not self._streaming_vlm_close_stop.is_set():
+                attempt += 1
+                try:
+                    self._model.end_streaming_vlm_session(stream_id, session)
+                    closed = True
+                    return
+                except Exception:
+                    with self._streaming_vlm_lock:
+                        self._streaming_vlm_failed_closes[close_id] = (session_key, session)
+                    if attempt in (1, 3) or attempt % 12 == 0:
+                        logger.warning(
+                            "Failed to close Streaming VLM session for stream %s; retrying",
+                            stream_id,
+                            exc_info=attempt >= 3,
+                        )
+                    # Native close already has its own asynchronous engine shutdown.
+                    if attempt >= 3 and self._vlm_model_type != VlmModelType.OPENAI_COMPATIBLE:
+                        return
+                    if self._streaming_vlm_close_stop.wait(delay):
+                        return
+                    delay = min(delay * 2, 5.0)
+        finally:
+            with self._streaming_vlm_lock:
+                if closed:
+                    self._streaming_vlm_failed_closes.pop(close_id, None)
+                self._streaming_vlm_close_threads.pop(close_id, None)
+
+    def _deinitialize(self):
+        command_thread = getattr(self, "_cmd_handler_thread", None)
+        if command_thread is not None:
+            command_thread.join()
+        self._streaming_vlm_close_stop.set()
+        with self._streaming_vlm_lock:
+            close_threads = tuple(self._streaming_vlm_close_threads.values())
+        for thread in close_threads:
+            thread.join(timeout=31)
+        with self._streaming_vlm_lock:
+            sessions = tuple(self._streaming_vlm_sessions.items()) + tuple(
+                self._streaming_vlm_failed_closes.values()
+            )
+            self._streaming_vlm_sessions.clear()
+            self._streaming_vlm_failed_closes.clear()
+        seen = set()
+        for (stream_id, _request_id), session in sessions:
+            if id(session) in seen:
+                continue
+            seen.add(id(session))
             try:
                 self._model.end_streaming_vlm_session(stream_id, session)
-                return
             except Exception:
-                if attempt < 2:
-                    logger.warning(
-                        "Failed to close Streaming VLM session for stream %s; retrying",
-                        stream_id,
-                    )
-                    time.sleep(0.1)
-                    continue
-                if session_key is not None:
-                    with self._streaming_vlm_lock:
-                        current = self._streaming_vlm_sessions.setdefault(
-                            session_key, session
-                        )
-                        if current is not session:
-                            failed_closes = getattr(
-                                self, "_streaming_vlm_failed_closes", {}
-                            )
-                            self._streaming_vlm_failed_closes = failed_closes
-                            failed_closes[id(session)] = (session_key, session)
                 logger.warning(
-                    "Failed to close Streaming VLM session for stream %s",
+                    "Failed to close Streaming VLM session for stream %s during shutdown",
                     stream_id,
                     exc_info=True,
                 )
-
-    def _deinitialize(self):
-        sessions = tuple(self._streaming_vlm_sessions.items()) + tuple(
-            getattr(self, "_streaming_vlm_failed_closes", {}).values()
-        )
-        for (stream_id, _request_id), session in sessions:
-            self._close_streaming_vlm_session(stream_id, session)
-        self._streaming_vlm_sessions.clear()
-        getattr(self, "_streaming_vlm_failed_closes", {}).clear()
         self._model = None
 
     def _supports_batching(self):
@@ -1629,11 +1680,7 @@ class VlmProcess(ProcessBase):
                         session_key, candidate
                     )
                 if session is not candidate:
-                    Thread(
-                        target=self._close_streaming_vlm_session,
-                        args=(stream_id, candidate),
-                        daemon=True,
-                    ).start()
+                    self._start_streaming_vlm_close(stream_id, candidate, session_key)
                     if closed:
                         return {}
             vlm_output_batch = ctx.generate_streaming_vlm_step(
@@ -2254,6 +2301,7 @@ class VlmPipeline:
             logger.info(f"GPUs per VLM instance: {self._num_gpus_per_vlm_proc}")
 
         _validate_native_streaming_worker_count(self._num_vlm_procs)
+        _validate_streaming_nim_worker_count(self._num_vlm_procs)
         logger.info(f"num_vlm_procs set to {self._num_vlm_procs}")
 
         # Create the ASR processes
@@ -2817,6 +2865,7 @@ class VlmPipeline:
             int(vlm_query.vlm_input_width or 0),
             int(vlm_query.vlm_input_height or 0),
             bool(vlm_query.enable_audio or False),
+            _fit_nim_live_frame(vlm_query, self._args.vlm_model_type),
         )
 
     def add_live_stream(

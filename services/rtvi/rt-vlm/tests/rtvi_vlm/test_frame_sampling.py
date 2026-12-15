@@ -26,6 +26,7 @@ from vlm_pipeline.video_file_frame_getter import (
     DefaultFrameSelector,
     FrameSelectorData,
     VideoFileFrameGetter,
+    _fit_frame_size,
 )
 
 
@@ -178,3 +179,19 @@ def test_live_chunk_ntp_covers_delivered_media(
     assert len(reported[0][2]) == expected_audio_frames
     assert chunk.end_ntp == expected_end
     assert chunk.end_ntp_float == (1_727_514_010.0 if audio_mode else 1_727_514_009.0)
+
+
+
+@pytest.mark.parametrize(
+    "source,bounds,sar,expected",
+    [
+        ((1920, 1080), (512, 288), (1, 1), (512, 288)),
+        ((1080, 1920), (512, 288), (1, 1), (162, 288)),
+        ((320, 240), (512, 288), (1, 1), (320, 240)),
+        ((720, 576), (512, 288), (16, 15), (384, 288)),
+        ((1920, 1080), (512, 0), (1, 1), (512, 288)),
+        ((640, 360), (0, 0), (1, 1), (640, 360)),
+    ],
+)
+def test_live_stream_frame_size_preserves_aspect_ratio(source, bounds, sar, expected):
+    assert _fit_frame_size(*source, *bounds, sar) == expected

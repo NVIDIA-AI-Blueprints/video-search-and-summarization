@@ -66,6 +66,50 @@ def _make_fake_live_asset(stream_handler, key: str):
     return asset
 
 
+
+@pytest.mark.no_gpu
+def test_disconnected_subscriber_waits_for_active_stop_owner(stream_handler):
+    asset = _make_fake_live_asset(stream_handler, "shared-rtsp")
+    first = next(iter(stream_handler._request_info_map.values()))
+    second = RequestInfo()
+    second.is_live = True
+    second.status = RequestInfo.Status.PROCESSING
+    second.assets = [asset]
+    stream_handler._request_info_map[second.request_id] = second
+    draining = threading.Event()
+    release = threading.Event()
+
+    def remove_subscriber(*_):
+        draining.set()
+        assert release.wait(timeout=3)
+
+    stream_handler._vlm_pipeline.remove_live_stream_subscriber = MagicMock(
+        side_effect=remove_subscriber
+    )
+    stream_handler._vlm_pipeline.remove_live_stream = MagicMock(return_value=None)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        owner = executor.submit(stream_handler.remove_rtsp_stream_request, asset, first.request_id)
+        try:
+            assert draining.wait(timeout=2)
+            disconnect = executor.submit(
+                stream_handler.remove_rtsp_stream_request,
+                asset,
+                second.request_id,
+                wait_for_stop=True,
+            )
+            assert not disconnect.done()
+            with pytest.raises(ServiceException) as error:
+                stream_handler.remove_rtsp_stream_request(asset, second.request_id)
+            assert error.value.status_code == 409
+        finally:
+            release.set()
+        owner.result(timeout=2)
+        disconnect.result(timeout=2)
+    assert first.request_id not in stream_handler._request_info_map
+    assert second.request_id not in stream_handler._request_info_map
+    stream_handler._vlm_pipeline.remove_live_stream.assert_called_once()
+
 @pytest.mark.no_gpu
 def test_delete_latency_histogram_is_registered(stream_handler):
     """Metrics class must expose a _delete_latency histogram."""
