@@ -259,16 +259,22 @@ def check_profile(profile: str, rows: list[dict], verbose: bool) -> list[str]:
     # Host the controller answers.
     if EAST_WEST & mounted_paths(ingresses):
         with_rii = render(profile, ["--set", "global.rtviInternalIngress.enabled=true"])
-        hostless = [r for i in with_rii for r in i["spec"]["rules"] if "host" not in r]
-        if not hostless:
+        east_west_rules = [
+            r
+            for i in with_rii
+            for r in i["spec"]["rules"]
+            if "host" not in r or r["host"] == "haproxy-kubernetes-ingress.haproxy-controller"
+        ]
+        if not east_west_rules:
             fails.append(
-                f"{profile}: rtviInternalIngress enabled but no host-less rule rendered, "
+                f"{profile}: rtviInternalIngress enabled but no east-west rule rendered, "
                 f"so the agent's in-cluster RTVI calls match nothing"
             )
-        for rule in hostless:
-            stray = {p["path"] for p in rule["http"]["paths"]} - EAST_WEST
+        allowed_east_west = EAST_WEST | {"/rtvi-vlm"}
+        for rule in east_west_rules:
+            stray = {p["path"] for p in rule["http"]["paths"]} - allowed_east_west
             if stray:
-                fails.append(f"{profile}: host-less rule carries {sorted(stray)}")
+                fails.append(f"{profile}: east-west rule carries {sorted(stray)}")
 
     return fails
 
@@ -436,7 +442,8 @@ def check_alerts_rtvi_vlm_internal_ingress(verbose: bool) -> list[str]:
         "--set", "rtvi.vss-rtvi-vlm.loadBalance=roundrobin",
         "--set", "rtvi.vss-rtvi-vlm.ingressTimeoutServer=300s",
     ])
-    saw_hostless_vlm = False
+    expected_host = "haproxy-kubernetes-ingress.haproxy-controller"
+    saw_internal_vlm = False
     saw_vlm_svc = False
     saw_bridge = False
     saw_agent = False
@@ -446,12 +453,14 @@ def check_alerts_rtvi_vlm_internal_ingress(verbose: bool) -> list[str]:
         if kind == "Ingress":
             for rule in doc["spec"]["rules"]:
                 if "host" not in rule:
+                    fails.append("dev-profile-alerts: east-west rule must use named internal host, not host-less")
+                elif rule["host"] == expected_host:
                     paths = {p["path"]: p["backend"]["service"] for p in rule["http"]["paths"]}
                     stray = set(paths) - (EAST_WEST | {"/rtvi-vlm"})
                     if stray:
-                        fails.append(f"dev-profile-alerts: host-less rule carries stray paths {sorted(stray)}")
+                        fails.append(f"dev-profile-alerts: internal host rule carries stray paths {sorted(stray)}")
                     if "/rtvi-vlm" in paths and paths["/rtvi-vlm"]["name"] == "vss-rtvi-vlm":
-                        saw_hostless_vlm = True
+                        saw_internal_vlm = True
         elif kind == "Service" and name == "vss-rtvi-vlm":
             saw_vlm_svc = True
             ann = doc.get("metadata", {}).get("annotations") or {}
@@ -475,8 +484,8 @@ def check_alerts_rtvi_vlm_internal_ingress(verbose: bool) -> list[str]:
                     f"(expected {expected_url!r})"
                 )
 
-    if not saw_hostless_vlm:
-        fails.append("dev-profile-alerts: rtviInternalIngress enabled but /rtvi-vlm missing from host-less rule")
+    if not saw_internal_vlm:
+        fails.append(f"dev-profile-alerts: rtviInternalIngress enabled but /rtvi-vlm missing from host {expected_host}")
     if not saw_vlm_svc:
         fails.append("dev-profile-alerts: Service/vss-rtvi-vlm not rendered")
     if not saw_bridge:

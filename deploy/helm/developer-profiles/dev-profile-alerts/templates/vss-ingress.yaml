@@ -139,13 +139,11 @@ spec:
           {{- include "vss.ingress.paths" (dict "backends" $b) | nindent 10 }}
 {{- if $rtviRule }}
     # East-west rule for global.rtviInternalIngress, off unless that is enabled.
-    # Host-less so it matches whatever Host an in-cluster caller sends: the
-    # agent reaches RT-CV / RT-Embed through the ingress controller Service to
-    # get stick-table stream affinity, and that request carries the
-    # controller Service name as its Host, not the public one above. Note a
-    # host-less rule answers on every Host that reaches the controller, its
-    # external listener included -- which is why it is not rendered by default.
-    - http:
+    # Scoped to the controller Service host so in-cluster callers
+    # (http://<controllerService>:<controllerPort>/rtvi-vlm) match this rule
+    # without exposing a host-less wildcard on external listeners.
+    - host: {{ index $rii "controllerService" | default "haproxy-kubernetes-ingress.haproxy-controller" }}
+      http:
         paths:
           {{- include "vss.ingress.paths" (dict "backends" $b "only" (list "rtvi-cv" "rtvi-embed" "rtvi-vlm")) | nindent 10 }}
 {{- end }}
