@@ -22,6 +22,7 @@ api_models/live_stream.py
 api_models/models.py
 api_models/nim_compat.py
 common/chunk_info.py
+common/frame_evidence.py
 common/health_status.py
 common/logger.py
 common/relay.py
