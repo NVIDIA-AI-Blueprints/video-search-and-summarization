@@ -954,6 +954,8 @@ jobs:
             numpy \
             pillow \
             pydantic \
+            httpx==0.28.1 \
+            langchain-openai==0.3.29 \
             pytest
 
       # --noconftest: tests/conftest.py imports prometheus_client,
@@ -969,6 +971,7 @@ jobs:
             tests/model/vllm_compatible/test_input_error_handling.py \
             tests/rtvi_vlm/test_vlm_thor_runtime.py \
             tests/test_sbsa_decoder_bridge.py \
+            tests/test_relay_headers.py \
             -v
 
       - name: Run rt-embed unit tests
