@@ -972,6 +972,7 @@ jobs:
             tests/rtvi_vlm/test_vlm_thor_runtime.py \
             tests/test_sbsa_decoder_bridge.py \
             tests/test_relay_headers.py \
+            tests/test_frame_recording.py \
             -v
 
       - name: Run rt-embed unit tests
