@@ -39,6 +39,7 @@ def build_result(
     release: str = "",
     passed: int | None = None,
     failed: int | None = None,
+    execution_outcome: str | None = None,
 ) -> dict[str, Any]:
     now = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     total = len(test_cases)
@@ -80,6 +81,8 @@ def build_result(
         },
         "test_cases": test_cases,
     }
+    if execution_outcome is not None:
+        result["metadata"]["execution_outcome"] = execution_outcome
     VSSBenchmarkResult.model_validate(result)
     return result
 
@@ -117,6 +120,7 @@ def build_and_save(
     release: str = "",
     passed: int | None = None,
     failed: int | None = None,
+    execution_outcome: str | None = None,
 ) -> Path:
     path = Path(output_path)
     resolved_run_id = run_id or generate_run_id(service, config_id)
@@ -136,6 +140,7 @@ def build_and_save(
         release=release,
         passed=passed,
         failed=failed,
+        execution_outcome=execution_outcome,
     )
     _atomic_json_write(path, result)
     return path

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -75,6 +75,8 @@ class BenchmarkMetadata(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     benchmark_name: str = ""
     benchmark_mode: str = ""
+    # Independent of KPI/test pass counts. Absent on historical reports.
+    execution_outcome: Literal["completed", "error", "timeout"] | None = None
 
 
 class BenchmarkSummary(BaseModel):

@@ -64,6 +64,25 @@ BENCHMARK_REGISTRY = {
 BENCHMARK_TEST_FAILURE_EXIT_CODE = 3
 
 
+def _execution_outcome(execution_results: Dict) -> str:
+    """Distinguish incomplete/errored execution from a completed KPI evaluation."""
+    cases = execution_results.get("test_cases", [])
+    if (
+        not cases or execution_results.get("cleanup_failed")
+        or execution_results.get("report_generation_failed")
+    ):
+        return "error"
+    for case in cases:
+        error = case.get("error")
+        kpi_only = isinstance(error, dict) and error.get("stage") == "kpi_validation"
+        if (
+            (error and not kpi_only) or case.get("resource_bound")
+            or case.get("fixed_load_latency_complete") is False
+        ):
+            return "error"
+    return "completed"
+
+
 def _native_test_case_passed(test_case: Dict, benchmark_mode: str) -> bool:
     """Mirror the benchmark implementations' existing test-case pass criteria."""
     passed = bool(test_case.get("success", False))
@@ -455,6 +474,7 @@ def run_single_scenario(
                         release=(global_config.get("release") or "").strip(),
                         passed=passed,
                         failed=failed,
+                        execution_outcome=_execution_outcome(execution_results),
                     )
                     logger.info("VSS result JSON: %s", json_path)
                     if getattr(args, "upload", False):

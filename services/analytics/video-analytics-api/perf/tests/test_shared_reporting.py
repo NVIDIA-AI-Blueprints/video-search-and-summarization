@@ -126,3 +126,33 @@ def test_core_writes_failed_kpi_report_for_central_publication(tmp_path: Path) -
     assert result["metadata"]["run_info"]["release"] == "3.4.0"
     assert result["summary"]["overall_status"] == "FAIL"
     assert result["test_cases"][0]["metrics"]["latency"]["p99_s"] == 0.124
+
+
+def test_execution_outcome_preserves_kpis_and_rejects_missing_measurements(tmp_path, monkeypatch):
+    import copy
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "execution_outcome_entrypoint", PERF_ROOT / "benchmark/core/vss_perf_benchmark.py"
+    )
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    monkeypatch.setattr(runner, "discover_platform", lambda **_: {"gpu": {"model": "fixture", "count": 1}})
+    args = runner.parse_args(["--output-json", str(tmp_path / "result.json")])
+    violations = ["fixture.p99_s 2 > 1"]
+    payload = {
+        "success": False, "kpis": {"passed": False, "violations": violations},
+        "error": "KPI violations: " + "; ".join(violations), "raw": {"count": 10},
+        "endpoints": {"fixture": {"present": True, "count": 10, "corrected": {"count": 10, "p99_s": 2}}},
+    }
+    for missing, native_error in [(False, False), (True, False), (False, True)]:
+        native = copy.deepcopy(payload)
+        if missing:
+            native["endpoints"]["fixture"]["present"] = False
+        if native_error:
+            native["failure_stage"] = "benchmark"
+        path = runner._write_canonical_result(native, args)
+        report = json.loads(path.read_text())
+        assert report["metadata"]["execution_outcome"] == (
+            "error" if missing or native_error else "completed"
+        )
+        assert report["summary"]["failed"] > 0

@@ -309,6 +309,9 @@ def test_pipeline_outcome_and_canonical_report(
     assert report["schema_version"] == "0.1"
     assert reports[0].name.startswith("alerts-verification_alerts-verification-compose_")
     assert report["metadata"]["service"] == "Alerts-Verification"
+    assert report["metadata"]["execution_outcome"] == (
+        "error" if native_exit or cleanup_failure else "completed"
+    )
     gpu = report["metadata"]["platform"]["gpu"]
     assert gpu["model"] == (gpu_model or "H100")
     assert gpu["full_name"] == "NVIDIA H100"

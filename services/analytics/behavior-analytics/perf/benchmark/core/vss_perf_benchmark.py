@@ -108,9 +108,13 @@ def prepare_output_directories(args: argparse.Namespace) -> None:
             raise PermissionError(f"Benchmark output directory is not writable: {directory}")
 
 
-def _write_canonical_result(payload: dict[str, Any], args: argparse.Namespace) -> Path:
+def _write_canonical_result(
+    payload: dict[str, Any], args: argparse.Namespace, *, execution_complete: bool | None = None,
+) -> Path:
     test_cases = to_test_cases(payload)
     success = bool(payload.get("success"))
+    if execution_complete is None:
+        execution_complete = success or latency_kpi_failure(payload, "topics")
     platform = discover_platform(config_id=args.config_id)
     if args.gpu_model:
         platform.setdefault("gpu", {})["model"] = args.gpu_model
@@ -137,6 +141,7 @@ def _write_canonical_result(payload: dict[str, Any], args: argparse.Namespace) -
         release=args.release,
         passed=1 if success else 0,
         failed=0 if success else 1,
+        execution_outcome="completed" if execution_complete else "error",
     )
 
 
@@ -246,7 +251,8 @@ def main(argv: list[str] | None = None) -> int:
         payload["success"] = False
         payload["failure_stage"] = "benchmark"
         payload["error"] = f"run_benchmark.sh exited {completed.returncode}"
-    dest = _write_canonical_result(payload, args)
+    dest = _write_canonical_result(payload, args, execution_complete=(
+        success or latency_kpi_failure(payload, "topics", completed.returncode)))
     return finish_result(dest, success=success, should_upload=should_upload, args=args,
                          evaluation_complete=latency_kpi_failure(payload, "topics", completed.returncode))
 

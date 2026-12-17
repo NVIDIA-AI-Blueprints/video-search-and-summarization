@@ -100,7 +100,11 @@ def prepare_output_directories(args: argparse.Namespace) -> None:
             raise PermissionError(f"Benchmark output directory is not writable: {directory}")
 
 
-def _write_canonical_result(payload: dict[str, Any], args: argparse.Namespace) -> Path:
+def _write_canonical_result(
+    payload: dict[str, Any], args: argparse.Namespace, *, execution_complete: bool | None = None,
+) -> Path:
+    if execution_complete is None:
+        execution_complete = bool(payload.get("success")) or latency_kpi_failure(payload, "endpoints")
     test_cases = to_test_cases(payload)
     passed = sum(case.get("status") == "PASS" for case in test_cases)
     failed = len(test_cases) - passed
@@ -130,6 +134,7 @@ def _write_canonical_result(payload: dict[str, Any], args: argparse.Namespace) -
         release=args.release,
         passed=passed,
         failed=failed,
+        execution_outcome="completed" if execution_complete else "error",
     )
 
 
@@ -226,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
             stage="benchmark",
             message=f"run_benchmark.sh exited {completed.returncode}",
         )
-    return _finish(_write_canonical_result(payload, args), success,
+    return _finish(_write_canonical_result(payload, args, execution_complete=(
+                       success or latency_kpi_failure(payload, "endpoints", completed.returncode))), success,
                    evaluation_complete=latency_kpi_failure(payload, "endpoints", completed.returncode))
 
 

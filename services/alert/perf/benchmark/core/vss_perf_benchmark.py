@@ -696,6 +696,7 @@ def main(argv=None):
         duration_seconds=time.monotonic() - started,
         passed=passed,
         failed=len(cases) - passed,
+        execution_outcome="error" if fatal else "completed",
     )
     print(f"Canonical report: {path}")
     return 1 if fatal else 0

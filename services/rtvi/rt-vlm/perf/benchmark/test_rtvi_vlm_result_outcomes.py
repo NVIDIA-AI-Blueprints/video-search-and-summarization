@@ -5,6 +5,7 @@ import unittest
 
 from rtvi_perf_benchmark import (
     BENCHMARK_TEST_FAILURE_EXIT_CODE,
+    _execution_outcome,
     _canonical_test_cases_with_outcomes,
     benchmark_suite_exit_code,
 )
@@ -12,6 +13,23 @@ from vss_perf_common import build_result
 
 
 class RTVIVLMBenchmarkResultOutcomeTest(unittest.TestCase):
+    def test_execution_errors_are_distinct_from_completed_kpi_failures(self):
+        for case, expected in (
+            ({"success": True}, "completed"),
+            ({"success": False}, "completed"),
+            ({"success": False, "error": {"stage": "kpi_validation"}}, "completed"),
+            ({"success": False, "error": "request timed out"}, "error"),
+            ({"success": False, "resource_bound": True}, "error"),
+            ({"success": True, "fixed_load_latency_complete": False}, "error"),
+        ):
+            with self.subTest(case=case):
+                outcome = _execution_outcome({"test_cases": [case]})
+                self.assertEqual(outcome, expected)
+                report = build_result("RTVI", "execution-fixture", [], passed=0, failed=0,
+                                      execution_outcome=outcome)
+                self.assertEqual(report["metadata"]["execution_outcome"], expected)
+        self.assertEqual(_execution_outcome({"test_cases": []}), "error")
+
     def test_completed_test_failure_has_dedicated_exit_code_and_details(self):
         native = {
             "benchmark_mode": "max_live_streams",

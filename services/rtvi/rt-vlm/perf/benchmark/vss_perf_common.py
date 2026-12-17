@@ -40,7 +40,7 @@ import subprocess
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from minio import Minio
 from minio.error import S3Error
@@ -141,6 +141,7 @@ class BenchmarkMetadata(BaseModel):
     config: Dict[str, Any] = Field(default_factory=dict)
     benchmark_name: str = Field("", description="Scenario name")
     benchmark_mode: str = Field("", description="Execution mode (e.g. single_file, file_burst)")
+    execution_outcome: Optional[Literal["completed", "error", "timeout"]] = None
 
 
 class BenchmarkSummary(BaseModel):
@@ -342,6 +343,7 @@ def build_result(
     release: str = "",
     passed: Optional[int] = None,
     failed: Optional[int] = None,
+    execution_outcome: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build standard VSS result dict (schema_version from DEFAULT_SCHEMA_VERSION)."""
     now = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -374,6 +376,10 @@ def build_result(
         "benchmark_name": benchmark_name,
         "benchmark_mode": benchmark_mode,
     }
+    if execution_outcome is not None:
+        if execution_outcome not in ("completed", "error", "timeout"):
+            raise ValueError("Invalid execution outcome")
+        metadata["execution_outcome"] = execution_outcome
     result = {
         "schema_version": DEFAULT_SCHEMA_VERSION,
         "metadata": metadata,
@@ -408,6 +414,7 @@ def build_and_save(
     release: str = "",
     passed: Optional[int] = None,
     failed: Optional[int] = None,
+    execution_outcome: Optional[str] = None,
 ) -> Path:
     """Write standard VSS result JSON to file. Returns path."""
     path = Path(output_path)
@@ -429,6 +436,7 @@ def build_and_save(
         release=release,
         passed=passed,
         failed=failed,
+        execution_outcome=execution_outcome,
     )
     with open(path, "w") as f:
         json.dump(result, f, indent=2)

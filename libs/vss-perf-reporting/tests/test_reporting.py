@@ -192,3 +192,23 @@ def test_publish_directory_rejects_malformed_canonical_report(tmp_path) -> None:
 
 def test_artifact_promotion_trigger_source_is_supported() -> None:
     assert TriggerSource.ARTIFACT_PROMOTION.value == "artifact_promotion"
+
+
+@pytest.mark.parametrize("outcome", ["completed", "error", "timeout"])
+def test_execution_outcome_is_independent_of_kpi_status(tmp_path, outcome):
+    path = build_and_save(
+        tmp_path, "LVS", [{"test_case_id": "kpi", "status": "FAIL", "metrics": {"latency": 3}}],
+        run_id="execution-fixture", passed=0, failed=1, execution_outcome=outcome,
+    )
+    payload = json.loads(path.read_text())
+    assert payload["metadata"]["execution_outcome"] == outcome
+    assert payload["summary"]["overall_status"] == "FAIL"
+    assert VSSBenchmarkResult.model_validate(payload).metadata.execution_outcome == outcome
+
+
+def test_execution_outcome_remains_optional_but_rejects_invalid_values():
+    legacy = build_result("LVS", "legacy", [], passed=0, failed=0)
+    assert "execution_outcome" not in legacy["metadata"]
+    VSSBenchmarkResult.model_validate(legacy)
+    with pytest.raises(ValueError):
+        build_result("LVS", "invalid", [], execution_outcome="pass")

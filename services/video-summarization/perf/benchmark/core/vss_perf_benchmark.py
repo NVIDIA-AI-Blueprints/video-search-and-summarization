@@ -293,6 +293,7 @@ def write_vss_result_json(
             release=(getattr(args, "release", None) or global_config.get("release") or "").strip(),
             passed=passed,
             failed=failed,
+            execution_outcome="error" if failed else "completed",
         )
         logger.info("VSS result JSON: %s", json_path)
         if getattr(args, "upload", False):

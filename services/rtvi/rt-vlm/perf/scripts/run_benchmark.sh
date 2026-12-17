@@ -77,6 +77,10 @@ cleanup() {
     set +e
     collect_diagnostics "$status"
     "$PERF_ROOT/scripts/native_teardown_perf_env.sh"
+    teardown_status=$?
+    if [[ "$status" -eq 0 && "$teardown_status" -ne 0 ]]; then
+        status="$teardown_status"
+    fi
     exit "$status"
 }
 trap cleanup EXIT
