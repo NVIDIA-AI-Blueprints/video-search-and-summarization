@@ -1,4 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import errno
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,7 @@ def owned(tmp_path, monkeypatch):
     registry = tmp_path / 'runtime-owner.json'
     work = rc.create_runtime(registry, 'test-run')
     monkeypatch.setattr(rc, 'assert_unused', lambda *_, **__: None)
+    monkeypatch.setattr(rc.time, 'sleep', lambda _: None)
     return work, registry, rc.private_json(registry, os.getuid())
 
 
@@ -181,7 +184,7 @@ def test_real_permission_failure_can_be_recovered(owned):
     try:
         receipt = clean(registry)
         assert receipt['status'] == 'failed'
-        assert receipt['permission_failure']['uid'] == os.getuid()
+        assert receipt['permission_failure']['file']['uid'] == os.getuid()
         assert (work / rc.MARKER).is_file()
     finally:
         blocked.chmod(0o700)
@@ -214,3 +217,150 @@ def check_pinned_helper_cleanup(work, registry, tmp_path):
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout)['status'] == 'clean'
     assert not work.exists()
+
+
+def test_transient_privileged_failure_then_success_preserves_attempts(owned, monkeypatch):
+    work, registry, _ = owned
+    original = rc.remove
+    monkeypatch.setattr(rc.os, 'geteuid', lambda: 1234)
+    monkeypatch.setattr(rc, 'remove', lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, 'denied', str(work))))
+    calls = []
+    def elevated(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1, stdout='', stderr='temporary filesystem failure')
+        original(registry, os.getuid(), 'test-run', ['docker'])
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(rc.subprocess, 'run', elevated)
+    receipt = rc.cleanup(registry, os.getuid(), 'test-run', ['docker'])
+    assert receipt['status'] == 'clean' and 'error' not in receipt
+    assert [a['status'] for a in receipt['attempts']] == ['failed', 'clean']
+    assert receipt['attempts'][0]['stderr'] == 'temporary filesystem failure'
+    assert not work.exists()
+
+
+def test_permanent_sudo_denial_is_not_retried_and_secrets_are_redacted(owned, monkeypatch):
+    work, registry, _ = owned
+    monkeypatch.setattr(rc.os, 'geteuid', lambda: 1234)
+    monkeypatch.setattr(rc, 'remove', lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, 'denied', str(work))))
+    monkeypatch.setenv('PERF_API_TOKEN', 'must-not-appear')
+    monkeypatch.setattr(rc.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout='', stderr='sudo: a password is required; must-not-appear password=hunter2'))
+    receipt = rc.cleanup(registry, os.getuid(), 'test-run', ['docker'])
+    assert receipt['status'] == 'failed' and len(receipt['attempts']) == 1
+    encoded = registry.with_name('runtime-cleanup-status.json').read_text()
+    assert 'must-not-appear' not in encoded and 'hunter2' not in encoded
+    assert 'password is required' in receipt['attempts'][0]['stderr']
+    assert work.exists()
+
+
+def test_retry_count_and_backoff_are_bounded(owned, monkeypatch):
+    work, registry, _ = owned
+    calls, delays = [], []
+    def busy(*a, **k):
+        calls.append(1)
+        raise OSError(errno.EBUSY, 'Device or resource busy', str(work))
+    monkeypatch.setattr(rc, 'remove', busy)
+    monkeypatch.setattr(rc.time, 'sleep', delays.append)
+    receipt = clean(registry)
+    assert receipt['status'] == 'failed'
+    assert len(calls) == len(receipt['attempts']) == 3
+    assert delays == [2, 5]
+    assert all(a['failure']['errno'] == errno.EBUSY for a in receipt['attempts'])
+    assert (work / rc.MARKER).exists()
+
+
+def test_retry_revalidates_identity_and_never_removes_changed_tree(owned, monkeypatch):
+    work, registry, record = owned
+    (work / 'keep').touch()
+    def busy(*a, **k):
+        raise OSError(errno.EBUSY, 'busy', str(work))
+    def change_identity(_):
+        rc.save(registry, dict(record, inode=record['inode'] + 1))
+    monkeypatch.setattr(rc, 'remove', busy)
+    monkeypatch.setattr(rc.time, 'sleep', change_identity)
+    receipt = clean(registry)
+    assert len(receipt['attempts']) == 2
+    assert 'identity changed' in receipt['error']
+    assert (work / 'keep').exists()
+
+
+def test_shared_budget_stops_retries_before_backoff(owned, monkeypatch):
+    work, registry, _ = owned
+    monkeypatch.setattr(rc, 'CLEANUP_SECONDS', 1)
+    monkeypatch.setattr(rc, 'remove', lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EBUSY, 'busy')))
+    receipt = clean(registry)
+    assert len(receipt['attempts']) == 1
+    assert work.exists()
+
+
+def test_rmtree_reports_actual_certificate_and_parent(owned):
+    if os.geteuid() == 0:
+        pytest.skip('Requires non-root filesystem permission enforcement')
+    work, registry, _ = owned
+    parent = work / 'certs'
+    parent.mkdir()
+    cert = parent / 'self_signed_certificate.pem'
+    cert.write_text('never read by diagnostics')
+    parent.chmod(0o500)
+    try:
+        receipt = clean(registry)
+        detail = receipt['permission_failure']
+        assert detail['path'] == str(cert)
+        assert detail['file']['path'] == str(cert)
+        assert detail['parent']['path'] == str(parent)
+        assert detail['parent']['mode'] == '0o500'
+        assert 'never read by diagnostics' not in json.dumps(receipt)
+    finally:
+        parent.chmod(0o700)
+
+
+def test_structured_privileged_safety_failure_is_not_retried(owned, monkeypatch):
+    work, registry, _ = owned
+    monkeypatch.setattr(rc.os, 'geteuid', lambda: 1234)
+    monkeypatch.setattr(rc, 'remove', lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, 'denied', str(work))))
+    payload = dict(version=1, retryable=False, failure=dict(error_type='RuntimeError', error='Runtime contains a host mount; refusing removal'))
+    monkeypatch.setattr(rc.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=1, stdout=json.dumps(payload), stderr=''))
+    receipt = rc.cleanup(registry, os.getuid(), 'test-run', ['docker'])
+    assert len(receipt['attempts']) == 1 and work.exists()
+    assert 'host mount' in receipt['attempts'][0]['privileged_failure']['error']
+
+
+def test_remove_only_outputs_structured_error_without_traceback(owned, monkeypatch, capsys):
+    work, registry, _ = owned
+    monkeypatch.setattr(sys, 'argv', ['cleanup', '--registry', str(registry), '--uid', str(os.getuid()),
+                                    '--run-id', 'wrong-run', '--docker-prefix', '["docker"]', '--remove-only'])
+    assert rc.main() == 1
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result['retryable'] is False
+    assert result['failure']['error_type'] == 'RuntimeError'
+    assert captured.err == '' and work.exists()
+
+
+def test_container_reference_guard_is_not_retried(owned, monkeypatch):
+    work, registry, _ = owned
+    calls = []
+    def in_use(*a, **k):
+        calls.append(1)
+        raise RuntimeError('A container still references this runtime; refusing removal')
+    monkeypatch.setattr(rc, 'assert_unused', in_use)
+    receipt = clean(registry)
+    assert len(calls) == len(receipt['attempts']) == 1
+    assert work.exists()
+
+
+def test_privileged_timeout_uses_remaining_budget_and_retains_stderr(owned, monkeypatch):
+    work, registry, _ = owned
+    monkeypatch.setattr(rc, 'CLEANUP_SECONDS', 1)
+    monkeypatch.setattr(rc.os, 'geteuid', lambda: 1234)
+    monkeypatch.setattr(rc, 'remove', lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, 'denied', str(work))))
+    def timeout(*a, **kwargs):
+        assert 0 < kwargs['timeout'] <= 1
+        raise subprocess.TimeoutExpired('cleanup', kwargs['timeout'], stderr=b'filesystem wait')
+    monkeypatch.setattr(rc.subprocess, 'run', timeout)
+    receipt = rc.cleanup(registry, os.getuid(), 'test-run', ['docker'])
+    assert len(receipt['attempts']) == 1
+    assert receipt['attempts'][0]['failure']['error_type'] == 'TimeoutExpired'
+    assert receipt['attempts'][0]['stderr'] == 'filesystem wait'
+    assert work.exists()

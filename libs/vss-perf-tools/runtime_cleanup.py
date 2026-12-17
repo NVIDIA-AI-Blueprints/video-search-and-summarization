@@ -1,21 +1,84 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Owned Alerts runtime cleanup. Standard library only; never prune Docker data."""
 import argparse
 import contextlib
+from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 MARKER = '.perf-runtime-owner.json'
 RUNTIME_ROOT = Path('/tmp/benchmark')
 RUNTIME_PREFIX = 'alerts-perf-'
+RETRY_DELAYS = (2, 5)
+CLEANUP_SECONDS = 180
+
+
+class _RemovalFailure(Exception):
+    """Carry the original path through rmtree without its OSError rewrapping."""
+    def __init__(self, error):
+        self.error = error
+
+
+def safe_error_text(value, env=None):
+    """Bound diagnostics; never copy credentials, arbitrary tracebacks or file contents."""
+    text = str(value or '')
+    for key, secret in (env if env is not None else os.environ).items():
+        if re.search(r'token|secret|password|api.?key|credential', key, re.I) and secret:
+            text = text.replace(str(secret), '[REDACTED]')
+    text = re.sub(r'(?i)(?:https?://)[^\s/@]+:[^\s/@]+@', 'https://[REDACTED]@', text)
+    text = re.sub(r'(?i)(bearer\s+)\S+', r'\1[REDACTED]', text)
+    text = re.sub(r'(?i)((?:[\w-]*(?:token|secret|password|api[_-]?key|credential)[\w-]*)[\s\"\x27]*[:=]\s*)[^\s,;]+',
+                  r'\1[REDACTED]', text)
+    text = re.sub(r'-----BEGIN [^-]*(?:PRIVATE KEY|CERTIFICATE)-----.*', '[REDACTED PEM]', text, flags=re.S)
+    return text[:2048]
+
+
+def error_details(error, runtime=None, env=None):
+    details = dict(error_type=type(error).__name__)
+    if isinstance(error, OSError):
+        details.update(errno=error.errno, error=safe_error_text(error.strerror or type(error).__name__, env))
+        filename = error.filename
+        # rmtree's callback below provides an absolute path. Do not guess the
+        # location of a relative name from older helpers or mock implementations.
+        if filename:
+            details['path'] = safe_error_text(filename, env)
+        if runtime is not None and filename and os.path.isabs(filename):
+            path = Path(os.path.abspath(filename))
+            if path == runtime or runtime in path.parents:
+                for label, target in (('file', path), ('parent', path.parent)):
+                    try:
+                        st = target.lstat()
+                        details[label] = dict(path=safe_error_text(target, env), uid=st.st_uid,
+                                              gid=st.st_gid, mode=oct(stat.S_IMODE(st.st_mode)))
+                    except OSError:
+                        pass
+    elif isinstance(error, subprocess.CalledProcessError):
+        # Docker inspect stdout/stderr may contain environment secrets.
+        details.update(error='Docker ownership inspection failed', returncode=error.returncode)
+    elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        details['error'] = 'Runtime cleanup time budget exhausted'
+    else:
+        details['error'] = safe_error_text(error, env)
+    return details
+
+
+def retryable(error):
+    return (isinstance(error, OSError) and error.errno in {
+        errno.EACCES, errno.EPERM, errno.EBUSY, errno.ENOTEMPTY, errno.EIO,
+        errno.ETIMEDOUT, errno.ESTALE,
+    }) or isinstance(error, subprocess.TimeoutExpired)
 
 
 @contextlib.contextmanager
@@ -149,7 +212,15 @@ def remove(registry, uid, run_id, docker_prefix, env=None):
             if child.is_symlink() or not child.is_dir():
                 child.unlink()
             else:
-                shutil.rmtree(child)
+                def deletion_error(_function, filename, exc_info):
+                    error = exc_info[1]
+                    if isinstance(error, OSError):
+                        error.filename = os.path.abspath(filename)
+                    raise _RemovalFailure(error)
+                try:
+                    shutil.rmtree(child, onerror=deletion_error)
+                except _RemovalFailure as failure:
+                    raise failure.error
         (path / MARKER).unlink()
         path.rmdir()
     if os.path.lexists(path):
@@ -157,43 +228,98 @@ def remove(registry, uid, run_id, docker_prefix, env=None):
 
 
 def _cleanup(registry, uid, run_id, docker_prefix, *, env=None, elevate=True):
-    receipt = dict(run_id=run_id, status='failed', elevated=False)
-    try:
-        path = validate(registry, uid, run_id)
-        receipt['path'] = str(path)
+    receipt = dict(run_id=run_id, status='failed', elevated=False, attempts=[])
+    stop_at = time.monotonic() + CLEANUP_SECONDS
+    for number in range(1, len(RETRY_DELAYS) + 2):
+        started = time.monotonic()
+        attempt = dict(number=number, started_at=datetime.now(timezone.utc).isoformat(),
+                       elevated=False, status='failed', operation='validate_runtime')
+        receipt['attempts'].append(attempt)
+        can_retry = False
+        path = None
         try:
-            remove(registry, uid, run_id, docker_prefix, env)
-        except PermissionError as error:
-            if error.filename:
-                try:
-                    st = os.lstat(error.filename if os.path.isabs(error.filename) else path)
-                    receipt['permission_failure'] = dict(path=str(error.filename), uid=st.st_uid,
-                                                        gid=st.st_gid, mode=oct(stat.S_IMODE(st.st_mode)))
-                except OSError:
-                    pass
-            if not elevate or os.geteuid() == 0:
-                raise
-            receipt['elevated'] = True
-            # Retry only the registered tree; validate ownership and mounts again as root.
-            completed = subprocess.run(['sudo', '-n', sys.executable, str(Path(__file__).resolve()),
-                                        '--registry', str(registry), '--uid', str(uid), '--run-id', run_id,
-                                        '--docker-prefix', json.dumps(docker_prefix), '--remove-only'],
-                                       env=env, capture_output=True, text=True, timeout=90)
-            if completed.returncode:
-                raise RuntimeError('Privileged runtime cleanup failed; ownership record retained')
-            if os.path.lexists(path):
-                raise RuntimeError('Runtime survived privileged cleanup')
-        receipt['status'] = 'clean'
-    except Exception as error:
-        # Never persist Docker inspect output, environment values, or command stderr.
-        receipt['error'] = str(error) if isinstance(error, RuntimeError) else type(error).__name__
-    save(Path(registry).with_name('runtime-cleanup-status.json'), receipt)
+            path = validate(registry, uid, run_id)
+            receipt['path'] = str(path)
+            attempt['operation'] = 'remove_runtime'
+            try:
+                remove(registry, uid, run_id, docker_prefix, env)
+            except PermissionError as error:
+                attempt['permission_failure'] = error_details(error, path, env)
+                receipt['permission_failure'] = attempt['permission_failure']
+                if not elevate or os.geteuid() == 0:
+                    raise
+                receipt['elevated'] = attempt['elevated'] = True
+                attempt['operation'] = 'privileged_remove_runtime'
+                # Retry only the registered tree; validate ownership and mounts again as root.
+                remaining = stop_at - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('Runtime cleanup time budget exhausted')
+                completed = subprocess.run(['sudo', '-n', sys.executable, str(Path(__file__).resolve()),
+                                            '--registry', str(registry), '--uid', str(uid), '--run-id', run_id,
+                                            '--docker-prefix', json.dumps(docker_prefix), '--remove-only'],
+                                           env=env, capture_output=True, text=True, timeout=min(90, remaining))
+                attempt['returncode'] = completed.returncode
+                if completed.returncode:
+                    stderr = safe_error_text(getattr(completed, 'stderr', ''), env)
+                    attempt['stderr'] = stderr
+                    # --remove-only emits structured metadata, never a traceback.
+                    try:
+                        detail = json.loads(getattr(completed, 'stdout', '') or '{}')
+                    except (ValueError, TypeError):
+                        detail = {}
+                    if detail.get('version') == 1 and isinstance(detail.get('failure'), dict):
+                        attempt['privileged_failure'] = detail['failure']
+                        can_retry = detail.get('retryable') is True
+                    else:
+                        # An unclassified sudo/interpreter failure gets bounded retries.
+                        can_retry = not re.search(
+                            r'password is required|not allowed|not in the sudoers|authentication failure|'
+                            r'no tty present|terminal is required|command not found|can.t open file|permission denied',
+                            stderr, re.I)
+                    # Redact even structured output in case an older helper prints unsafe values.
+                    attempt = safe_error_value(attempt, env)
+                    receipt['attempts'][-1] = attempt
+                    raise RuntimeError('Privileged runtime cleanup failed; ownership record retained')
+                if os.path.lexists(path):
+                    raise RuntimeError('Runtime survived privileged cleanup')
+            attempt['status'] = receipt['status'] = 'clean'
+            receipt.pop('error', None)
+        except Exception as error:
+            attempt['failure'] = error_details(error, path, env)
+            if isinstance(error, subprocess.TimeoutExpired):
+                stderr = error.stderr or ''
+                if isinstance(stderr, bytes):
+                    stderr = stderr.decode(errors='replace')
+                attempt['stderr'] = safe_error_text(stderr, env)
+            receipt['error'] = attempt['failure']['error']
+            can_retry = can_retry or retryable(error)
+        finally:
+            attempt['duration_seconds'] = round(time.monotonic() - started, 3)
+            attempt['ended_at'] = datetime.now(timezone.utc).isoformat()
+        save(Path(registry).with_name('runtime-cleanup-status.json'), receipt)
+        if receipt['status'] == 'clean' or not can_retry or number > len(RETRY_DELAYS):
+            break
+        delay = RETRY_DELAYS[number - 1]
+        if time.monotonic() + delay >= stop_at:
+            break
+        time.sleep(delay)
     return receipt
+
+
+def safe_error_value(value, env=None):
+    """Redact leaves, keeping JSON syntax and structured diagnostic fields intact."""
+    if isinstance(value, dict):
+        value = {key: safe_error_value(item, env) for key, item in value.items()}
+    elif isinstance(value, list):
+        value = [safe_error_value(item, env) for item in value]
+    elif isinstance(value, str):
+        value = safe_error_text(value, env)
+    return value
 
 
 def cleanup(registry, uid, run_id, docker_prefix, *, env=None, elevate=True):
     # Includes Docker inspection and any privileged retry; bounds filesystem deletion too.
-    with deadline(180):
+    with deadline(CLEANUP_SECONDS):
         return _cleanup(registry, uid, run_id, docker_prefix, env=env, elevate=elevate)
 
 
@@ -207,9 +333,14 @@ def main():
     args = parser.parse_args()
     prefix = json.loads(args.docker_prefix)
     if args.remove_only:
-        with deadline(85):
-            remove(args.registry, args.uid, args.run_id, prefix)
-        return 0
+        try:
+            with deadline(85):
+                remove(args.registry, args.uid, args.run_id, prefix)
+            return 0
+        except Exception as error:
+            # No traceback: source lines and Docker inspection output can contain secrets.
+            print(json.dumps(dict(version=1, failure=error_details(error), retryable=retryable(error))))
+            return 1
     receipt = cleanup(args.registry, args.uid, args.run_id, prefix)
     print(json.dumps(receipt))
     return 0 if receipt['status'] == 'clean' else 1
