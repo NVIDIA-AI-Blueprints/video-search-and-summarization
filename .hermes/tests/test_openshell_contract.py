@@ -370,6 +370,64 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "agent-inference-local|http://host.openshell.internal:8000/v1",
             )
 
+            # Case 3: stopped sandbox where `sandbox exec ... printenv HARNESS_BASE_URL`
+            # fails. Following the pre-reload instruction in docs/openshell.mdx (setting
+            # HARNESS_BASE_URL in harness.env before reload) ensures Step 4's
+            # `openshell sandbox create` receives the intended non-default URL.
+            rotation_section = docs_text.split(
+                "## Rotating Keys, Models, or Endpoints", 1
+            )[1]
+            self.assertLess(
+                rotation_section.index("already stopped"),
+                rotation_section.index("```bash"),
+                "stopped-sandbox HARNESS_BASE_URL guidance must appear before the reload block",
+            )
+
+            argv_log = tmp_path / "sandbox_create_argv.txt"
+            fake_os.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                "  *printenv*HARNESS_BASE_URL*) exit 1 ;;\n"
+                '  "sandbox create"*) printf "%s\\n" "$@" > ' + f"'{argv_log}' ;;\n"
+                '  *) echo \'{"policy":{"network_policies":{"_provider_agent_inference_build":{}}}}\' ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_os.chmod(0o755)
+
+            step4_block = _bash_block(
+                ROOT / "docs/openshell.mdx",
+                "### 4. Register the inference provider and create the sandbox",
+            )
+            create_cmd = step4_block[step4_block.index("openshell sandbox create") :]
+            (tmp_path / "harness.env").write_text(
+                "export HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1\n"
+                "export HARNESS_MODEL=nvidia/llama-3.3-nemotron\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    "bash",
+                    "--noprofile",
+                    "--norc",
+                    "-c",
+                    snippet + '\nHARNESS_IMAGE=openshell-hermes-vss:test\n' + create_cmd,
+                ],
+                cwd=tmp_path,
+                env=env_base,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            create_args = argv_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("agent-inference-build", create_args)
+            self.assertIn(
+                "HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1", create_args
+            )
+            self.assertIn(
+                "HARNESS_MODEL=nvidia/llama-3.3-nemotron", create_args
+            )
+
         teardown_snippet = _bash_block(ROOT / "docs/openshell.mdx", "## Teardown")
         self.assertIn(
             'export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"',
