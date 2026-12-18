@@ -261,14 +261,18 @@ Verify the Web UI path through the deployment's HAProxy ingress (on `responses`,
 
 ```bash
 ORIGIN="http://localhost:$(docker port vss-haproxy-ingress | head -n1 | sed 's/.*://')"
-curl -s "$ORIGIN/api/agent/connection"          # -> {"state":"connected"}
+# Pass Host: localhost so HAProxy's known_host ACL accepts non-default HAPROXY_HOST_PORT builds.
+curl -fsS -H 'Host: localhost' "$ORIGIN/api/agent/connection"          # -> {"state":"connected"}
 
-RUN_ID=$(curl -s -X POST "$ORIGIN/api/agent/runs" -H 'Content-Type: application/json' \
+RUN_ID=$(curl -fsS -X POST "$ORIGIN/api/agent/runs" \
+  -H 'Host: localhost' -H 'Content-Type: application/json' \
   -d '{"thread_id":"t1","input":[{"role":"user","content":"List the VIOS sensors."}]}' |
-  jq -r .run_id)
-# Stream until run.completed; a wrong token or dead forward surfaces as
-# run.failed with backend_http_error.
-curl -s "$ORIGIN/api/agent/runs/$RUN_ID/events"
+  jq -er .run_id)
+# Stream until run.completed; run.failed distinguishes:
+# - backend_http_error: HTTP rejection from Hermes (e.g., wrong AGENT_BACKEND_TOKEN)
+# - backend_unreachable: refused connection (e.g., stopped or missing openshell forward)
+# - backend_timeout: timed-out backend
+curl -fsS -H 'Host: localhost' "$ORIGIN/api/agent/runs/$RUN_ID/events"
 ```
 
 ## Rotating Keys, Models, or Endpoints
@@ -278,10 +282,10 @@ Pick the single change you are making — key rotation updates the running provi
 | Change | Edit in `harness.env` | Action |
 |---|---|---|
 | **Key** (current provider) | `HARNESS_API_KEY` | `provider update` + sandbox `stop`/`start` (no recreate) |
-| **Model** (same endpoint) | `HARNESS_MODEL` | Recreate sandbox (keep current provider) |
-| **Endpoint** (another host) | `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY` | Import/create provider if new + recreate sandbox |
+| **Model** (same endpoint) | `HARNESS_MODEL` | Recreate sandbox (keep current provider and endpoint) |
+| **Endpoint** (another host) | `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY` | Import/create provider if new (or `provider update` if its key changed) + recreate sandbox |
 
-Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox, and sourcing `harness.env` last so explicit overrides win):
+Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox for its active provider and `HARNESS_BASE_URL`, and sourcing `harness.env` last so explicit overrides win):
 
 ```bash
 set -a; . deploy/docker/services/openshell/openshell.env; set +a
@@ -289,8 +293,10 @@ export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
 RUNNING_PROVIDER="$(openshell sandbox get hermes -o json 2>/dev/null |
   jq -er '.policy.network_policies | keys[] | select(startswith("_provider_")) |
     sub("^_provider_"; "") | gsub("_"; "-")' 2>/dev/null || true)"
+RUNNING_BASE_URL="$(openshell sandbox exec -n hermes --no-tty -- printenv HARNESS_BASE_URL 2>/dev/null | tr -d '\r' || true)"
 set -a
 [ -z "$RUNNING_PROVIDER" ] || HARNESS_PROVIDER="$RUNNING_PROVIDER"
+case "$RUNNING_BASE_URL" in http://*|https://*) HARNESS_BASE_URL="$RUNNING_BASE_URL";; esac
 [ ! -f harness.env ] || . ./harness.env
 set +a
 ```
@@ -300,7 +306,7 @@ set +a
   openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait
   openshell sandbox stop hermes && openshell sandbox start hermes
   ```
-- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (returning to an endpoint you have already used needs neither command; use `HARNESS_API_KEY=not-used` for `agent-inference-local`). Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, wait for `/health`, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and re-fetch `API_SERVER_KEY` to update the UI forward + `AGENT_BACKEND_TOKEN`** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
+- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command). If the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, set `HARNESS_BASE_URL` in `harness.env` before deleting the sandbox. Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, wait for `/health`, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and re-fetch `API_SERVER_KEY` to update the UI forward + `AGENT_BACKEND_TOKEN`** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
   ```bash
   ID=$(docker ps -a --format '{{.Image}}' \
     --filter label=openshell.ai/sandbox-name=hermes \
@@ -349,7 +355,7 @@ set -a; [ ! -f harness.env ] || . ./harness.env; set +a
   ```
 - **`401` or `403` on model calls**: Many endpoints answer `GET /v1/models` without valid auth, so test with a chat turn. A `401` means `HARNESS_API_KEY` needs a `provider update` + sandbox restart. A `403` naming the model means the endpoint does not serve the sandbox's `HARNESS_MODEL` — check with `openshell sandbox exec -n hermes -- printenv HARNESS_MODEL` and recreate the sandbox with a supported model ID.
 - **CLI/gateway version mismatch**: Protobuf decode errors against a healthy gateway mean the CLI and gateway releases differ (especially if `~/.local/bin` still holds NemoClaw's `0.0.116`). Check `which openshell`, `openshell --version`, and `OPENSHELL_TAG` in `openshell.env`.
-- **UI `/api/agent/connection` reports `connected` but chat runs fail**: On `responses`, `/api/agent/connection` does not dial Hermes. Check `openshell forward list` (forwards do not survive host reboots or sandbox recreation) and verify `AGENT_BACKEND_TOKEN` matches `/sandbox/.hermes/.env`.
+- **UI `/api/agent/connection` reports `connected` but chat runs fail**: On `responses`, `/api/agent/connection` does not dial Hermes. `run.failed` surfaces `backend_unreachable` for a stopped or missing forward (check `openshell forward list` — forwards do not survive host reboots or sandbox recreation), `backend_http_error` for an HTTP rejection such as a mismatched `AGENT_BACKEND_TOKEN` (verify against `/sandbox/.hermes/.env`), and `backend_timeout` for a hung backend.
 - **Upstream OpenShell issues**: For prover `unsupported` errors, see [Policy Prover](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/policies/prover); for `gateway.toml` schema v2 migration errors, see [Gateway Configuration](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/gateways/configuration); for restart phases and `Ctrl-P Ctrl-Q` detach from `sandbox connect`, see [Sandboxes](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/sandboxes/overview).
 
 ## Teardown and State Lifecycle

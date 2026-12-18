@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -124,23 +125,35 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
 
 
 def http_answers(url: str, run: Runner = _default_run) -> bool:
-    """curl is in every runtime; 404 means unrouted and 5xx means the ingress
-    route exists with no backend behind it (for example HAProxy returns 503 for
-    /alert-bridge/health when Alert Bridge is not deployed). Any other HTTP
-    status (including 401/403 auth challenges) proves a backend is serving."""
+    """curl is in every runtime; 404 means unrouted and 5xx normally means the
+    ingress route exists with no backend behind it (for example HAProxy returns
+    an HTML 503 for /alert-bridge/health when Alert Bridge is not deployed).
+    Alert Bridge itself also returns 503 with JSON {"status": "not_ready"} while
+    starting or temporarily rebalancing workers, which still proves the service
+    is deployed. Any other non-404 status < 500 (including 401/403 auth
+    challenges) also proves a backend is serving."""
     try:
         r = run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+            ["curl", "-s", "-w", "\n%{http_code}",
              "--max-time", str(PROBE_TIMEOUT_SEC), url],
             timeout=PROBE_TIMEOUT_SEC + 5,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
+    body, _, status_text = (r.stdout or "").rstrip("\r\n").rpartition("\n")
     try:
-        code = int((r.stdout or "").strip())
+        code = int(status_text.strip())
     except ValueError:
         return False
-    return 0 < code < 500 and code != 404
+    if 0 < code < 500 and code != 404:
+        return True
+    if code == 503:
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get("status") == "not_ready"
+    return False
 
 
 def alerts_available(base_url: str, run: Runner = _default_run) -> bool:

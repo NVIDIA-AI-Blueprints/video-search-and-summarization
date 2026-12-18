@@ -304,7 +304,11 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             versioned_bin.mkdir(parents=True)
             fake_os = versioned_bin / "openshell"
             fake_os.write_text(
-                '#!/bin/sh\necho \'{"policy":{"network_policies":{"_provider_agent_inference_build":{}}}}\'\n',
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                "  *printenv*HARNESS_BASE_URL*) echo 'https://integrate.api.nvidia.com/v1' ;;\n"
+                '  *) echo \'{"policy":{"network_policies":{"_provider_agent_inference_build":{}}}}\' ;;\n'
+                "esac\n",
                 encoding="utf-8",
             )
             fake_os.chmod(0o755)
@@ -317,8 +321,8 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
 
             env_base = {"PATH": f"{local_bin}:/usr/bin:/bin", "HOME": tmp}
 
-            # Case 1: key-only rotation from a fresh shell finds versioned openshell
-            # and preserves RUNNING_PROVIDER when harness.env omits HARNESS_PROVIDER.
+            # Case 1: model-only rotation from a fresh shell finds versioned openshell
+            # and preserves RUNNING_PROVIDER and RUNNING_BASE_URL when harness.env omits them.
             (tmp_path / "harness.env").write_text(
                 "export HARNESS_MODEL=x\n", encoding="utf-8"
             )
@@ -328,7 +332,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     "--noprofile",
                     "--norc",
                     "-c",
-                    snippet + '\nprintf "%s" "$HARNESS_PROVIDER"',
+                    snippet + '\nprintf "%s|%s" "$HARNESS_PROVIDER" "$HARNESS_BASE_URL"',
                 ],
                 cwd=tmp_path,
                 env=env_base,
@@ -336,11 +340,15 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            self.assertEqual(preserved.stdout, "agent-inference-build")
+            self.assertEqual(
+                preserved.stdout,
+                "agent-inference-build|https://integrate.api.nvidia.com/v1",
+            )
 
-            # Case 2: explicit HARNESS_PROVIDER in harness.env overrides RUNNING_PROVIDER.
+            # Case 2: explicit HARNESS_PROVIDER and HARNESS_BASE_URL in harness.env override running values.
             (tmp_path / "harness.env").write_text(
-                "export HARNESS_PROVIDER=agent-inference-local\n",  # pragma: allowlist secret
+                "export HARNESS_PROVIDER=agent-inference-local\n"  # pragma: allowlist secret
+                "export HARNESS_BASE_URL=http://host.openshell.internal:8000/v1\n",
                 encoding="utf-8",
             )
             overridden = subprocess.run(
@@ -349,7 +357,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     "--noprofile",
                     "--norc",
                     "-c",
-                    snippet + '\nprintf "%s" "$HARNESS_PROVIDER"',
+                    snippet + '\nprintf "%s|%s" "$HARNESS_PROVIDER" "$HARNESS_BASE_URL"',
                 ],
                 cwd=tmp_path,
                 env=env_base,
@@ -357,7 +365,10 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            self.assertEqual(overridden.stdout, "agent-inference-local")
+            self.assertEqual(
+                overridden.stdout,
+                "agent-inference-local|http://host.openshell.internal:8000/v1",
+            )
 
         teardown_snippet = _bash_block(ROOT / "docs/openshell.mdx", "## Teardown")
         self.assertIn(
