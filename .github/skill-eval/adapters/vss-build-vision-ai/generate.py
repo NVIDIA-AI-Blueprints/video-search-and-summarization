@@ -63,6 +63,15 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 PLATFORMS: dict[str, dict] = {
+    # CPU/plan-only specs with runtime_deploy=false declare ANY with gpu_count=0
+    "ANY": {
+        "short_name":       "any",
+        "gpu_type":         "",       # skipped when gpu_count == 0
+        "gpu_count":        0,
+        "min_vram_per_gpu": 0,
+        "brev_search":      "",       # skipped when gpu_count == 0
+        "min_root_disk_gb": 220,
+    },
     # Primary target for vss-build-vision-ai IN-1
     # Key matches the spec's resources.platforms declaration ("RTXPRO6000BW")
     # and the platform naming convention shared by the VSS eval adapters.
@@ -301,21 +310,32 @@ def generate_task(
             # `profile` is a build-directory label used only for task provenance.
             f'profile = "{build_profile}"',
             f'platform = "{platform}"',
-            f'gpu_type = "{pspec["gpu_type"]}"',
             f'gpu_count = {pspec["gpu_count"]}',
-            f'brev_search = "{pspec["brev_search"]}"',
-            f'min_vram_gb_per_gpu = {pspec["min_vram_per_gpu"]}',
-            f'min_root_disk_gb = {pspec["min_root_disk_gb"]}',
-            # No requires_deployed_vss — the skill builds itself and deploys only
-            # when the spec's runtime checks require it.
-            "requires_deployed_vss = false",
-            f"runtime_deploy = {str(runtime_deploy).lower()}",
-            # No prerequisite_deploy_mode — not an alerts stack trial.
-            f"step_index = {idx}",
-            f"step_count = {len(expects)}",
-            f"check_count = {len(expect.get('checks') or [])}",
-            "",
         ]
+        # Only emit GPU selectors when a real GPU is required; for gpu_count==0
+        # (ANY platform), brev_env.py skips the GPU-type check.
+        if pspec["gpu_count"] > 0 and pspec["gpu_type"]:
+            meta_lines.extend(
+                [
+                    f'gpu_type = "{pspec["gpu_type"]}"',
+                    f'brev_search = "{pspec["brev_search"]}"',
+                    f'min_vram_gb_per_gpu = {pspec["min_vram_per_gpu"]}',
+                ]
+            )
+        meta_lines.extend(
+            [
+                f'min_root_disk_gb = {pspec["min_root_disk_gb"]}',
+                # No requires_deployed_vss — the skill builds itself and deploys only
+                # when the spec's runtime checks require it.
+                "requires_deployed_vss = false",
+                f"runtime_deploy = {str(runtime_deploy).lower()}",
+                # No prerequisite_deploy_mode — not an alerts stack trial.
+                f"step_index = {idx}",
+                f"step_count = {len(expects)}",
+                f"check_count = {len(expect.get('checks') or [])}",
+                "",
+            ]
+        )
         (step_dir / "task.toml").write_text("\n".join(meta_lines))
 
         # ---- environment/ --------------------------------------------------
