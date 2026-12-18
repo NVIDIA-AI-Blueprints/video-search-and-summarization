@@ -161,12 +161,65 @@ successful verdict.
 
 ### Synthetic Alerts and Stage Interpretation
 
-Synthetic alerts bypass the CV and analytics upstream stages. E2E measures the
-verification path after injection, excluding upstream detection and the fixed
-10-second video duration. These results therefore measure a different workload
-from the other platform tabs.
+#### Synthetic Alert Methodology
 
-**TODO — Synthetic alert methodology:**
+The synthetic alerts benchmark measures how quickly the system verifies alerts
+as the number of streams and incoming incidents increases. An incident message
+describes a possible event for the system to verify. The test evaluator generates
+these messages in place of computer vision (CV) detection and analytics. The
+deployed services still retrieve real video and run a vision language model (VLM)
+to verify each incident.
+
+The diagram shows the verification path, with video preparation, reporting, and
+E2E timing boundaries called out separately.
+
+![Synthetic alerts workflow: test evaluator to Kafka, Alert Agent, RT-VLM, and a verification result, with VST supplying video. E2E spans the incident video-end timestamp to result ready.](./assets/images/alert-verification-performance/synthetic-alerts-workflow.svg)
+
+E2E timing starts at the video end timestamp declared in the incident and ends
+when Alert Agent marks the verification result ready. Video preparation and the
+preceding video interval are outside this measurement, as are subsequent
+Elasticsearch indexing and delivery to the user interface. The one-replica setting
+shown above applies to the results in this tab.
+
+- **Prepare the video streams.** The test setup creates the configured number of
+  streams from copies of one source video. Each stream has its own identifier
+  but uses the same video content. Before sending incidents, the test waits until
+  the streams are available in VST, the video storage service.
+
+- **Set the target incident rate.** For the results shown here, the test targets
+  three synthetic incidents per stream per minute. Each stream count is tested
+  for 60 minutes with one instance (replica) of the RT-VLM service. The total
+  target rate, called the offered load, is
+  `offered requests/s = number of streams × 3 / 60`. For example, 100 streams
+  correspond to 5 requests/s and a target of 18,000 incidents over one hour.
+  Actual submission and completion counts can differ from this target and are
+  reported separately.
+
+- **Generate synthetic incidents.** The evaluator assigns an incident to each
+  stream in turn, then repeats the sequence (round-robin distribution). Each
+  incident identifies a stream, an alert category, and the start and end times
+  of a video interval that has already ended when the incident is sent.
+
+- **Publish incidents to Kafka.** The evaluator publishes the generated incidents
+  to the Kafka incident topic, the message stream consumed by Alert Agent.
+
+- **Retrieve video and verify the incident.** Alert Agent retrieves the
+  corresponding video clip from VST and submits it to RT-VLM for verification.
+  A completed verification can confirm or reject the incident. Both verdicts
+  count as completed work. Processing throughput measures how much work the
+  service handles; it does not count only confirmed alerts.
+
+- **Measure verification latency.** End-to-end (E2E) latency starts at the end
+  timestamp in the incident message and ends when Alert Agent marks the result
+  ready for publication to Elasticsearch. This includes waiting in Kafka and
+  worker queues, video retrieval, and verification processing. It excludes the
+  duration of the preceding video interval, Elasticsearch indexing, and delivery
+  to the user interface. A 10-second clip can therefore have a verification
+  latency below one second because its video interval has already ended.
+
+These results characterize verification performance for the specified
+synthetic workload. They do not measure upstream detection performance
+or establish detection or verification accuracy.
 
 #### Average Latency
 
