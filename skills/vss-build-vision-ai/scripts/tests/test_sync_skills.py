@@ -122,11 +122,155 @@ def test_alert_probe_hits_health_on_ingress_route_then_9080():
     ]
 
 
-def test_alert_probe_any_non_404_status_counts_as_answering():
+HAPROXY_503_HTML = (
+    "<html><body><h1>503 Service Unavailable</h1>\n"
+    "No server is available to handle this request.\n"
+    "</body></html>\n503"
+)
+ALERT_BRIDGE_NOT_READY_503 = (
+    '{"status":"not_ready","message":"0 of 4 pipeline processes hold a partition assignment"}\n503'
+)
+
+
+def test_alert_probe_rejects_malformed_json_and_invalid_utf8_in_503():
+    assert sync_skills.http_answers(
+        "u", run=lambda c, timeout: completed(stdout='{"status":"not_ready"\n503')
+    ) is False
+    assert sync_skills.http_answers(
+        "u", run=lambda c, timeout: completed(stdout=b'{"status":"not_ready","msg":"\xff"}\n503')
+    ) is False
+    assert sync_skills.http_answers(
+        "u", run=lambda c, timeout: completed(stdout=b"binary-\xff-\xfe\n200")
+    ) is True
+
+    def raising_run(cmd, timeout):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+
+    assert sync_skills.http_answers("u", run=raising_run) is False
+
+
+@pytest.mark.parametrize(
+    ("port_9080_body", "expect_alerts"),
+    [
+        (b'{"status":"ok"}\n200', True),
+        (b"\n000", False),
+    ],
+)
+def test_subprocess_invalid_utf8_ingress_503_still_probes_9080_and_selects_skills(
+    tmp_path, monkeypatch, port_9080_body, expect_alerts
+):
+    """Real subprocess execution (_default_run) must not raise UnicodeDecodeError
+    when /alert-bridge/health returns invalid UTF-8 bytes; it must fall back to
+    :9080/health and still select unrelated skills cleanly."""
+    skills, active = tmp_path / "skills", tmp_path / "active"
+    make_skill(skills, "vss-ask-video", 'vss-requires: "vlm"')
+    make_skill(skills, "vss-manage-alerts", 'vss-requires: "alerts"')
+    make_skill(skills, "vss-search-archive", 'vss-requires: "search"')
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    probe_log = tmp_path / "probed_urls.txt"
+
+    vss_stub = bin_dir / "vss"
+    vss_stub.write_text(
+        f"#!{sys.executable}\n"
+        f"import sys\n"
+        f"sys.stdout.write({CHECK_OUT!r})\n",
+        encoding="utf-8",
+    )
+    vss_stub.chmod(0o755)
+
+    curl_stub = bin_dir / "curl"
+    curl_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "url = sys.argv[-1]\n"
+        f"with open({str(probe_log)!r}, 'a', encoding='utf-8') as f:\n"
+        "    f.write(url + '\\n')\n"
+        "if '/alert-bridge/health' in url:\n"
+        "    sys.stdout.buffer.write(b'<html>\\xff\\xfe 503 Service Unavailable</html>\\n503')\n"
+        "else:\n"
+        f"    sys.stdout.buffer.write({port_9080_body!r})\n",
+        encoding="utf-8",
+    )
+    curl_stub.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    sel = sync_skills.sync(skills, active, vss_bin=str(vss_stub), log=lambda _: None)
+
+    assert probe_log.read_text(encoding="utf-8").splitlines() == [
+        "http://vss.example:31000/alert-bridge/health",
+        "http://vss.example:9080/health",
+    ]
+    expected_active = ["vss-ask-video", "vss-manage-alerts"] if expect_alerts else ["vss-ask-video"]
+    assert sel.active == expected_active
+    assert sorted(p.name for p in active.iterdir()) == expected_active
+    assert "vss-search-archive" in sel.inactive
+
+
+def test_alert_probe_rejects_404_and_5xx_statuses_except_bridge_not_ready():
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="200")) is True
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="401")) is True
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="404")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="500")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="502")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="503")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout=HAPROXY_503_HTML)) is False
+    assert sync_skills.http_answers(
+        "u", run=lambda c, timeout: completed(stdout='{"status":"error"}\n503')
+    ) is False
+    assert sync_skills.http_answers(
+        "u", run=lambda c, timeout: completed(stdout=ALERT_BRIDGE_NOT_READY_503)
+    ) is True
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="000")) is False
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="garbage")) is False
+
+
+def test_alert_probe_503_from_ingress_does_not_activate_alerts():
+    urls = []
+
+    def run(cmd, timeout):
+        if cmd[0] == "curl":
+            urls.append(cmd[-1])
+            return completed(stdout=HAPROXY_503_HTML if "/alert-bridge/" in cmd[-1] else "000")
+        return completed(stdout=CHECK_OUT)
+
+    assert sync_skills.alerts_available("http://vss.example:7777/", run) is False
+    assert urls == [
+        "http://vss.example:7777/alert-bridge/health",
+        "http://vss.example:9080/health",
+    ]
+
+
+def test_sync_keeps_alerts_active_on_bridge_not_ready_and_removes_on_haproxy_503(tmp_path):
+    skills, active = tmp_path / "skills", tmp_path / "active"
+    make_skill(skills, "vss-ask-video", 'vss-requires: "vlm"')
+    make_skill(skills, "vss-manage-alerts", 'vss-requires: "alerts"')
+
+    # Case 1: Alert Bridge is deployed but temporarily degraded (503 status=not_ready
+    # on both probes). sync() must preserve vss-manage-alerts in active_dir.
+    def degraded_run(cmd, timeout):
+        if cmd[0] == "curl":
+            return completed(stdout=ALERT_BRIDGE_NOT_READY_503)
+        return completed(stdout=CHECK_OUT)
+
+    degraded_sel = sync_skills.sync(skills, active, run=degraded_run, log=lambda _: None)
+    assert "vss-manage-alerts" in degraded_sel.active
+    assert sorted(p.name for p in active.iterdir()) == ["vss-ask-video", "vss-manage-alerts"]
+    assert (active / "vss-manage-alerts" / "SKILL.md").is_file()
+
+    # Case 2: No Alert Bridge backend exists behind HAProxy (HTML 503 on ingress,
+    # connection refused on :9080). sync() must remove vss-manage-alerts from active_dir.
+    def missing_backend_run(cmd, timeout):
+        if cmd[0] == "curl":
+            return completed(stdout=HAPROXY_503_HTML if "/alert-bridge/" in cmd[-1] else "\n000")
+        return completed(stdout=CHECK_OUT)
+
+    missing_sel = sync_skills.sync(skills, active, run=missing_backend_run, log=lambda _: None)
+    assert "vss-manage-alerts" not in missing_sel.active
+    assert "vss-manage-alerts" in missing_sel.inactive
+    assert sorted(p.name for p in active.iterdir()) == ["vss-ask-video"]
+    assert not (active / "vss-manage-alerts").exists()
 
 
 # --- selection ----------------------------------------------------------------
@@ -257,23 +401,11 @@ def test_cli_error_exits_one(tmp_path, monkeypatch, capsys):
 
 # --- pin lockstep ---------------------------------------------------------------
 
-def test_vss_ref_defaults_are_in_lockstep_and_readable():
-    """Both harness images must stage skills, docs, and this tool from the SAME
-    ref — two defaults drifting apart means the harnesses ship different skill
-    snapshots (the defect this check exists to prevent). The default is a ref a
-    person can read: the `develop` branch, or a `v*` release tag; a bare commit
-    sha is an override for a reproducible rebuild, never the default."""
-    import re as _re
-    repo = Path(__file__).resolve().parents[4]
-    refs = {}
-    for df in (repo / ".openclaw" / "Dockerfile", repo / ".hermes" / "Dockerfile"):
-        m = _re.search(r"^ARG VSS_REF=(\S+)$", df.read_text(), _re.M)
-        assert m, f"{df} has no VSS_REF default"
-        refs[df.parent.name] = m.group(1)
-    assert refs[".openclaw"] == refs[".hermes"], f"VSS_REF defaults drifted: {refs}"
-    ref = refs[".openclaw"]
-    assert ref == "develop" or _re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?", ref), (
-        f"VSS_REF default {ref!r} is neither `develop` nor a v* release tag")
+def test_harness_image_takes_no_ref():
+    """The harness image carries this tree's skills, docs and CLI from the build
+    context, so a ref would let the image and the checkout disagree."""
+    hermes_df = (Path(__file__).resolve().parents[4] / ".hermes" / "Dockerfile").read_text()
+    assert "ARG VSS_REF" not in hermes_df, "the OpenShell harness image must not fetch a ref"
 
 
 
@@ -288,14 +420,16 @@ def _hermes_sync_wrapper() -> str:
 def test_hermes_sync_targets_hermes_home_skills(tmp_path, hermes_home):
     """Hermes reads $HERMES_HOME/skills only, so the wrapper follows HERMES_HOME
     (unset means /sandbox/.hermes) and owns just its vss/ category there."""
-    wrapper = tmp_path / "vss-hermes-sync"
-    wrapper.write_text(_hermes_sync_wrapper())
-    wrapper.chmod(0o755)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "argv"
-    (bin_dir / "python3").write_text(f'#!/bin/sh\necho "$@" > {log}\n')
-    (bin_dir / "python3").chmod(0o755)
+    stub = bin_dir / "python3.13"
+    stub.write_text(f'#!/bin/sh\necho "$@" > {log}\n')
+    stub.chmod(0o755)
+    wrapper = tmp_path / "vss-hermes-sync"
+    # The image names the interpreter by absolute path, which PATH cannot reach.
+    wrapper.write_text(_hermes_sync_wrapper().replace("/usr/bin/python3.13", str(stub)))
+    wrapper.chmod(0o755)
     (bin_dir / "mkdir").write_text("#!/bin/sh\nexit 0\n")  # /sandbox is not writable here
     (bin_dir / "mkdir").chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
