@@ -132,6 +132,13 @@ ALERT_BRIDGE_NOT_READY_503 = (
 )
 
 
+def test_alert_probe_survives_invalid_utf8_probe_body():
+    def run(cmd, timeout):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+
+    assert sync_skills.http_answers("u", run=run) is False
+
+
 def test_alert_probe_rejects_404_and_5xx_statuses_except_bridge_not_ready():
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="200")) is True
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="401")) is True
