@@ -39,6 +39,7 @@ RUN git init -q /opt/hermes \
     && git -C /opt/hermes checkout -q FETCH_HEAD
 ENV UV_PYTHON=/usr/bin/python3.13 \
     UV_PROJECT_ENVIRONMENT=/opt/hermes/.venv
+# Keep Hermes as an editable install: its setup.py refuses to build a wheel or sdist.
 # `--extra sms` supplies aiohttp for the api_server adapter; strip GPL/patented codecs.
 RUN cd /opt/hermes && uv sync --no-dev --frozen --extra sms \
     && uv pip uninstall --python .venv/bin/python pillow-heif \
@@ -87,6 +88,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd -u 998 -g 999 -m -d /sandbox -s /bin/bash sandbox
 COPY --from=python /opt/pystage/ /
 COPY --from=hermes /opt/hermes /opt/hermes
+# Keep only the 3 of the original 91 config.yaml keys that change runtime
+# behavior (max_turns, approvals.mode, browser.restrict_evaluate); the other 88
+# were dropped intentionally.
 RUN su sandbox -s /bin/sh -c 'set -e; cd /sandbox; H=/opt/hermes/.venv/bin/hermes; \
       $H config set model.default "\${env:HARNESS_MODEL}"; \
       $H config set model.provider custom; \
@@ -101,6 +105,7 @@ COPY --from=vss-src /opt/vss-assets/ /opt/vss-assets/
 COPY .hermes/plugin /opt/vss-assets/plugin
 RUN set -eux; \
     vss --version \
+    # vss_cli resolves VSS_BIN to this path; without the link it reports FileNotFoundError.
     && ln -s /usr/local/vss/bin/vss /usr/local/bin/vss \
     && mkdir -p /opt/vss-skills \
     && cp -R /opt/vss-assets/skills /opt/vss-skills/skills \

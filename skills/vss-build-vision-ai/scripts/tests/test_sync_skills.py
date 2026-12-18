@@ -122,11 +122,31 @@ def test_alert_probe_hits_health_on_ingress_route_then_9080():
     ]
 
 
-def test_alert_probe_any_non_404_status_counts_as_answering():
+def test_alert_probe_rejects_404_and_5xx_statuses():
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="200")) is True
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="401")) is True
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="404")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="500")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="502")) is False
+    assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="503")) is False
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="000")) is False
     assert sync_skills.http_answers("u", run=lambda c, timeout: completed(stdout="garbage")) is False
+
+
+def test_alert_probe_503_from_ingress_does_not_activate_alerts():
+    urls = []
+
+    def run(cmd, timeout):
+        if cmd[0] == "curl":
+            urls.append(cmd[-1])
+            return completed(stdout="503" if "/alert-bridge/" in cmd[-1] else "000")
+        return completed(stdout=CHECK_OUT)
+
+    assert sync_skills.alerts_available("http://vss.example:7777/", run) is False
+    assert urls == [
+        "http://vss.example:7777/alert-bridge/health",
+        "http://vss.example:9080/health",
+    ]
 
 
 # --- selection ----------------------------------------------------------------

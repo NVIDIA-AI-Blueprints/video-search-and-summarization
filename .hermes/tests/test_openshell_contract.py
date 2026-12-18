@@ -86,10 +86,18 @@ def _assert_policy_within_boundary(policy: dict, boundary: dict) -> None:
                     f"policy rule {rule_name!r} REST endpoint {key} must set "
                     "enforcement: enforce"
                 )
+                assert "access" not in ep, (
+                    f"policy rule {rule_name!r} REST endpoint {key} uses an "
+                    f"`access` preset ({ep['access']!r}); specify explicit `rules`"
+                )
                 policy_rules = {
                     (r["allow"]["method"], r["allow"]["path"])
                     for r in ep.get("rules", [])
                 }
+                assert policy_rules, (
+                    f"policy rule {rule_name!r} REST endpoint {key} must "
+                    "declare explicit allow rules"
+                )
                 covered = any(
                     policy_rules
                     <= {
@@ -248,6 +256,13 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             _assert_policy_within_boundary(bad_method, boundary)
 
+        bad_access = copy.deepcopy(policy)
+        gh_ep = bad_access["network_policies"]["github"]["endpoints"][0]
+        gh_ep.pop("rules", None)
+        gh_ep["access"] = "full"
+        with self.assertRaises(AssertionError):
+            _assert_policy_within_boundary(bad_access, boundary)
+
     def test_docs_use_canonical_ghcr_path_and_provider_rotation_precedence(
         self,
     ) -> None:
@@ -270,6 +285,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             readme_text,
         )
 
+        env = _parse_env_file(ROOT / "deploy/docker/services/openshell/openshell.env")
         snippet = _bash_block(
             ROOT / "docs/openshell.mdx", "## Rotating Keys, Models, or Endpoints"
         )
@@ -280,17 +296,29 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 ROOT / "deploy/docker/services/openshell/openshell.env",
                 tmp_path / "deploy/docker/services/openshell/openshell.env",
             )
-            bin_dir = tmp_path / "bin"
-            bin_dir.mkdir()
-            fake_os = bin_dir / "openshell"
+            # Install fake openshell ONLY in the versioned directory (fresh-shell PATH)
+            # and place a decoying older stub in ~/.local/bin to verify precedence.
+            versioned_bin = (
+                tmp_path / ".local/share" / f"openshell-{env['OPENSHELL_TAG']}" / "bin"
+            )
+            versioned_bin.mkdir(parents=True)
+            fake_os = versioned_bin / "openshell"
             fake_os.write_text(
                 '#!/bin/sh\necho \'{"policy":{"network_policies":{"_provider_agent_inference_build":{}}}}\'\n',
                 encoding="utf-8",
             )
             fake_os.chmod(0o755)
-            env_base = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": tmp}
 
-            # Case 1: key-only rotation preserves RUNNING_PROVIDER when harness.env omits HARNESS_PROVIDER.
+            local_bin = tmp_path / ".local/bin"
+            local_bin.mkdir(parents=True)
+            old_os = local_bin / "openshell"
+            old_os.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            old_os.chmod(0o755)
+
+            env_base = {"PATH": f"{local_bin}:/usr/bin:/bin", "HOME": tmp}
+
+            # Case 1: key-only rotation from a fresh shell finds versioned openshell
+            # and preserves RUNNING_PROVIDER when harness.env omits HARNESS_PROVIDER.
             (tmp_path / "harness.env").write_text(
                 "export HARNESS_MODEL=x\n", encoding="utf-8"
             )
@@ -330,6 +358,12 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 check=True,
             )
             self.assertEqual(overridden.stdout, "agent-inference-local")
+
+        teardown_snippet = _bash_block(ROOT / "docs/openshell.mdx", "## Teardown")
+        self.assertIn(
+            'export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"',
+            teardown_snippet,
+        )
 
 
 @unittest.skipUnless(

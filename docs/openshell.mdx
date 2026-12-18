@@ -3,20 +3,69 @@ title: "OpenShell"
 description: ""
 position: 2
 ---
-[NVIDIA OpenShell](https://docs.nvidia.com/openshell/latest/) runs the Hermes agent harness inside an isolated sandbox alongside a VSS deployment (tested with OpenShell `0.1.6`).
+[NVIDIA OpenShell](https://docs.nvidia.com/openshell/v0.1.6/) runs the Hermes agent harness inside an isolated sandbox alongside a VSS deployment (tested with OpenShell `0.1.6`).
+
+- **Declared with the stack**: The OpenShell gateway is declared as a Compose service alongside the rest of VSS (`deploy/docker/services/openshell/compose.yml`, behind `--profile openshell`), so its image tag, port, and mounts are reviewed with the deployment instead of living as host state.
+- **VSS-ready image**: The harness image (`.hermes/Dockerfile`) carries the `vss` CLI, the VSS operation Skills, the `vss_cli` tool plugin, and the single network grant (`vss-backend`) that reaches the deployment.
+- **Manual vs. guided setup**: The [Build Vision AI Skill](/vision-agent/build-vision-ai-skill#agent-harness) can bring up the harness for developer-profile builds; this page is the manual path.
+- **Two stages**: Setup steps 1–4 require no GPU and no VSS deployment (resulting in a working agent you can prove, exec into, and call over HTTP); step 5 attaches a running VSS deployment.
+- **Chat surfaces and report limits**: `hermes chat` and the `:8642` HTTP API work without a VSS deployment; the VSS Web UI chat tab requires one. Video summaries and generated reports return as chat in a harness — structured Human-in-the-Loop (HITL) dialogs and PDF report downloads exist only in the in-stack VSS Agent UI (see [quickstart](/getting-started/quickstart#generate-a-report-with-the-in-stack-vss-agent) and [Video Summarization](/vision-agent/agent-workflows/video-summarization#step-3-generate-a-report-for-uploaded-videos)).
 
 ![VSS on OpenShell: the gateway runs as a Compose service and creates the Hermes sandbox as a networkless workload paired with an egress-enforcing supervisor](./assets/images/openshell/vss-openshell-high-level-architecture.png)
 
 ## Architecture
 
-- **Gateway (`openshell-gateway`)**: Declared in `deploy/docker/services/openshell/compose.yml` behind `--profile openshell` (`127.0.0.1:8080`, health on `127.0.0.1:8082`). Creates and manages sandboxes via `/var/run/docker.sock`.
-- **Workload + Supervisor**: Each sandbox pairs a networkless Hermes workload container (`network_mode=none`, unprivileged `998:999`) with an egress-enforcing supervisor container on host networking. The workload has no direct network access and sees only `openshell:resolve:env:HARNESS_API_KEY` placeholders; the supervisor enforces `.hermes/policy.yaml` (Landlock, process identity, binary paths, L4/REST rules) and injects real credentials at egress.
-- **Provable Boundary**: `.hermes/policy.yaml` is verified offline against `.hermes/boundary.yaml` with `openshell-prover check`.
+For the generic OpenShell control plane, sandbox boundary, and driver design, see the upstream [OpenShell Architecture](https://docs.nvidia.com/openshell/v0.1.6/about/architecture) documentation. The VSS integration adds the following deployment layout and constraints:
 
-## Prerequisites
+- **Per-deployment Compose resources**: `openshell-init` (one-shot container that generates JWT signing keys and mTLS certificates into the `openshell-data` volume) and `openshell-gateway` (`127.0.0.1:8080` for CLI/SDK/supervisor traffic, health listener on `127.0.0.1:8082` because VSS already publishes the Video Analytics API on `:8081`).
+- **Workload + Supervisor split**: Each sandbox pairs a networkless Hermes workload container (`network_mode=none`, unprivileged `998:999`) with an egress-enforcing supervisor container on host networking. The workload-side sandbox runtime applies Landlock and seccomp confinement; the supervisor makes all network egress decisions and injects credentials at egress.
+- **Egress path and credential isolation**: The agent can reach only the endpoints granted in `.hermes/policy.yaml` plus the selected inference provider host, and nothing else. When Hermes (running as `/usr/bin/python3.13`) requests `host.openshell.internal:7777`, the supervisor matches `vss-backend` and dials VSS HAProxy on the agent's behalf; inference calls take the same path with the real provider key added at egress, which is why VSS ships `api_key` as an `openshell:resolve:env:HARNESS_API_KEY` placeholder. For inbound API traffic, the gateway serves Hermes `:8642` under a per-sandbox hostname (`default--hermes.openshell.localhost:8080`).
+- **Upgrading OpenShell**: Bump `OPENSHELL_TAG` in `openshell.env`. Compose pins both `OPENSHELL_SUPERVISOR_IMAGE` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` to the gateway tag, so upgrading OpenShell requires no harness image rebuild.
+- **Deploy order**: Deploy VSS first (via the Build Vision AI Skill or Docker Compose), then start the harness against the running build. The agent inside the sandbox drives VSS via the `vss` CLI and never deploys or tears it down.
+
+![Detailed VSS on OpenShell architecture showing host clients, gateway control plane, workload and supervisor split, and allowed destinations](./assets/images/openshell/vss-openshell-detailed-architecture.png)
+
+![Sequence diagram of Compose openshell-init and gateway bring-up, sandbox creation, and runtime egress matching through vss-backend and agent-inference including the deny path](./assets/images/openshell/vss-openshell-deploy-sequence.png)
+
+<Warning>
+**Host security posture (single-user hosts only):** Enable `--profile openshell` **only on a trusted, single-user host**, and **never change the gateway bind address off `127.0.0.1`**.
+
+- `openshell-gateway` runs as `root` (`user: "0"`) and mounts `/var/run/docker.sock` (`deploy/docker/services/openshell/compose.yml`), giving the gateway full container control (root-equivalent access on the host).
+- `deploy/docker/services/openshell/gateway.toml` sets `disable_tls = true` and `allow_unauthenticated_users = true`, disabling transport encryption and authentication. Safety relies solely on binding to host loopback (`127.0.0.1:8080`), which means any local user or process on the host can call the gateway, create sandboxes, and access sealed credentials.
+- `gateway.toml` sets `app_armor_profile = "Unconfined"` so sandboxes run without AppArmor confinement (required for supervisor mount operations), while the workload still drops all Linux capabilities and sets `no-new-privileges`.
+</Warning>
+
+### Policy and boundary
+
+For how the prover evaluates policies, see upstream [OpenShell Policy Prover](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/policies/prover).
+
+- `.hermes/policy.yaml` is the candidate policy (`vss-backend` TCP on `host.openshell.internal:7777`, plus read-only REST access to PyPI and GitHub). `.hermes/boundary.yaml` is the ceiling it is checked against with `openshell-prover check`, which also permits `POST` on those REST hosts.
+- `binaries` names `/usr/bin/python3.13` rather than `hermes`, because every Hermes entry point is a Python script and the kernel reports the interpreter path.
+- **Proof scope limit**: `openshell-prover check` covers `.hermes/policy.yaml` only. The inference provider profile's endpoints (where real credentials are injected) are merged in at `sandbox create` and sit **outside the proof**.
+
+## Prerequisites and Configuration
 
 - Linux host (`x86_64` or `aarch64`) with Docker Engine + Compose v2 (`docker info` without `sudo`), `curl`, and `jq`.
 - Put `HARNESS_API_KEY` (unquoted; for `agent-inference-local`, use a non-empty placeholder such as `HARNESS_API_KEY=not-used`) and any overrides for `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, or `VSS_PUBLIC_URL` in gitignored `harness.env` at the repository root. Setup commands source `openshell.env` first and `harness.env` second, so `harness.env` wins without clobbering overrides or dirtying tracked `openshell.env`.
+
+### `openshell.env` reference
+
+Every setup command sources `deploy/docker/services/openshell/openshell.env`, and Docker Compose reads the same file via `--env-file`:
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENSHELL_TAG` | `0.1.6` | Gateway, supervisor, and sandbox-runtime image tag; `openshell` CLI and `openshell-prover` must match this release. |
+| `OPENSHELL_GATEWAY_ENDPOINT` | `http://127.0.0.1:8080` | Gateway URL used by the CLI. Must match the `--bind-address` and `--port` flags in `deploy/docker/services/openshell/compose.yml`. |
+| `HERMES_REF` | `v2026.9.14` | Upstream `NousResearch/hermes-agent` tag fetched during image build. |
+| `HARNESS_PROVIDER` | `agent-inference` | Provider profile name under `services/openshell/providers/<HARNESS_PROVIDER>-profile.yaml`. |
+| `HARNESS_BASE_URL` | `https://inference-api.nvidia.com/v1` | Agent chat model OpenAI-compatible base URL, including `/v1`. |
+| `HARNESS_MODEL` | `aws/anthropic/bedrock-claude-opus-5` | Model ID served by `HARNESS_BASE_URL`. |
+| `VSS_PUBLIC_URL` | `http://host.openshell.internal:7777` | VSS deployment origin **as the sandbox sees it**, used by `vss configure` inside the sandbox. |
+
+**Agent model vs. VSS models:**
+
+- `HARNESS_*` configures the agent's own chat model (the LLM Hermes uses to operate VSS), reached by the supervisor with the provider key added at egress.
+- The LLM and VLM used by deployed VSS services (`LLM_*` / `VLM_*`) are deployment profile settings, not harness settings. Changing `HARNESS_MODEL` does not change deployed VSS models, and the harness does not use the profile's LLM unless you explicitly point it there with `agent-inference-local`.
 
 ## Setup
 
@@ -24,7 +73,7 @@ Run from the repository root (`video-search-and-summarization`):
 
 ### 1. Install CLI tools, load settings, and verify the policy
 
-Install OpenShell `0.1.6` into an isolated versioned directory (`$HOME/.local/share/openshell-$OPENSHELL_TAG/bin`) rather than `~/.local/bin` so it does not collide with NemoClaw (`v0.0.127`), which places `~/.local/bin` first on `PATH` and requires OpenShell `0.0.116`.
+Install OpenShell `0.1.6` into an isolated versioned directory (`$HOME/.local/share/openshell-$OPENSHELL_TAG/bin`) rather than `~/.local/bin` so it does not collide with NemoClaw (`v0.0.127`), which places `~/.local/bin` first on `PATH` and requires OpenShell `0.0.116`. Because this `PATH` export applies only to the current shell, later sections below source `openshell.env` and prepend `$HOME/.local/share/openshell-$OPENSHELL_TAG/bin` automatically (or you can add it to your shell profile).
 
 ```bash
 mkdir -p ~/.local/bin && export PATH="$HOME/.local/bin:$PATH"
@@ -45,6 +94,8 @@ mkdir -p "$OPENSHELL_BIN" && export PATH="$OPENSHELL_BIN:$PATH"
   done )
 openshell --version && openshell-prover --version
 openshell-prover check .hermes/policy.yaml --boundary .hermes/boundary.yaml
+# -> result: within_boundary
+# -> coverage: domains=filesystem,network_l4,network_rest,process,landlock
 ```
 
 ### 2. Start and select the OpenShell gateway
@@ -69,6 +120,8 @@ NemoClaw (`v0.0.127`) also binds host port `8080` by default. If NemoClaw's gate
 </Note>
 
 ### 3. Build or pull the Hermes harness image
+
+The build context is the repository checkout root (`.`), and `.hermes/policy.yaml` is baked into the image at `/etc/openshell/policy.yaml`. The tag is derived from the `vss` CLI version, so editing a Skill, the CLI, or the `vss_cli` plugin requires a rebuild.
 
 ```bash
 VERSION="$(cd libs/vss/cli && uvx --with hatch-vcs hatch version)"
@@ -116,7 +169,17 @@ openshell sandbox create \
             exec hermes gateway run'
 ```
 
+Why the create command is shaped this way (for `--expose` mechanics and restart phases, see upstream [OpenShell Sandboxes](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/sandboxes/overview)):
+
+- **Per-sandbox `API_SERVER_KEY` mint**: Minting the key inside the trailing start command (mode `640` in `/sandbox/.hermes/.env`) keeps it unique per sandbox and avoids baking a root PID 1 init wrapper into the image, which fails gateway policy validation.
+- **`${env:...}` config expansion**: The image stores `HARNESS_BASE_URL`, `HARNESS_MODEL`, and `HARNESS_API_KEY` as `${env:...}` references, placing the `openshell:resolve:env:HARNESS_API_KEY` placeholder in the outbound bearer for the supervisor to swap at egress.
+- **`--expose 8642 --expose-authorization-mode bearer-passthrough`**: `8642` is Hermes's API server port (changing it requires setting `API_SERVER_PORT` in `/sandbox/.hermes/.env`, not `gateway.api_server.port` in `config.yaml`). `bearer-passthrough` ensures Hermes's own `Authorization` header reaches the API server instead of being stripped by the gateway.
+- **`--restart-policy on-failure`**: The default (`never`) leaves an exited Hermes dead and the exposed route silently unanswered; `on-failure` restarts Hermes with backoff.
+- **Rerunnable scripted bring-up**: Compose cannot declare sandboxes, so automation should skip only `openshell sandbox create` when the sandbox already exists so an interrupted first run finishes cleanly on retry.
+
 ### 5. Verify and connect to a running VSS deployment
+
+The gateway serves `--expose 8642` on its own `:8080` listener routed by `Host` header (`http://default--hermes.openshell.localhost:8080`, workspace `default`, sandbox `hermes`); `--expose 8642` publishes nothing on host port `8642`.
 
 Once a VSS deployment is serving at `VSS_PUBLIC_URL` (default `http://host.openshell.internal:7777`):
 
@@ -134,18 +197,31 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   http://default--hermes.openshell.localhost:8080/v1/chat/completions \
   -d '{"model":"hermes-agent","messages":[{"role":"user","content":"Reply with: pong"}]}'
 
-# Point at a live VSS deployment, sync active operational skills, and confirm capabilities
+# Point at a live VSS deployment, verify the vss-backend grant, and sync active skills
 openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
 openshell sandbox exec -n hermes -- vss configure check
+openshell sandbox exec -n hermes -- vss vios list
 openshell sandbox exec -n hermes -- vss-hermes-sync
 openshell sandbox exec -n hermes -- hermes chat -q "Which VSS capabilities are available?"
 ```
 
-To copy a host video file into the sandbox workspace, run `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`. Changing `VSS_PUBLIC_URL` away from `http://host.openshell.internal:7777` also requires updating the `vss-backend` endpoint in `.hermes/policy.yaml`.
+Before running `vss configure` against a live deployment, `vss configure check` and `vss vios list` report `no deployment configured` rather than a missing command. A partial deployment is normal — `vss-hermes-sync` activates only matching skills and reports why others are inactive:
+
+```text
+wrote /sandbox/.vss/config.json (3/8 services)
+[vss] skills active: vss-ask-video, vss-generate-video-report,
+vss-manage-video-io-storage, vss-summarize-video; inactive: vss-manage-alerts
+(alert-bridge not reachable), vss-query-analytics (vss command group 'analytics'
+unavailable), vss-search-archive (vss command group 'search' unavailable)
+```
+
+To add videos or camera streams, use the VSS UI's [Video Management Tab](/system-components/user-interface#4-video-management-tab), or copy a host video file directly into the sandbox workspace with `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`. Changing `VSS_PUBLIC_URL` away from `http://host.openshell.internal:7777` also requires updating the `vss-backend` endpoint in `.hermes/policy.yaml`.
 
 ## Optional: Connect the VSS Web UI Chat
 
-`vss-ui` runs on a Docker bridge network and cannot reach the gateway's host-loopback listener (`127.0.0.1:8080`). Publish the sandbox's `:8642` API server on the Docker bridge gateway address (`host.docker.internal` inside `vss-ui`) and print the sandbox's `API_SERVER_KEY`:
+The gateway's unauthenticated API stays on host loopback (`127.0.0.1:8080`), so `vss-ui` (on a Docker bridge network) goes through an `openshell forward` rather than joining a network with the gateway. Publish the sandbox's `:8642` API server on the Docker bridge gateway address (`host.docker.internal` inside `vss-ui`) and print the sandbox's `API_SERVER_KEY`:
+
+![Request path from browser through VSS ingress, vss-ui agent adapter, openshell forward, gateway, and supervisor to Hermes API server :8642](./assets/images/openshell/vss-openshell-request-path.png)
 
 ```bash
 HG=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
@@ -154,7 +230,7 @@ openshell sandbox exec -n hermes --no-tty -- \
   sh -c '. /sandbox/.hermes/.env; printf "AGENT_BACKEND_TOKEN: \"%s\"\n" "$API_SERVER_KEY"'
 ```
 
-For an already-running `_builds/<build>` stack, create `_builds/<build>/ui-hermes.override.yml` (substituting `<API_SERVER_KEY>`) and recreate `vss-ui`:
+For an already-running `_builds/<build>` stack, create `_builds/<build>/ui-hermes.override.yml` (substituting `<API_SERVER_KEY>`) and recreate `vss-ui`. To pass a fixed Hermes session key header from the UI adapter, add `AGENT_BACKEND_HEADERS_JSON: '{"X-Hermes-Session-Key":"<session-key>"}'` to the environment block:
 
 ```yaml
 # _builds/<build>/ui-hermes.override.yml
@@ -181,25 +257,50 @@ docker compose -p "$(docker inspect vss-agent-ui \
 
 Before starting a new build, add `VSS_AGENT_ADAPTER_ENABLED=true`, `VSS_AGENT_BACKEND_PROTOCOL=responses`, `VSS_AGENT_BACKEND_URL=http://host.docker.internal:8642`, `VSS_AGENT_BACKEND_MODEL=hermes-agent`, `VSS_AGENT_BACKEND_TOKEN=<API_SERVER_KEY>`, `NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR=true`, and `NEXT_PUBLIC_ENABLE_CHAT_TAB=true` to `_builds/<build>/override.env` instead.
 
-## Rotating Keys, Models, or Endpoints
-
-Edit `harness.env` at the repository root and reload (preserving the running sandbox's provider unless `harness.env` overrides `HARNESS_PROVIDER`):
+Verify the Web UI path through the deployment's HAProxy ingress (on `responses`, `/api/agent/connection` reports `{"state":"connected"}` even with a dead forward or wrong token, so run a real turn and stream its events):
 
 ```bash
+ORIGIN="http://localhost:$(docker port vss-haproxy-ingress | head -n1 | sed 's/.*://')"
+curl -s "$ORIGIN/api/agent/connection"          # -> {"state":"connected"}
+
+RUN_ID=$(curl -s -X POST "$ORIGIN/api/agent/runs" -H 'Content-Type: application/json' \
+  -d '{"thread_id":"t1","input":[{"role":"user","content":"List the VIOS sensors."}]}' |
+  jq -r .run_id)
+# Stream until run.completed; a wrong token or dead forward surfaces as
+# run.failed with backend_http_error.
+curl -s "$ORIGIN/api/agent/runs/$RUN_ID/events"
+```
+
+## Rotating Keys, Models, or Endpoints
+
+Pick the single change you are making — key rotation updates the running provider in place, whereas model and endpoint changes recreate the sandbox (the gateway, image, and existing providers survive both):
+
+| Change | Edit in `harness.env` | Action |
+|---|---|---|
+| **Key** (current provider) | `HARNESS_API_KEY` | `provider update` + sandbox `stop`/`start` (no recreate) |
+| **Model** (same endpoint) | `HARNESS_MODEL` | Recreate sandbox (keep current provider) |
+| **Endpoint** (another host) | `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY` | Import/create provider if new + recreate sandbox |
+
+Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox, and sourcing `harness.env` last so explicit overrides win):
+
+```bash
+set -a; . deploy/docker/services/openshell/openshell.env; set +a
+export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
 RUNNING_PROVIDER="$(openshell sandbox get hermes -o json 2>/dev/null |
   jq -er '.policy.network_policies | keys[] | select(startswith("_provider_")) |
     sub("^_provider_"; "") | gsub("_"; "-")' 2>/dev/null || true)"
-set -a; . deploy/docker/services/openshell/openshell.env
+set -a
 [ -z "$RUNNING_PROVIDER" ] || HARNESS_PROVIDER="$RUNNING_PROVIDER"
-[ ! -f harness.env ] || . ./harness.env; set +a
+[ ! -f harness.env ] || . ./harness.env
+set +a
 ```
 
-- **Rotate `HARNESS_API_KEY` only** (keeps `/sandbox` and `API_SERVER_KEY`; restart any `openshell forward` afterwards):
+- **Rotate `HARNESS_API_KEY` only**: Because the sandbox only holds a placeholder, updating the provider is the entire credential change; an already-running Hermes API server keeps the old credential until restarted (`stop`/`start` preserves `/sandbox` and `API_SERVER_KEY`, and you only need to restart `openshell forward` afterwards):
   ```bash
   openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait
   openshell sandbox stop hermes && openshell sandbox start hermes
   ```
-- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: if switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and the UI forward + `AGENT_BACKEND_TOKEN` update** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
+- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (returning to an endpoint you have already used needs neither command; use `HARNESS_API_KEY=not-used` for `agent-inference-local`). Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, wait for `/health`, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and re-fetch `API_SERVER_KEY` to update the UI forward + `AGENT_BACKEND_TOKEN`** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
   ```bash
   ID=$(docker ps -a --format '{{.Image}}' \
     --filter label=openshell.ai/sandbox-name=hermes \
@@ -209,7 +310,7 @@ set -a; . deploy/docker/services/openshell/openshell.env
   : "${HARNESS_IMAGE:?set HARNESS_IMAGE to an openshell-hermes-vss:<tag> image}"
   docker image inspect "$HARNESS_IMAGE" >/dev/null && openshell sandbox delete hermes
   ```
-- **Same-origin VSS redeploy / profile swap**: re-run discovery and skill sync so newly added services at the same `VSS_PUBLIC_URL` origin are discovered:
+- **Same-origin VSS redeploy / profile swap**: Re-run discovery and skill sync so newly added services at the same `VSS_PUBLIC_URL` origin are discovered:
   ```bash
   openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
   openshell sandbox exec -n hermes -- vss-hermes-sync
@@ -217,22 +318,53 @@ set -a; . deploy/docker/services/openshell/openshell.env
 
 ## Troubleshooting
 
-- **Sandbox status, active policy, and workload logs**: `openshell sandbox list`, `openshell policy get hermes --full`, and `openshell logs hermes`.
-- **Policy / egress `Connection error` or `403`**: inspect the sibling supervisor container's log (names the blocked host and rule):
+In a new shell, load `openshell.env` and the versioned OpenShell CLI first:
+
+```bash
+set -a; . deploy/docker/services/openshell/openshell.env; set +a
+export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
+set -a; [ ! -f harness.env ] || . ./harness.env; set +a
+```
+
+- **Sandbox status, effective policy, and workload output**: Use `openshell sandbox list` and `openshell policy get hermes --full`. `openshell logs` does not include main-process output (see [Accessing logs](https://docs.nvidia.com/openshell/v0.1.6/observability/accessing-logs)); read Hermes's main-process output directly from the sandbox container:
+  ```bash
+  docker logs "$(docker ps -aq \
+    --filter label=openshell.ai/isolation-role=sandbox \
+    --filter label=openshell.ai/sandbox-name=hermes)"
+  ```
+- **VSS commands missing or unreachable**: `vss: not found` means the sandbox was created from the wrong image; a connection error means the wrong `--policy`. Always reach VSS as `host.openshell.internal`, never `127.0.0.1` (the sandbox has its own loopback). A `403` means the deployment port is not `7777` (`.hermes/policy.yaml` pins `host.openshell.internal:7777`).
+- **Gateway exits or never answers**: Check `address already in use` — the gateway health listener is on `:8082` specifically because VSS publishes Video Analytics on `:8081` (and NemoClaw defaults to `:8080`). Because `docker compose up -d` returns before the listener binds, wait on `http://127.0.0.1:8082/health` before running `openshell gateway add`. When a developer profile runs the gateway, inspect logs through that profile's Compose project (`COMPOSE_PROJECT_NAME`), since the profile renames the container:
+  ```bash
+  docker compose --env-file deploy/docker/services/openshell/openshell.env \
+    -f deploy/docker/services/openshell/compose.yml --profile openshell logs openshell-gateway
+  ```
+- **`launch-scoped gateway authentication` at `sandbox create`**: `openshell-init` did not write the JWT signing keys into `openshell-data`. Re-run `docker compose --env-file deploy/docker/services/openshell/openshell.env -f deploy/docker/services/openshell/compose.yml --profile openshell up openshell-init` and restart the gateway.
+- **Sandbox never reaches `Ready` (`ControlSupervisorExited`)**: The supervisor and sandbox-runtime images do not match the gateway release. Verify `OPENSHELL_TAG` pins both `OPENSHELL_SUPERVISOR_IMAGE` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` in `deploy/docker/services/openshell/compose.yml`.
+- **Hermes keeps restarting**: With `--restart-policy on-failure`, a crashing Hermes restarts with backoff and stays in `Starting` rather than reaching `Error`. Inspect the crash with `docker logs` on the sandbox container above.
+- **`Connection error` or `403` from the agent**: The supervisor denied the outbound call. Hermes runs as `/usr/bin/python3.13`, so look for denials naming that binary in the sibling supervisor container's log:
   ```bash
   docker logs "$(docker ps -q \
     --filter label=openshell.ai/isolation-role=supervisor \
     --filter label=openshell.ai/sandbox-name=hermes)"
   ```
-- **Gateway startup**: `docker compose --env-file deploy/docker/services/openshell/openshell.env -f deploy/docker/services/openshell/compose.yml --profile openshell logs openshell-gateway`.
-- **UI `/api/agent/connection` reports `connected` but chat runs fail**: on `responses`, `/api/agent/connection` does not dial Hermes. Check `openshell forward list` (forwards do not survive host reboots or sandbox recreation) and verify `AGENT_BACKEND_TOKEN` matches `/sandbox/.hermes/.env`.
+- **`401` or `403` on model calls**: Many endpoints answer `GET /v1/models` without valid auth, so test with a chat turn. A `401` means `HARNESS_API_KEY` needs a `provider update` + sandbox restart. A `403` naming the model means the endpoint does not serve the sandbox's `HARNESS_MODEL` — check with `openshell sandbox exec -n hermes -- printenv HARNESS_MODEL` and recreate the sandbox with a supported model ID.
+- **CLI/gateway version mismatch**: Protobuf decode errors against a healthy gateway mean the CLI and gateway releases differ (especially if `~/.local/bin` still holds NemoClaw's `0.0.116`). Check `which openshell`, `openshell --version`, and `OPENSHELL_TAG` in `openshell.env`.
+- **UI `/api/agent/connection` reports `connected` but chat runs fail**: On `responses`, `/api/agent/connection` does not dial Hermes. Check `openshell forward list` (forwards do not survive host reboots or sandbox recreation) and verify `AGENT_BACKEND_TOKEN` matches `/sandbox/.hermes/.env`.
+- **Upstream OpenShell issues**: For prover `unsupported` errors, see [Policy Prover](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/policies/prover); for `gateway.toml` schema v2 migration errors, see [Gateway Configuration](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/gateways/configuration); for restart phases and `Ctrl-P Ctrl-Q` detach from `sandbox connect`, see [Sandboxes](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/sandboxes/overview).
 
-## Teardown
+## Teardown and State Lifecycle
 
-Delete sandboxes via `openshell` **before** running `dev-profile.sh down` or `docker compose down -v` (sandbox containers are gateway siblings, and `-v` wipes `openshell-data` along with sealed provider keys):
+- **Gateway sibling lifecycle**: Sandboxes are sibling containers that Compose never sees. `docker compose down` stops the supervisor and the workload exits, and the next `up` restores both from the gateway's database. Only `openshell sandbox delete` removes sandbox containers and their volumes.
+- **Back up `openshell-data`**: Treat the `openshell-data` volume as durable state, not cache — it holds `gateway.db`, the JWT signing key, and the key-encryption key that seals provider credentials. `dev-profile.sh down` and `docker compose down -v` remove it, so delete sandboxes first.
+- **Where state lives**: CLI gateway registrations live in `~/.config/openshell`; per-sandbox runtime state lives under `/sandbox` inside the workload (`.hermes/.env` with `API_SERVER_KEY`, and `.vss/config.json`).
+- **One gateway per host**: Run one Compose project and one `openshell` profile per gateway so two builds on the same host do not compete for `127.0.0.1:8080`.
+
+Delete sandboxes via `openshell` **before** running `dev-profile.sh down` or `docker compose down -v`:
 
 ```bash
-set -a; . deploy/docker/services/openshell/openshell.env; [ ! -f harness.env ] || . ./harness.env; set +a
+set -a; . deploy/docker/services/openshell/openshell.env; set +a
+export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
+set -a; [ ! -f harness.env ] || . ./harness.env; set +a
 GW=$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep {print $(NF-4)}')
 openshell forward stop 8642 hermes ${GW:+-g "$GW"} 2>/dev/null || true
 openshell sandbox delete hermes ${GW:+-g "$GW"}
@@ -242,3 +374,14 @@ openshell sandbox delete hermes ${GW:+-g "$GW"}
 # docker compose --env-file deploy/docker/services/openshell/openshell.env \
 #   -f deploy/docker/services/openshell/compose.yml --profile openshell stop
 ```
+
+## Adding a Second Harness
+
+OpenShell has no built-in harness concept, so adding a second harness is a parallel set of per-harness files under its own top-level directory `.<name>/`:
+
+- **`.<name>/Dockerfile`**: Builds the harness image with its configuration and baked policy at `/etc/openshell/policy.yaml`.
+- **`.<name>/policy.yaml` and `.<name>/boundary.yaml`**: Candidate and ceiling pair whose `binaries` name the harness's real interpreter path (for example `/usr/local/bin/node` for a Node harness) and whose `process` matches the image's non-root UID/GID.
+- **Provider profile**: A profile under `services/openshell/providers/` whose `binaries` name that same interpreter (the shipped profiles list `/usr/bin/python3.13`).
+- **`openshell sandbox create`**: Points `--from`, `--policy`, `--expose`, and the trailing serve command at the new harness.
+
+Two harness properties decide whether integration remains purely data: **how its HTTP API authenticates** (a static bearer the UI adapter can send, like Hermes's `API_SERVER_KEY`, vs. interactive pairing) and **how it configures its model** (standard OpenAI-compatible base URL + key vs. a custom provider type).
