@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Owned Alerts runtime cleanup. Standard library only; never prune Docker data."""
+"""Owned benchmark runtime cleanup. Standard library only; never prune Docker data."""
 import argparse
 import contextlib
 from datetime import datetime, timezone
@@ -29,6 +29,13 @@ class _RemovalFailure(Exception):
     """Carry the original path through rmtree without its OSError rewrapping."""
     def __init__(self, error):
         self.error = error
+
+
+class LegacyRuntimeSkipped(RuntimeError):
+    """A registered legacy path is retained for separate maintenance."""
+    def __init__(self, path):
+        self.path = path
+        super().__init__('Legacy runtime cleanup skipped; directory left untouched; manual maintenance required')
 
 
 def safe_error_text(value, env=None):
@@ -118,14 +125,36 @@ def validate_runtime_root(uid):
         raise RuntimeError('Unsafe benchmark runtime root ownership or permissions')
 
 
-def create_runtime(registry, run_id):
+def private_directory(path, uid):
+    path.mkdir(mode=0o700, exist_ok=True)
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or stat.S_IMODE(st.st_mode) != 0o700:
+        raise RuntimeError('Runtime parent must be a private directory owned by the benchmark user')
+
+
+def create_runtime(registry, run_id, service=None):
     uid = os.getuid()
     RUNTIME_ROOT.mkdir(mode=0o700, exist_ok=True)
     validate_runtime_root(uid)
-    work = Path(tempfile.mkdtemp(prefix=RUNTIME_PREFIX, dir=RUNTIME_ROOT))
+    if service is None:
+        # Compatibility for previously integrated callers/registrations.
+        work = Path(tempfile.mkdtemp(prefix=RUNTIME_PREFIX, dir=RUNTIME_ROOT))
+    else:
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', service) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', run_id):
+            raise RuntimeError('Invalid runtime service or execution identity')
+        if os.path.lexists(registry):
+            raise RuntimeError('Runtime registration already exists; refusing overwrite')
+        user_root = RUNTIME_ROOT / str(uid)
+        private_directory(user_root, uid)
+        service_root = user_root / service
+        private_directory(service_root, uid)
+        work = service_root / run_id
+        work.mkdir(mode=0o700)  # Never adopt an existing execution directory.
     st = work.lstat()
-    record = dict(version=1, uid=uid, run_id=run_id, path=str(work),
+    record = dict(version=2 if service else 1, uid=uid, run_id=run_id, path=str(work),
                   device=st.st_dev, inode=st.st_ino, token=uuid.uuid4().hex)
+    if service:
+        record.update(service=service, created_at=datetime.now(timezone.utc).isoformat())
     try:
         save(work / MARKER, record)
         save(registry, record)
@@ -147,13 +176,28 @@ def private_json(path, uid):
 
 def validate(registry, uid, run_id):
     record = private_json(registry, uid)
-    if record.get('version') != 1 or record.get('uid') != uid or record.get('run_id') != run_id:
+    if record.get('version') not in (1, 2) or record.get('uid') != uid or record.get('run_id') != run_id:
         raise RuntimeError('Cleanup record does not match the owning run')
     path = Path(record['path'])
-    # Continue to recover owned directories registered before /tmp/benchmark.
-    if path.parent not in (RUNTIME_ROOT, Path(tempfile.gettempdir()).resolve()) or not path.name.startswith(RUNTIME_PREFIX):
+    # Classify only after validating the private owning-run registration. Do not
+    # inspect, adopt or delete legacy directory contents, even if still present.
+    if record['version'] == 1 and path.parent == Path('/tmp') and path.name.startswith(RUNTIME_PREFIX):
+        raise LegacyRuntimeSkipped(path)
+    if record['version'] == 2:
+        service = record.get('service', '')
+        if (not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', service) or
+                not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', run_id) or
+                path != RUNTIME_ROOT / str(uid) / service / run_id):
+            raise RuntimeError('Runtime path does not match registration identity')
+        if os.path.lexists(RUNTIME_ROOT):
+            validate_runtime_root(uid)
+            for parent in (RUNTIME_ROOT / str(uid), path.parent):
+                st = parent.lstat()
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or stat.S_IMODE(st.st_mode) != 0o700:
+                    raise RuntimeError('Runtime parent identity or permissions changed')
+    elif path.parent != RUNTIME_ROOT or not path.name.startswith(RUNTIME_PREFIX):
         raise RuntimeError('Cleanup path is outside the permitted runtime directory')
-    if path.parent == RUNTIME_ROOT and os.path.lexists(RUNTIME_ROOT):
+    elif os.path.lexists(RUNTIME_ROOT):
         validate_runtime_root(uid)
     if not os.path.lexists(path):
         return path
@@ -284,6 +328,11 @@ def _cleanup(registry, uid, run_id, docker_prefix, *, env=None, elevate=True):
                     raise RuntimeError('Runtime survived privileged cleanup')
             attempt['status'] = receipt['status'] = 'clean'
             receipt.pop('error', None)
+        except LegacyRuntimeSkipped as error:
+            receipt.update(status='skipped', reason='legacy_runtime_path', path=str(error.path),
+                           warning=str(error))
+            attempt['status'] = 'skipped'
+            print('[PERF] WARNING: ' + str(error) + ': ' + str(error.path), file=sys.stderr)
         except Exception as error:
             attempt['failure'] = error_details(error, path, env)
             if isinstance(error, subprocess.TimeoutExpired):
@@ -337,13 +386,18 @@ def main():
             with deadline(85):
                 remove(args.registry, args.uid, args.run_id, prefix)
             return 0
+        except LegacyRuntimeSkipped as error:
+            print('[PERF] WARNING: ' + str(error) + ': ' + str(error.path), file=sys.stderr)
+            print(json.dumps(dict(version=1, status='skipped', reason='legacy_runtime_path',
+                                  path=str(error.path), warning=str(error))))
+            return 0
         except Exception as error:
             # No traceback: source lines and Docker inspection output can contain secrets.
             print(json.dumps(dict(version=1, failure=error_details(error), retryable=retryable(error))))
             return 1
     receipt = cleanup(args.registry, args.uid, args.run_id, prefix)
     print(json.dumps(receipt))
-    return 0 if receipt['status'] == 'clean' else 1
+    return 0 if receipt['status'] in ('clean', 'skipped') else 1
 
 
 if __name__ == '__main__':

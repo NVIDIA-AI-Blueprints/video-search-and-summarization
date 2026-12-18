@@ -144,6 +144,8 @@ def test_native_wrapper_does_not_hide_teardown_failure(tmp_path, measurement_exi
         target.write_text("#!/bin/bash\nexit " + str(status) + "\n")
         target.chmod(0o755)
     result = subprocess.run(["bash", str(scripts / "run_benchmark.sh")],
-                            env=dict(os.environ, PERF_NATIVE_ONLY="true"), capture_output=True, text=True)
+                            env=dict(os.environ, PERF_NATIVE_ONLY="true",
+                                     PERF_RUNTIME_ACTIVE=str((scripts / "run_benchmark.sh").resolve())),
+                            capture_output=True, text=True)
     assert result.returncode == 2
     assert "Teardown failed" in result.stderr

@@ -136,3 +136,13 @@ See [HARDWARE.md](HARDWARE.md) for the six-platform matrix, native deployment
 requirements and validation steps. ARM artifact selection uses `arm64-igpu`.
 All six P0 hardware rows are enabled for validation; platform smoke tests are
 still required. Automatic promotion triggers remain disabled during the PoC.
+
+### Disposable deployment storage
+
+The standard entrypoint uses a private registered runtime under
+`/tmp/benchmark/<uid>/<service>/<execution-id>/`. Only disposable deployment
+state is removed there, after diagnostics and owned-resource teardown. Reports,
+native results, provided datasets and shared model caches remain external.
+Registered legacy directories outside `/tmp/benchmark` are skipped with a warning.
+See the [shared runtime tools](../../../libs/vss-perf-tools/README.md#disposable-runtime-directories)
+for ownership checks, local-run behavior and runtime-directory policy.

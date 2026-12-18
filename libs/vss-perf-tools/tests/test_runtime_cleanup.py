@@ -46,6 +46,47 @@ def test_cleanup_preserves_external_data_and_is_idempotent(owned, tmp_path):
     assert clean(registry)['status'] == 'clean'
 
 
+def test_registered_legacy_directory_is_skipped_without_inspection(tmp_path, monkeypatch, capsys):
+    registry = tmp_path / 'runtime-owner.json'
+    with tempfile.TemporaryDirectory(prefix='alerts-perf-', dir='/tmp') as directory:
+        legacy = Path(directory)
+        (legacy / 'keep').write_text('preserve legacy data')
+        st = legacy.stat()
+        record = dict(version=1, uid=os.getuid(), run_id='test-run', path=str(legacy),
+                      device=st.st_dev, inode=st.st_ino, token='private-marker')
+        rc.save(registry, record)
+        rc.save(legacy / rc.MARKER, record)
+        def forbidden(*args, **kwargs):
+            pytest.fail('Legacy skip must not inspect Docker or remove runtime contents')
+        monkeypatch.setattr(rc, 'assert_unused', forbidden)
+        monkeypatch.setattr(rc, 'remove', forbidden)
+        receipt = clean(registry)
+        assert receipt['status'] == 'skipped'
+        assert receipt['reason'] == 'legacy_runtime_path'
+        assert 'WARNING' in capsys.readouterr().err
+        assert (legacy / 'keep').read_text() == 'preserve legacy data'
+        assert rc.private_json(registry, os.getuid()) == record
+        assert rc.private_json(legacy / rc.MARKER, os.getuid()) == record
+        assert 'private-marker' not in json.dumps(receipt)
+        # The lower-level removal path also refuses legacy directories.
+        with pytest.raises(rc.LegacyRuntimeSkipped):
+            rc.validate(registry, os.getuid(), 'test-run')
+
+
+@pytest.mark.parametrize('path', ['/tmp/unrelated', '/var/tmp/alerts-perf-foreign',
+                                 '/tmp/benchmark/../alerts-perf-traversal'])
+def test_out_of_scope_registrations_are_not_treated_as_legacy(tmp_path, path):
+    registry = tmp_path / 'runtime-owner.json'
+    rc.save(registry, dict(version=1, uid=os.getuid(), run_id='test-run', path=path))
+    assert clean(registry)['status'] == 'failed'
+
+
+def test_legacy_skip_does_not_bypass_registration_ownership(tmp_path):
+    registry = tmp_path / 'runtime-owner.json'
+    rc.save(registry, dict(version=1, uid=os.getuid(), run_id='another-run', path='/tmp/alerts-perf-legacy'))
+    assert clean(registry)['status'] == 'failed'
+
+
 @pytest.mark.parametrize('kind', ['marker', 'identity', 'symlink', 'permissions', 'wrong_run'])
 def test_invalid_registration_is_never_deleted(owned, tmp_path, kind):
     work, registry, record = owned
@@ -191,8 +232,8 @@ def test_real_permission_failure_can_be_recovered(owned):
     assert clean(registry)['status'] == 'clean'
 
 
-def test_cli_recovers_legacy_directory_without_original_checkout(tmp_path):
-    with tempfile.TemporaryDirectory(prefix='alerts-perf-') as legacy:
+def test_cli_skips_legacy_directory_without_original_checkout(tmp_path):
+    with tempfile.TemporaryDirectory(prefix='alerts-perf-', dir='/tmp') as legacy:
         work = Path(legacy)
         st = work.lstat()
         registry = tmp_path / 'runtime-owner.json'
@@ -200,23 +241,18 @@ def test_cli_recovers_legacy_directory_without_original_checkout(tmp_path):
                       device=st.st_dev, inode=st.st_ino, token='legacy')
         rc.save(work / rc.MARKER, record)
         rc.save(registry, record)
-        check_pinned_helper_cleanup(work, registry, tmp_path)
-
-
-def check_pinned_helper_cleanup(work, registry, tmp_path):
-    (work / 'clip_storage').mkdir()
-    helper = tmp_path / 'pinned-cleanup.py'
-    helper.write_bytes(Path(rc.__file__).read_bytes())
-    docker = tmp_path / 'docker'
-    docker.write_text('#!/bin/sh\nexit 0\n')
-    docker.chmod(0o700)
-    argv = [sys.executable, str(helper), '--registry', str(registry), '--uid', str(os.getuid()),
-            '--run-id', 'test-run', '--docker-prefix', json.dumps([str(docker)])]
-    for _ in range(2):
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
-        assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout)['status'] == 'clean'
-    assert not work.exists()
+        (work / 'clip_storage').mkdir()
+        helper = tmp_path / 'pinned-cleanup.py'
+        helper.write_bytes(Path(rc.__file__).read_bytes())
+        argv = [sys.executable, str(helper), '--registry', str(registry), '--uid', str(os.getuid()),
+                '--run-id', 'test-run', '--docker-prefix', json.dumps(['/must-not-be-called/docker'])]
+        for extra in ([], [], ['--remove-only']):
+            result = subprocess.run([*argv, *extra], capture_output=True, text=True, timeout=10)
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)['status'] == 'skipped'
+            assert 'WARNING' in result.stderr
+            assert (work / 'clip_storage').is_dir()
+            assert (work / rc.MARKER).is_file()
 
 
 def test_transient_privileged_failure_then_success_preserves_attempts(owned, monkeypatch):

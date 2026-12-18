@@ -302,7 +302,7 @@ die() {
         (cd "${VST_DIR}" && COMPOSE_PROJECT_NAME="${VST_COMPOSE_PROJECT}-nvstreamer" PERF_VST_COMPONENT_PROJECT="${VST_COMPOSE_PROJECT}-nvstreamer" bash deploy.sh down nvstreamer 2>/dev/null) || true
     fi
     # Stop cache cleaner if we started one
-    local _pid_file="/tmp/sys_cache_cleaner.pid"
+    local _pid_file="${CACHE_CLEANER_PID_FILE:-/tmp/sys_cache_cleaner.pid}"
     if [[ -f "${_pid_file}" ]]; then
         local _pid
         _pid=$(cat "${_pid_file}" 2>/dev/null || true)
@@ -343,7 +343,7 @@ cleanup() {
     warn "Interrupted — tearing down containers..."
 
     # Stop cache cleaner if we started one
-    local pid_file="/tmp/sys_cache_cleaner.pid"
+    local pid_file="${CACHE_CLEANER_PID_FILE:-/tmp/sys_cache_cleaner.pid}"
     if [[ -f "${pid_file}" ]]; then
         local pid
         pid=$(cat "${pid_file}" 2>/dev/null || true)
@@ -645,9 +645,9 @@ if [[ "${PLATFORM}" == "jetson" || "${PLATFORM}" == "dgx_spark" ]]; then
         log "  Starting sys_cache_cleaner.sh in background (requires sudo)..."
         sudo -n bash "${CACHE_CLEANER_SCRIPT}" &
         CACHE_CLEANER_PID=$!
-        echo "${CACHE_CLEANER_PID}" > /tmp/sys_cache_cleaner.pid
-        log "  Cache cleaner started (PID ${CACHE_CLEANER_PID}, saved to /tmp/sys_cache_cleaner.pid)"
-        log "  To stop after benchmarks: sudo kill \$(cat /tmp/sys_cache_cleaner.pid)"
+        echo "${CACHE_CLEANER_PID}" > "${CACHE_CLEANER_PID_FILE:-/tmp/sys_cache_cleaner.pid}"
+        log "  Cache cleaner started (PID ${CACHE_CLEANER_PID}, saved to ${CACHE_CLEANER_PID_FILE:-/tmp/sys_cache_cleaner.pid})"
+        log "  To stop after benchmarks: sudo kill \$(cat '${CACHE_CLEANER_PID_FILE:-/tmp/sys_cache_cleaner.pid}')"
     fi
 else
     log "  Platform '${PLATFORM}' does not require cache cleaner — skipping."

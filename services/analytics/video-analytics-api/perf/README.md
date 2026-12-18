@@ -94,19 +94,17 @@ Report publication is intentionally outside this service package.
 
 ## Cleanup safety
 
-The benchmark uses a project-specific directory below `/tmp` whose first path
-component starts with `va-api-perf-`. Teardown removes it only when its
-ownership marker matches the active Compose project.
+The standard entrypoint registers disposable data below
+`/tmp/benchmark/<uid>/video-analytics-api/<execution-id>/data`.
+Reports, diagnostics, shared caches and provided datasets stay outside that tree.
+The shared runtime helper validates ownership and active mounts before deletion;
+Jenkins performs final cleanup after collecting diagnostics.
 
-For a custom location, set both an allowed root and a child directory:
-
-```bash
-export VA_API_PERF_ALLOWED_ROOT=/mnt/perf-work
-export VA_API_PERF_DATA_DIR=/mnt/perf-work/video-analytics-api-run
-```
-
-Repository roots, workspace roots, broad paths, symlinks, and directories
-without a valid ownership marker are rejected.
+The low-level native scripts retain their existing marker checks and custom-root
+interface for manual use. The standard entrypoint rejects conflicting
+`VA_API_PERF_DATA_DIR`/`VA_API_PERF_ALLOWED_ROOT` overrides, leaving those
+external directories untouched. Repository/workspace roots, broad paths, symlinks
+and directories without matching ownership records are never adopted.
 
 ## Tests
 

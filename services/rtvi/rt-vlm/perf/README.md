@@ -127,3 +127,13 @@ separate Thor-compatible Docker runtime, `PERF_THOR_DOCKER_RUNTIME` selects it
 for both VIOS and the RTVI container. This setting does not provision a runtime
 or change the Docker daemon. A host with broken CUDA library/device injection
 still requires node repair; the preflight reports that failure before deployment.
+
+### Disposable deployment storage
+
+The standard entrypoint uses a private registered runtime under
+`/tmp/benchmark/<uid>/<service>/<execution-id>/`. Only disposable deployment
+state is removed there, after diagnostics and owned-resource teardown. Reports,
+native results, provided datasets and shared model caches remain external.
+Registered legacy directories outside `/tmp/benchmark` are skipped with a warning.
+See the [shared runtime tools](../../../../libs/vss-perf-tools/README.md#disposable-runtime-directories)
+for ownership checks, local-run behavior and runtime-directory policy.

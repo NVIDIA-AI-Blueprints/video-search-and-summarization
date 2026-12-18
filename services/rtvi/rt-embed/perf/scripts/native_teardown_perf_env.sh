@@ -67,40 +67,12 @@ log()  {
 warn() { echo -e "${_C_YELLOW}[teardown_perf_env] WARNING:${_C_RESET} $*" >&2; }
 
 cleanup_managed_vst_dir() {
-    [[ -n "${RTVI_MANAGED_VST_DIR}" ]] || return 0
-    if [[ "${RTVI_MANAGED_VST_DIR}" != "${VST_DIR}" ]]; then
-        warn "  Managed VST marker does not match VST_DIR — preserving both paths."
-        return 0
-    fi
-
-    local expected_prefix="/tmp/vss-perf-$(id -u)/rtvi-embed/run."
-    case "${RTVI_MANAGED_VST_DIR}" in
-        "${expected_prefix}"*) ;;
-        *)
-            warn "  Refusing to remove unexpected managed VST path: ${RTVI_MANAGED_VST_DIR}"
-            return 0
-            ;;
-    esac
-    [[ -d "${RTVI_MANAGED_VST_DIR}" ]] || return 0
-
-    if rm -rf -- "${RTVI_MANAGED_VST_DIR}" 2>/dev/null; then
-        log "  ${_C_GREEN}Pipeline-owned VST runtime removed.${_C_RESET}"
-        return 0
-    fi
-
-    local registry="${VST_IMAGE_REGISTRY:-nvcr.io/nvidia/vss-core}"
-    local cleanup_image="${VST_NVSTREAMER_IMAGE:-${registry}/vss-vios-nvstreamer:${VST_IMAGE_TAG:-3.2.0}}"
-    local owner="$(id -u):$(id -g)"
-    warn "  Repairing ownership of Docker-created VST runtime files before cleanup."
-    if docker image inspect "${cleanup_image}" >/dev/null 2>&1 && \
-        docker run --rm --user 0 --entrypoint sh \
-            --mount "type=bind,src=${RTVI_MANAGED_VST_DIR},dst=/cleanup" \
-            "${cleanup_image}" -c "chown -R ${owner} /cleanup" >/dev/null 2>&1; then
-        rm -rf -- "${RTVI_MANAGED_VST_DIR}" 2>/dev/null \
-            && log "  ${_C_GREEN}Pipeline-owned VST runtime removed after ownership repair.${_C_RESET}" \
-            || warn "  Could not remove managed VST runtime after ownership repair: ${RTVI_MANAGED_VST_DIR}"
-    else
-        warn "  Could not repair managed VST runtime ownership with local image ${cleanup_image}."
+    # Directory removal belongs to the registered outer runtime lifecycle,
+    # after containers are down and evidence has been collected.
+    if [[ -n "${PERF_RUNTIME_DIR:-}" && "${VST_DIR}" == "${PERF_RUNTIME_DIR}/deployment/vst" ]]; then
+        log "Registered VST directory retained for lifecycle cleanup."
+    elif [[ -n "${RTVI_MANAGED_VST_DIR:-}" ]]; then
+        warn "Legacy/external VST directory left untouched; manual maintenance required."
     fi
 }
 
@@ -156,7 +128,7 @@ fi
 # Step 4: Stop sys_cache_cleaner
 # ---------------------------------------------------------------------------
 log "Step 4/5: Stopping sys_cache_cleaner..."
-PID_FILE="/tmp/sys_cache_cleaner.pid"
+PID_FILE="${CACHE_CLEANER_PID_FILE:-/tmp/sys_cache_cleaner.pid}"
 if [[ ! -f "${PID_FILE}" ]]; then
     log "  No cache cleaner PID file found — skipping."
 else

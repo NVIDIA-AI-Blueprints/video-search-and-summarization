@@ -196,3 +196,13 @@ ARM64-compatible image; Spark and GB300 use the SBSA variant. Validate each new
 target with `quick_test`, inspect deployment/model readiness, reports, diagnostics
 and cleanup, then run longer scenarios. Enabled scheduling does not certify
 hardware validation. Automatic promotion triggers remain disabled during the PoC.
+
+### Disposable deployment storage
+
+The standard entrypoint uses a private registered runtime under
+`/tmp/benchmark/<uid>/<service>/<execution-id>/`. Only disposable deployment
+state is removed there, after diagnostics and owned-resource teardown. Reports,
+native results, provided datasets and shared model caches remain external.
+Registered legacy directories outside `/tmp/benchmark` are skipped with a warning.
+See the [shared runtime tools](../../../libs/vss-perf-tools/README.md#disposable-runtime-directories)
+for ownership checks, local-run behavior and runtime-directory policy.

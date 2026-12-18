@@ -431,19 +431,26 @@ def main(argv=None):
         for binary in ("docker", "curl", "jq", "ip", "bash", "nvidia-smi"):
             if not shutil.which(binary):
                 raise ValueError(f"Required host executable is missing: {binary}")
-        cleanup_registry = output / "diagnostics/runtime-owner.json"
-        if env.get("PERF_SESSION_DIR"):
-            session = Path(env["PERF_SESSION_DIR"])
-            session_stat = session.lstat()
-            if session.is_symlink() or not session.is_dir() or session_stat.st_uid != os.getuid() or session_stat.st_mode & 0o077:
-                raise RuntimeError("Invalid lifecycle session for runtime registration")
-            cleanup_registry = session / "runtime-owner.json"
-            helper_bytes = Path(runtime_cleanup.__file__).read_bytes()
-            helper_copy = session / "runtime-cleanup.py"
-            helper_copy.write_bytes(helper_bytes)
-            helper_copy.chmod(0o700)
-            runtime_cleanup.save(session / "runtime-tool.json", {"sha256": hashlib.sha256(helper_bytes).hexdigest()})
-        work = runtime_cleanup.create_runtime(cleanup_registry, cleanup_run_id)
+        if env.get("PERF_RUNTIME_DIR"):
+            cleanup_registry = Path(env["PERF_RUNTIME_REGISTRY"])
+            cleanup_run_id = env["PERF_RUNTIME_EXECUTION_ID"]
+            work = runtime_cleanup.validate(cleanup_registry, os.getuid(), cleanup_run_id)
+            if work != Path(env["PERF_RUNTIME_DIR"]):
+                raise RuntimeError("Alerts runtime does not match owning registration")
+        else:
+            cleanup_registry = output / "diagnostics/runtime-owner.json"
+            if env.get("PERF_SESSION_DIR"):
+                session = Path(env["PERF_SESSION_DIR"])
+                session_stat = session.lstat()
+                if session.is_symlink() or not session.is_dir() or session_stat.st_uid != os.getuid() or session_stat.st_mode & 0o077:
+                    raise RuntimeError("Invalid lifecycle session for runtime registration")
+                cleanup_registry = session / "runtime-owner.json"
+                helper_bytes = Path(runtime_cleanup.__file__).read_bytes()
+                helper_copy = session / "runtime-cleanup.py"
+                helper_copy.write_bytes(helper_bytes)
+                helper_copy.chmod(0o700)
+                runtime_cleanup.save(session / "runtime-tool.json", {"sha256": hashlib.sha256(helper_bytes).hexdigest()})
+            work = runtime_cleanup.create_runtime(cleanup_registry, cleanup_run_id)
         if subprocess.run(
             ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         ).returncode:

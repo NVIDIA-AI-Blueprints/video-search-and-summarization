@@ -182,9 +182,10 @@ def test_dataset_paths_cannot_escape_dataset_root(tmp_path):
 @pytest.mark.parametrize("scenario", ["synthetic_alerts", "e2e_alerts_eval", "all"])
 @pytest.mark.parametrize("gpu_model", [None, "RTXPRO6000BW-SE"])
 @pytest.mark.parametrize("cleanup_failure", [False, True])
+@pytest.mark.parametrize("registered", [False, True])
 def test_pipeline_outcome_and_canonical_report(
     tmp_path, monkeypatch, native_exit, verification_failures, expected_exit,
-    inherited_path, scenario, gpu_model, cleanup_failure, request,
+    inherited_path, scenario, gpu_model, cleanup_failure, request, registered,
 ):
     import json
     import os
@@ -228,6 +229,16 @@ def test_pipeline_outcome_and_canonical_report(
     monkeypatch.setattr(runner, "collect_diagnostics", lambda *_: None)
     monkeypatch.setattr(runner.runtime_cleanup, "RUNTIME_ROOT", tmp_path / "benchmark")
     monkeypatch.setattr(runner.runtime_cleanup, "assert_unused", lambda *_, **__: None)
+    if registered:
+        registry = tmp_path / "runtime-owner.json"
+        execution = 'a' * 32
+        runtime = runner.runtime_cleanup.create_runtime(registry, execution, service='alerts-verification')
+        monkeypatch.setenv('PERF_RUNTIME_DIR', str(runtime))
+        monkeypatch.setenv('PERF_RUNTIME_REGISTRY', str(registry))
+        monkeypatch.setenv('PERF_RUNTIME_EXECUTION_ID', execution)
+        def refuse_duplicate_registration(*args, **kwargs):
+            pytest.fail('Alerts must reuse the entrypoint registration')
+        monkeypatch.setattr(runner.runtime_cleanup, 'create_runtime', refuse_duplicate_registration)
     if cleanup_failure:
         def fail_cleanup(registry, *_, **__):
             record = runner.runtime_cleanup.private_json(registry, os.getuid())

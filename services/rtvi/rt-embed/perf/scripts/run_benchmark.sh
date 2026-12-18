@@ -2,6 +2,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+# The outer stdlib bridge registers disposable state before setup/deployment.
+# Re-entry (including native analytics stages) retains the same registration.
+_runtime_entrypoint="$(readlink -f -- "${BASH_SOURCE[0]}")"
+if [[ "${PERF_RUNTIME_ACTIVE:-}" != "$_runtime_entrypoint" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+    _runtime_repo="$(dirname "$_runtime_entrypoint")"
+    while [[ ! -f "$_runtime_repo/libs/vss-perf-tools/runtime_session.py" ]]; do
+        [[ "$_runtime_repo" != / ]] || { echo 'Shared perf runtime tools missing' >&2; exit 1; }
+        _runtime_repo="$(dirname "$_runtime_repo")"
+    done
+    exec python3 "$_runtime_repo/libs/vss-perf-tools/runtime_session.py" \
+        --service rtvi-embed --entrypoint "$_runtime_entrypoint" -- "$@"
+fi
+
 set -euo pipefail
 
 PERF_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,15 +62,12 @@ export BENCHMARK_CONFIG="$runtime_config"
 export COMPOSE_PERF_YAML="$compose_file"
 export PROMETHEUS_CONFIG="$PERF_ROOT/setup/compose/prometheus.perf.yml"
 export DCGM_METRICS_CONFIG="$PERF_ROOT/dcgm/dcgm-metrics-config.csv"
-export ENV_PERF_FILE="$output/native/.env.perf"
+export ENV_PERF_FILE="$PERF_RUNTIME_DIR/deployment/.env.perf"
 export VENV_DIR="$PERF_VENV_DIR"
 export PERF_VENV_PREPARED=true
-if [[ -z "${VST_DIR:-}" ]]; then
-    runtime_base="/tmp/vss-perf-$(id -u)/rtvi-embed"
-    mkdir -p -m 700 "$runtime_base"
-    VST_DIR="$(mktemp -d "${runtime_base}/run.XXXXXXXX")"
-    export RTVI_MANAGED_VST_DIR="$VST_DIR"
-fi
+[[ -n "${PERF_RUNTIME_DIR:-}" && "$VST_DIR" == "$PERF_RUNTIME_DIR/deployment/vst" ]] || {
+    echo 'RTVI requires a registered disposable runtime' >&2; exit 1;
+}
 export VST_DIR
 export COMPOSE_PROJECT_NAME="rtvi-embed-perf-${PERF_RUN_ID:-${BUILD_NUMBER:-$(id -u)}}"
 export VST_COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME}-vst"

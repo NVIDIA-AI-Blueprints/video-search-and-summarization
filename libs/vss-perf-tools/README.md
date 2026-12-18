@@ -59,20 +59,56 @@ Run `pytest libs/vss-perf-tools/tests` in a perf test environment to validate th
 loader, deployment defaults, build-argument forwarding, and Compose interpolation.
 Compose tests need the Docker Compose CLI but do not start containers or pull images.
 
-`runtime_cleanup.py` provides the Alerts adapter with standard-library-only cleanup
-of registered private per-run directories under `/tmp/benchmark`. The runner
-creates a private parent if missing. On hosts with multiple benchmark users,
-the parent can be provisioned as a root-owned sticky directory (mode `1777`).
-It validates a private ownership record,
-directory inode/device, and marker; checks container bind references and host
-mounts; and uses a bounded `sudo -n` retry only when ordinary removal is denied.
-A read-only bind of the host root used for monitoring does not block cleanup.
-It never prunes containers or volumes, follows directory symlinks, or deletes
-shared data. Permission failures include ownership metadata in the cleanup receipt.
-The internal lifecycle guard retains a versioned copy for later recovery, so a
-previous checkout is not required. Existing unregistered leftovers are not adopted.
-An older session with the original helper can still hit the monitoring-mount
-blocker. During maintenance, run the reviewed updated helper against that
-session's original registry as the Jenkins agent user, using the original
-execution ID and Docker access. Leave the pinned helper and lifecycle metadata
-in place so Jenkins can reconcile the session on its next reservation.
+## Disposable runtime directories
+
+The six service `scripts/run_benchmark.sh` entrypoints use the stdlib-only
+`runtime_session.py` bridge. It creates and registers a private execution tree:
+
+```text
+/tmp/benchmark/<uid>/<service>/<execution-id>/
+```
+
+The bridge changes storage locations, not workloads, measurements, KPI decisions,
+images or shared cache configuration. BA and Video Analytics API receive a `data/`
+child. RTVI VLM/Embed stage VST, generated environment files and their cache-cleaner
+PID file here. LVS uses a private copy of Compose assets and relative configmaps.
+Alerts stages its deployment here using the same registration.
+
+`PERF_OUTPUT_DIR`/`--output-json`, native reports, diagnostics, datasets, model
+caches, virtual environments and shared Docker volumes remain external. Explicit
+BA/VAA data-root or RTVI VST overrides conflicting with this disposable layout
+are rejected without adopting or deleting the external data. Persistent directory
+overrides overlapping the runtime are rejected too. Do not place reports or
+shared inputs inside `/tmp/benchmark`.
+
+Under Jenkins, registration and a hash-pinned cleanup helper live in the private
+lifecycle session. The parent guard collects evidence, removes owned resources,
+then calls the helper. Local entrypoints clean after service teardown and save a
+receipt under the report directory's `diagnostics/`. If a service already wrote
+`runtime-cleanup-status.json`, the outer bridge writes
+`runtime-session-cleanup-status.json` instead, preserving the original evidence. Native LVS short-option runs
+without `-d` retain their stack and registered runtime, preserving their existing
+behavior; use the standard common interface for automatic teardown. Local private
+registrations remain in `.runtime-registration/` under the report root; do not
+publish these ownership records as report evidence.
+
+`runtime_cleanup.py` verifies the private registration, service/execution path,
+parent ownership, directory inode/device and ownership marker. Container bind
+references and host mounts are checked before removal. A bounded `sudo -n` retry
+handles container-created files only when ordinary removal is denied. A read-only
+host-root monitoring bind is tolerated; unowned runtime binds still block cleanup.
+No global prune, recursive discovery/adoption, shared-data deletion or symlink
+following is allowed. A missing registration never authorizes cleanup.
+
+The root is created as user-private `0700` if missing. For multiple benchmark
+users an administrator can provision a root-owned sticky `1777` directory instead;
+existing permissions are verified, never silently changed. UID and service parents
+must be private `0700` directories owned by the benchmark user.
+
+Previously registered flat `/tmp/benchmark/alerts-perf-*` trees remain supported.
+Registered legacy `/tmp/alerts-perf-*` trees are skipped with a warning and a
+`skipped` receipt (`reason: legacy_runtime_path`); maintain them separately.
+Jenkins checks this policy before invoking old pinned helpers. Owned resource
+cleanup and normal GPU/port readiness checks still apply after a directory skip.
+A skipped directory is not proof that a node is ready. Retain private registrations
+and pinned helper metadata for recovery; keep report/diagnostic archives unchanged.

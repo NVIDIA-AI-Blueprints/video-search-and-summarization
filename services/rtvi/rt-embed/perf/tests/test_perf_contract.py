@@ -87,18 +87,18 @@ class RTVIEmbedPerfContractTest(unittest.TestCase):
 
     def test_runner_uses_managed_vst_directory_outside_checkout(self):
         runner = (PERF_ROOT / "scripts/run_benchmark.sh").read_text()
-        self.assertIn('if [[ -z "${VST_DIR:-}" ]]; then', runner)
-        self.assertIn('runtime_base="/tmp/vss-perf-$(id -u)/rtvi-embed"', runner)
-        self.assertIn('VST_DIR="$(mktemp -d "${runtime_base}/run.XXXXXXXX")"', runner)
-        self.assertIn('export RTVI_MANAGED_VST_DIR="$VST_DIR"', runner)
+        self.assertIn('runtime_session.py', runner)
+        self.assertIn('--service rtvi-embed --entrypoint', runner)
+        self.assertIn('$VST_DIR" == "$PERF_RUNTIME_DIR/deployment/vst"', runner)
+        self.assertNotIn('/tmp/vss-perf-', runner)
         self.assertNotIn("$output/native/vst_package", runner)
 
-    def test_teardown_only_removes_marked_managed_vst_directory(self):
+    def test_teardown_defers_registered_directory_removal_to_lifecycle(self):
         teardown = (PERF_ROOT / "scripts/native_teardown_perf_env.sh").read_text()
-        self.assertIn('"${RTVI_MANAGED_VST_DIR}" != "${VST_DIR}"', teardown)
-        self.assertIn('/tmp/vss-perf-$(id -u)/rtvi-embed/run.', teardown)
-        self.assertIn('docker run --rm --user 0', teardown)
-        self.assertIn('chown -R ${owner} /cleanup', teardown)
+        self.assertIn('"${VST_DIR}" == "${PERF_RUNTIME_DIR}/deployment/vst"', teardown)
+        self.assertIn('retained for lifecycle cleanup', teardown)
+        self.assertIn('Legacy/external VST directory left untouched', teardown)
+        self.assertNotIn('chown -R ${owner} /cleanup', teardown)
 
     def test_node_exporter_uses_nonstandard_host_port_by_default(self):
         setup = (PERF_ROOT / "scripts/native_setup_perf_env.sh").read_text()

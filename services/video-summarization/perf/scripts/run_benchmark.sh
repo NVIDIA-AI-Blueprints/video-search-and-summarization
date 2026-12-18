@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+
+# The outer stdlib bridge registers disposable state before setup/deployment.
+# Re-entry (including native analytics stages) retains the same registration.
+_runtime_entrypoint="$(readlink -f -- "${BASH_SOURCE[0]}")"
+if [[ "${PERF_RUNTIME_ACTIVE:-}" != "$_runtime_entrypoint" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+    _runtime_repo="$(dirname "$_runtime_entrypoint")"
+    while [[ ! -f "$_runtime_repo/libs/vss-perf-tools/runtime_session.py" ]]; do
+        [[ "$_runtime_repo" != / ]] || { echo 'Shared perf runtime tools missing' >&2; exit 1; }
+        _runtime_repo="$(dirname "$_runtime_repo")"
+    done
+    exec python3 "$_runtime_repo/libs/vss-perf-tools/runtime_session.py" \
+        --service lvs --entrypoint "$_runtime_entrypoint" -- "$@"
+fi
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -44,7 +57,8 @@ PERF_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BENCHMARK_ROOT="$PERF_ROOT/benchmark"
 BENCHMARK_DIR="$BENCHMARK_ROOT/core"
 CONFIG_DIR="$PERF_ROOT/configs"
-COMPOSE_DIR="$PERF_ROOT/setup/compose"
+COMPOSE_SOURCE_DIR="$PERF_ROOT/setup/compose"
+COMPOSE_DIR="${PERF_COMPOSE_ROOT:-$COMPOSE_SOURCE_DIR}"
 SETUP_ENVIRONMENT="$PERF_ROOT/setup/setup_environment.sh"
 VENV_DIR="${PERF_VENV_DIR:-$PERF_ROOT/setup/.venv}"
 
@@ -261,6 +275,10 @@ if [ -z "$BENCHMARK_CONFIG" ]; then
         thor-*|orin-nx-*|spark-*) BENCHMARK_CONFIG="tegra_config.yaml" ;;
         *)                        BENCHMARK_CONFIG="config.yaml" ;;
     esac
+fi
+
+if [[ -n "${PERF_COMPOSE_ROOT:-}" && "$COMPOSE_FILE_PATH" == "$COMPOSE_SOURCE_DIR/"* ]]; then
+    COMPOSE_FILE_PATH="$COMPOSE_DIR/${COMPOSE_FILE_PATH#"$COMPOSE_SOURCE_DIR/"}"
 fi
 
 # Resolve benchmark config: absolute or relative to perf/configs/.

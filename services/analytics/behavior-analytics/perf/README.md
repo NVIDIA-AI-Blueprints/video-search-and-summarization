@@ -85,29 +85,17 @@ and records the violations in the native summary.
 
 ## Cleanup safety
 
-The benchmark uses a dedicated data directory beneath `/tmp`:
+The standard entrypoint registers disposable data below
+`/tmp/benchmark/<uid>/behavior-analytics/<execution-id>/data`.
+Reports, diagnostics, shared caches and provided datasets stay outside that tree.
+The shared runtime helper validates ownership and active mounts before deletion;
+Jenkins performs final cleanup after collecting diagnostics.
 
-```text
-/tmp/ba-perf-<compose-project>-<uid>
-```
-
-Directories under `/tmp` must start with `ba-perf-`. For a custom location,
-set both `BA_PERF_ALLOWED_ROOT` and a child `BA_PERF_DATA_DIR`:
-
-```bash
-export BA_PERF_ALLOWED_ROOT=/mnt/perf-work
-export BA_PERF_DATA_DIR=/mnt/perf-work/behavior-analytics-run
-```
-
-The runner rejects broad paths, symlinks, repository and workspace roots. It
-creates a `.vss-ba-perf-owned` marker and teardown removes a directory only
-when that marker belongs to the active Compose project.
-
-Normal teardown removes volumes belonging to the active benchmark project only.
-Removal of legacy global `mdx_*` volumes is disabled by default. Use
-`BA_PERF_CLEAN_LEGACY_MDX_VOLUMES=true` only for an intentional one-time
-cleanup; the runner prints a warning before doing so.
-
+The low-level native scripts retain their existing marker checks and custom-root
+interface for manual use. The standard entrypoint rejects conflicting
+`BA_PERF_DATA_DIR`/`BA_PERF_ALLOWED_ROOT` overrides, leaving those
+external directories untouched. Repository/workspace roots, broad paths, symlinks
+and directories without matching ownership records are never adopted.
 
 ## Tests
 
