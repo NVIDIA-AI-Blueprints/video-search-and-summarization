@@ -124,8 +124,8 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
     return Availability(configured=True, available=available, base_url=base.group(1) if base else "")
 
 
-def _curl_stdout(url: str, run: Runner = _default_run) -> str | None:
-    """Run curl and return stdout, tolerating non-UTF-8 probe bodies."""
+def _curl_raw_stdout(url: str, run: Runner = _default_run) -> bytes | None:
+    """Run curl and return raw stdout bytes without decoding the body first."""
     cmd = [
         "curl", "-s", "-w", "\n%{http_code}",
         "--max-time", str(PROBE_TIMEOUT_SEC), url,
@@ -135,12 +135,16 @@ def _curl_stdout(url: str, run: Runner = _default_run) -> str | None:
             r = subprocess.run(
                 cmd, capture_output=True, timeout=PROBE_TIMEOUT_SEC + 5,
             )
-            raw = r.stdout or b""
-            return raw.decode("utf-8", errors="replace")
+            return r.stdout or b""
         r = run(cmd, timeout=PROBE_TIMEOUT_SEC + 5)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return None
-    return r.stdout or ""
+    out = r.stdout
+    if out is None:
+        return b""
+    if isinstance(out, bytes):
+        return out
+    return out.encode("utf-8", errors="surrogateescape")
 
 
 def http_answers(url: str, run: Runner = _default_run) -> bool:
@@ -151,20 +155,20 @@ def http_answers(url: str, run: Runner = _default_run) -> bool:
     starting or temporarily rebalancing workers, which still proves the service
     is deployed. Any other non-404 status < 500 (including 401/403 auth
     challenges) also proves a backend is serving."""
-    stdout = _curl_stdout(url, run)
-    if stdout is None:
+    raw = _curl_raw_stdout(url, run)
+    if raw is None:
         return False
-    body, _, status_text = stdout.rstrip("\r\n").rpartition("\n")
+    raw_body, _, raw_status = raw.rstrip(b"\r\n").rpartition(b"\n")
     try:
-        code = int(status_text.strip())
-    except ValueError:
+        code = int(raw_status.strip().decode("ascii"))
+    except (UnicodeDecodeError, ValueError):
         return False
     if 0 < code < 500 and code != 404:
         return True
     if code == 503:
         try:
-            payload = json.loads(body)
-        except ValueError:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
             return False
         return isinstance(payload, dict) and payload.get("status") == "not_ready"
     return False
