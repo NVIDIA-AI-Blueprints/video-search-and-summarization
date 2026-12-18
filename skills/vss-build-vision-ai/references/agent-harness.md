@@ -111,14 +111,31 @@ on every deployment (`vss vios add`; no agent gate).
 
 ### Ingress is still required
 
-The sandbox needs `vss-haproxy-ingress` and a grant for `host.openshell.internal:7777`
-([`services/ingress.md`](services/ingress.md)). Set
-`EXTERNAL_IP=host.openshell.internal` in `override.env` before resolve on most
-profiles (keeping `VSS_PUBLIC_HOST` on `${HOST_IP}` or the Brev FQDN so browser
-links never point at `host.openshell.internal`); on `alerts`, extend
-`haproxy.cfg` instead of repointing `EXTERNAL_IP` (alert-bridge clip URLs). Removal makes any Q3 path a **delta build** unless the
-request named `vss-agent`. Report GPU freed by dropping `llm_*` and, on yes,
-both UI chat and harness API entry points ([`brev.md`](brev.md) for origin links).
+Shipping `vss-haproxy-ingress` is necessary but not sufficient. HAProxy 404s
+any `Host` header outside its `known_host` allowlist, which admits only
+`VSS_PUBLIC_HOST`, `EXTERNAL_IP`, `HOST_IP`, and localhost
+([`services/ingress.md`](services/ingress.md)). The sandbox reaches the host as
+`host.openshell.internal`, so every Compose harness build 404s on its own
+origin until that name holds one of those slots. Set
+`EXTERNAL_IP=host.openshell.internal` in `_builds/<name>/override.env` before
+resolving, and comment the line. `EXTERNAL_IP` is the slot to spend: `HOST_IP`
+must stay bridge-reachable, and the URLs users follow resolve from
+`VSS_PUBLIC_HOST` (on Brev, the FQDN published by the context file, never
+`EXTERNAL_IP`, which holds `host.openshell.internal` and resolves only inside
+the sandbox). Do not ask the user — it is a mechanical consequence of deploying
+the sandbox.
+
+Not on `alerts`: `alert-bridge` rewrites clip URLs from `INTERNAL_IP` to
+`EXTERNAL_IP`, so repointing `EXTERNAL_IP` makes alert evidence unopenable.
+There the curated `haproxy.cfg` is **required** — admit
+`host.openshell.internal` per [`services/ingress.md`](services/ingress.md) and
+leave `EXTERNAL_IP` alone. Do not settle for the origin 404 on the grounds that
+alerts operate reaches Alert Bridge and VA-MCP on their host ports: it costs
+the sandbox the ingress origin every other skill resolves against.
+
+Removal makes any Q3 path a **delta build** unless the request named
+`vss-agent`. Report GPU freed by dropping `llm_*` and, on yes, both UI chat and
+harness API entry points ([`brev.md`](brev.md) for origin links).
 
 ## Ordering
 
@@ -245,6 +262,16 @@ provider, sandbox, skill activation. From the checkout root, run Setup
 through step 4, then
 [verify and connect to a running VSS deployment](../../../docs/openshell.mdx#5-verify-and-connect-to-a-running-vss-deployment).
 This section says only what a *build* changes about them.
+
+**OpenShell v0.1.6 PATH and detached forward:** Setup step 1 installs
+`openshell` into `$HOME/.local/share/openshell-$OPENSHELL_TAG/bin`, so every
+fresh shell invocation that runs `openshell` must source
+`deploy/docker/services/openshell/openshell.env` and prepend
+`export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"` first.
+When starting the Web UI forward (`openshell forward start -d "$HG:8642" "$SANDBOX"`),
+run it **unpiped** (never pipe through `tee`, because `-d` holds stdout open —
+redirect to a log file if needed, never substitute `setsid` without `-d`), then
+verify with `openshell forward list` and `curl -fs "http://$HG:8642/health"`.
 
 **OpenShell v0.1.6 idempotency:** `profile import` may report already-exists on
 a shared host. If `provider create` reports already-exists, reuse it unchanged

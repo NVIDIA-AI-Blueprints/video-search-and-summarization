@@ -80,9 +80,13 @@ if [ -f "$BUILD_DIR/nemoclaw-setup.log" ] \
   fi
 else
   # OpenShell Hermes build: stop optional Web UI forward, then delete sandbox.
+  # Load openshell.env and prepend the versioned OpenShell CLI directory so
+  # teardown works from a fresh shell without hitting NemoClaw's older binary.
+  set -a; . "$REPO/deploy/docker/services/openshell/openshell.env"; set +a
+  export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
   # The registration naming the endpoint, as setup resolves it; a reused
   # registration carries whatever name it already had.
-  GW="$(openshell gateway list | awk 'NF>4 && $(NF-3)=="http://127.0.0.1:8080"{print $(NF-4)}')"
+  GW="$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep{print $(NF-4)}')"
 
   # Only a build that wired the Web UI has a forward; `|| true` covers the rest.
   openshell -g "$GW" forward stop 8642 "$SANDBOX" 2>/dev/null || true
@@ -136,9 +140,13 @@ COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-vss}"
 if [ -n "$(docker ps -aq \
       --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
       --filter "label=com.docker.compose.service=openshell-gateway")" ]; then
+  # Load openshell.env and prepend the versioned OpenShell CLI directory so
+  # fresh shells resolve the 0.1.6 binary instead of NemoClaw's older CLI.
+  set -a; . "$REPO/deploy/docker/services/openshell/openshell.env"; set +a
+  export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
   # The same registration the sandbox section deletes through; no registration
   # for the endpoint leaves it empty, and `list` then fails into the gate below.
-  GW="$(openshell gateway list | awk 'NF>4 && $(NF-3)=="http://127.0.0.1:8080"{print $(NF-4)}')"
+  GW="$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep{print $(NF-4)}')"
   # -g and --all-workspaces, so the gate asks this gateway rather than
   # whichever is active, and sees every workspace's sandboxes, not `default`'s.
   # --all-workspaces prints `<workspace>/<name>`.
