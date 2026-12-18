@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="792pt" height="417.6pt" viewBox="0 0 1056 556.8" role="img" aria-labelledby="title desc">
+<title id="title">Synthetic alerts: verification workflow — one RT-VLM replica</title>
+<desc id="desc">A compact left-to-right flow from test evaluator through Kafka, Alert Agent, RT-VLM, and a confirmed or rejected result. VST supplies video to Alert Agent. E2E starts at the incident video-end timestamp and ends when Alert Agent marks the result ready. Setup, reporting, and timing exclusions appear in separate notes.</desc>
+<rect width="1056" height="556.8" fill="#ffffff"/>
+<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#94a3b8"/></marker></defs>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="32" y="33" font-size="21.33" fill="#172033" font-weight="bold" text-anchor="start">Synthetic alerts: verification workflow</text>
+<text x="528.0" y="56" font-size="14.67" fill="#172033" font-weight="normal" text-anchor="middle">1 RT-VLM replica · synthetic incident workload</text>
+<rect x="32" y="73" width="992" height="37" rx="3" fill="#f8fafc" stroke="#dfe5ee" stroke-width="1"/>
+<text x="46" y="97" font-size="13.4" fill="#172033" font-weight="normal" text-anchor="start">Setup: one source video → distinct streams · wait for VST · set incident rate and duration</text>
+<rect x="32" y="126" width="992" height="63" rx="3" fill="#f8fafc" stroke="#059669" stroke-width="1.5"/>
+<text x="46" y="148" font-size="14.67" fill="#059669" font-weight="bold" text-anchor="start">End-to-end (E2E) measurement</text>
+<text x="46" y="173" font-size="13.4" fill="#172033" font-weight="normal" text-anchor="start">START: video-end timestamp in the incident</text>
+<path d="M542,169 L608,169" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="1010" y="173" font-size="13.4" fill="#172033" font-weight="normal" text-anchor="end">END: Alert Agent marks result ready</text>
+<rect x="32" y="213" width="168" height="77" rx="0" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+<text x="116" y="237" font-size="14.2" fill="#172033" font-weight="bold" text-anchor="middle">Test evaluator</text>
+<text x="116" y="259" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">Create synthetic</text>
+<text x="116" y="276" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">incident messages</text>
+<path d="M200,251.5 L236,251.5" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="238" y="213" width="168" height="77" rx="0" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+<text x="322" y="237" font-size="14.2" fill="#172033" font-weight="bold" text-anchor="middle">Kafka</text>
+<text x="322" y="266" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">Incident topic</text>
+<path d="M406,251.5 L442,251.5" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="444" y="213" width="168" height="77" rx="0" fill="#f8fafc" stroke="#2563eb" stroke-width="1.4"/>
+<text x="528" y="237" font-size="14.2" fill="#172033" font-weight="bold" text-anchor="middle">Alert Agent</text>
+<text x="528" y="259" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">Queue and</text>
+<text x="528" y="276" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">retrieve video clip</text>
+<path d="M612,251.5 L648,251.5" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="650" y="213" width="168" height="77" rx="0" fill="#f8fafc" stroke="#f97316" stroke-width="1.4"/>
+<text x="734" y="237" font-size="14.2" fill="#172033" font-weight="bold" text-anchor="middle">RT-VLM</text>
+<text x="734" y="266" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">Verify video clip</text>
+<path d="M818,251.5 L854,251.5" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="856" y="213" width="168" height="77" rx="0" fill="#f8fafc" stroke="#059669" stroke-width="1.4"/>
+<text x="940" y="237" font-size="14.2" fill="#172033" font-weight="bold" text-anchor="middle">Alert Agent</text>
+<text x="940" y="259" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">Result ready:</text>
+<text x="940" y="276" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">confirmed or rejected</text>
+<rect x="444" y="327" width="168" height="58" rx="0" fill="#f8fafc" stroke="#38bdf8" stroke-width="1.6"/>
+<text x="528" y="350" font-size="14.2" fill="#172033" font-weight="bold" text-anchor="middle">VST</text>
+<text x="528" y="372" font-size="12.4" fill="#172033" font-weight="normal" text-anchor="middle">Stored video</text>
+<path d="M528,327 L528,293" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="540" y="314" font-size="12.4" fill="#5d677a" font-weight="normal" text-anchor="start">Video clip</text>
+<rect x="32" y="407" width="484" height="99" rx="3" fill="#f8fafc" stroke="#dfe5ee" stroke-width="1"/>
+<text x="46" y="431" font-size="14" fill="#172033" font-weight="bold" text-anchor="start">Reporting</text>
+<text x="46" y="453" font-size="12.3" fill="#172033" font-weight="normal" text-anchor="start">Prometheus supplies latency and request metrics.</text>
+<text x="46" y="471" font-size="12.3" fill="#172033" font-weight="normal" text-anchor="start">Compare target, submitted and completed counts.</text>
+<text x="46" y="489" font-size="12.3" fill="#172033" font-weight="normal" text-anchor="start">Confirmed and rejected verdicts are completed work.</text>
+<rect x="532" y="407" width="492" height="99" rx="3" fill="#f8fafc" stroke="#dfe5ee" stroke-width="1"/>
+<text x="546" y="431" font-size="14" fill="#172033" font-weight="bold" text-anchor="start">Outside E2E timing</text>
+<text x="546" y="453" font-size="12.3" fill="#172033" font-weight="normal" text-anchor="start">Video preparation and the preceding video interval.</text>
+<text x="546" y="471" font-size="12.3" fill="#172033" font-weight="normal" text-anchor="start">Elasticsearch indexing and delivery to the user interface.</text>
+<text x="546" y="489" font-size="12.3" fill="#172033" font-weight="normal" text-anchor="start">CV detection and analytics are bypassed in this test.</text>
+<text x="32" y="535" font-size="12.3" fill="#5d677a" font-weight="normal" text-anchor="start">Test settings: 3 incidents per stream per minute · 60 minutes per stream count</text>
+</g></svg>
