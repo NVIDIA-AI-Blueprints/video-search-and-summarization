@@ -285,6 +285,8 @@ Pick the single change you are making — key rotation updates the running provi
 | **Model** (same endpoint) | `HARNESS_MODEL` | Recreate sandbox (keep current provider and endpoint) |
 | **Endpoint** (another host) | `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY` | Import/create provider if new (or `provider update` if its key changed) + recreate sandbox |
 
+When recreating the sandbox for a **model or endpoint** change, if the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, put `HARNESS_BASE_URL` into `harness.env` **before** the reload block below — otherwise the stopped sandbox lookup cannot recover the URL and `openshell sandbox create` may fall back to the wrong endpoint.
+
 Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox for its active provider and `HARNESS_BASE_URL`, and sourcing `harness.env` last so explicit overrides win):
 
 ```bash
@@ -306,7 +308,7 @@ set +a
   openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait
   openshell sandbox stop hermes && openshell sandbox start hermes
   ```
-- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command). If the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, set `HARNESS_BASE_URL` in `harness.env` before deleting the sandbox. Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, wait for `/health`, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and re-fetch `API_SERVER_KEY` to update the UI forward + `AGENT_BACKEND_TOKEN`** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
+- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command). Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, wait for `/health`, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and re-fetch `API_SERVER_KEY` to update the UI forward + `AGENT_BACKEND_TOKEN`** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
   ```bash
   ID=$(docker ps -a --format '{{.Image}}' \
     --filter label=openshell.ai/sandbox-name=hermes \

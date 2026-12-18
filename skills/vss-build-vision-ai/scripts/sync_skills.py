@@ -124,6 +124,25 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
     return Availability(configured=True, available=available, base_url=base.group(1) if base else "")
 
 
+def _curl_stdout(url: str, run: Runner = _default_run) -> str | None:
+    """Run curl and return stdout, tolerating non-UTF-8 probe bodies."""
+    cmd = [
+        "curl", "-s", "-w", "\n%{http_code}",
+        "--max-time", str(PROBE_TIMEOUT_SEC), url,
+    ]
+    try:
+        if run is _default_run:
+            r = subprocess.run(
+                cmd, capture_output=True, timeout=PROBE_TIMEOUT_SEC + 5,
+            )
+            raw = r.stdout or b""
+            return raw.decode("utf-8", errors="replace")
+        r = run(cmd, timeout=PROBE_TIMEOUT_SEC + 5)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return None
+    return r.stdout or ""
+
+
 def http_answers(url: str, run: Runner = _default_run) -> bool:
     """curl is in every runtime; 404 means unrouted and 5xx normally means the
     ingress route exists with no backend behind it (for example HAProxy returns
@@ -132,15 +151,10 @@ def http_answers(url: str, run: Runner = _default_run) -> bool:
     starting or temporarily rebalancing workers, which still proves the service
     is deployed. Any other non-404 status < 500 (including 401/403 auth
     challenges) also proves a backend is serving."""
-    try:
-        r = run(
-            ["curl", "-s", "-w", "\n%{http_code}",
-             "--max-time", str(PROBE_TIMEOUT_SEC), url],
-            timeout=PROBE_TIMEOUT_SEC + 5,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    stdout = _curl_stdout(url, run)
+    if stdout is None:
         return False
-    body, _, status_text = (r.stdout or "").rstrip("\r\n").rpartition("\n")
+    body, _, status_text = stdout.rstrip("\r\n").rpartition("\n")
     try:
         code = int(status_text.strip())
     except ValueError:
