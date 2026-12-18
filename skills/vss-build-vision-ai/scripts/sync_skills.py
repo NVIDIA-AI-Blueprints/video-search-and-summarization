@@ -124,8 +124,10 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
 
 
 def http_answers(url: str, run: Runner = _default_run) -> bool:
-    """curl is in every runtime; any HTTP status but 404 means "something is
-    routed there", the vss CLI's own presence rule for ingress probes."""
+    """curl is in every runtime; 404 means unrouted and 5xx means the ingress
+    route exists with no backend behind it (for example HAProxy returns 503 for
+    /alert-bridge/health when Alert Bridge is not deployed). Any other HTTP
+    status (including 401/403 auth challenges) proves a backend is serving."""
     try:
         r = run(
             ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
@@ -138,7 +140,7 @@ def http_answers(url: str, run: Runner = _default_run) -> bool:
         code = int((r.stdout or "").strip())
     except ValueError:
         return False
-    return code > 0 and code != 404
+    return 0 < code < 500 and code != 404
 
 
 def alerts_available(base_url: str, run: Runner = _default_run) -> bool:
