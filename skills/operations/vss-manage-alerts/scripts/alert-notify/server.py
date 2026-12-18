@@ -90,11 +90,20 @@ def _build_backend(name: str) -> NotifierBase:
 _sensor_cache: dict[str, str] = {}
 
 
-def _pick_stream_id(streams: list[dict], fallback: str) -> str:
-    for s in streams:
-        if s.get("isMain"):
-            return s.get("streamId", fallback)
-    return streams[0].get("streamId", fallback) if streams else fallback
+def _pick_stream_id(streams: list[dict]) -> str | None:
+    first_stream_id: str | None = None
+    for stream in streams:
+        if not isinstance(stream, dict):
+            continue
+        stream_id = stream.get("streamId")
+        if not isinstance(stream_id, str) or not stream_id.strip():
+            continue
+        stream_id = stream_id.strip()
+        if stream.get("isMain"):
+            return stream_id
+        if first_stream_id is None:
+            first_stream_id = stream_id
+    return first_stream_id
 
 
 async def _resolve_stream_id(sensor_ref: str) -> str | None:
@@ -103,10 +112,11 @@ async def _resolve_stream_id(sensor_ref: str) -> str | None:
     Strategy:
     1. If sensor_ref is already a UUID sensorId, /sensor/{id}/streams returns 200.
     2. Otherwise, /sensor/list to match by sensorId or name -> /sensor/{id}/streams.
-    Results are cached in-process.
+    Only valid streamIds are cached in-process; unresolved lookups are not cached.
     """
-    if sensor_ref in _sensor_cache:
-        return _sensor_cache[sensor_ref]
+    cached = _sensor_cache.get(sensor_ref)
+    if isinstance(cached, str) and cached.strip():
+        return cached
 
     if not _http_client or not VST_ENDPOINT:
         return None
@@ -117,8 +127,8 @@ async def _resolve_stream_id(sensor_ref: str) -> str | None:
         resp = await _http_client.get(f"{base}/sensor/{sensor_ref}/streams")
         if resp.status_code == 200:
             streams = resp.json()
-            if isinstance(streams, list) and streams:
-                sid = _pick_stream_id(streams, sensor_ref)
+            sid = _pick_stream_id(streams) if isinstance(streams, list) else None
+            if sid:
                 _sensor_cache[sensor_ref] = sid
                 return sid
     except Exception:
@@ -129,8 +139,10 @@ async def _resolve_stream_id(sensor_ref: str) -> str | None:
         resp.raise_for_status()
         real_sensor_id = None
         for sensor in resp.json():
-            if sensor.get("sensorId") == sensor_ref or sensor.get("name") == sensor_ref:
-                real_sensor_id = sensor["sensorId"]
+            if isinstance(sensor, dict) and (
+                sensor.get("sensorId") == sensor_ref or sensor.get("name") == sensor_ref
+            ):
+                real_sensor_id = sensor.get("sensorId")
                 break
         if not real_sensor_id:
             logger.warning("Sensor '%s' not found in VST sensor list", sensor_ref)
@@ -143,15 +155,20 @@ async def _resolve_stream_id(sensor_ref: str) -> str | None:
         resp = await _http_client.get(f"{base}/sensor/{real_sensor_id}/streams")
         resp.raise_for_status()
         streams = resp.json()
-        if isinstance(streams, list) and streams:
-            sid = _pick_stream_id(streams, real_sensor_id)
+        sid = _pick_stream_id(streams) if isinstance(streams, list) else None
+        if sid:
             _sensor_cache[sensor_ref] = sid
             return sid
     except Exception as exc:
         logger.warning("Failed to get streams for sensor %s: %s", real_sensor_id, exc)
+        return None
 
-    _sensor_cache[sensor_ref] = real_sensor_id
-    return real_sensor_id
+    logger.warning(
+        "No valid streamId for sensor %s (sensor_ref=%s); cannot resolve streamId",
+        real_sensor_id,
+        sensor_ref,
+    )
+    return None
 
 
 def _rewrite_to_public(video_url: str) -> str:
