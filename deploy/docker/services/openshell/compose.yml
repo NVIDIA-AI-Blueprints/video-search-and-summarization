@@ -16,12 +16,23 @@ services:
     profiles: [openshell]
     depends_on: { openshell-init: { condition: service_completed_successfully } }
     restart: unless-stopped
+    # Host networking + loopback bind only: while allow_unauthenticated_users=true,
+    # anyone who reaches the listener can create sandboxes and read credentials.
+    # Never move the gateway onto a shared network to fix the UI route.
+    # Pass bind flags explicitly because the image CMD overrides gateway.toml and
+    # `command: []` is treated as unset by Compose.
+    # No Docker healthcheck is declared; setup waits on 127.0.0.1:8082/health
+    # (moved off 8081 because VSS publishes Video Analytics on 8081).
     network_mode: host
     command: ["--bind-address", "127.0.0.1", "--port", "8080"]
+    # Root is required for /var/run/docker.sock and openshell-data; group_add alone
+    # is insufficient because the image's UID 1000 has no /etc/passwd entry.
     user: "0"
     environment:
       OPENSHELL_GATEWAY_CONFIG: /etc/openshell/gateway.toml
       OPENSHELL_DB_URL: "sqlite:/var/lib/openshell/gateway.db?mode=rwc"
+      # Both images must match the gateway release (OPENSHELL_TAG); these env vars
+      # override gateway.toml, so keep them pinned here rather than in the TOML.
       OPENSHELL_SUPERVISOR_IMAGE: ghcr.io/nvidia/openshell/supervisor:${OPENSHELL_TAG}
       OPENSHELL_SANDBOX_RUNTIME_IMAGE: ghcr.io/nvidia/openshell/sandbox:${OPENSHELL_TAG}
       XDG_DATA_HOME: /var/lib/openshell

@@ -2047,6 +2047,8 @@ def _run_direct(
 
 def test_direct_endpoint_sends_the_api_key_as_a_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(config_mod.VLM_API_KEY_ENV, "sk-test")
+    monkeypatch.setenv("VSS_RELAY_RUN", "run-1")
+    monkeypatch.setenv("VSS_RELAY_TRIAL", "trial_2")
 
     result, captured = _run_direct(
         monkeypatch, _direct_deployment(), VlmInput(prompt="What?", media_url="http://h/clip.mp4")
@@ -2055,6 +2057,8 @@ def test_direct_endpoint_sends_the_api_key_as_a_bearer_token(monkeypatch: pytest
     assert result.exit == Exit.SUCCESS
     assert captured["url"] == f"{DIRECT_URL}/v1/chat/completions"
     assert captured["headers"]["Authorization"] == "Bearer sk-test"
+    assert captured["headers"]["X-Relay-Run"] == "run-1"
+    assert captured["headers"]["X-Relay-Trial"] == "trial_2"
 
 
 def test_no_authorization_header_without_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
