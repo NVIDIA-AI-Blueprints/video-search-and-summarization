@@ -122,16 +122,15 @@ class TestTrajectory:
         """Test smooth_trajectory with points greater than smooth_min_points."""
         smoothed = large_trajectory.smooth_trajectory
         
-        # Smoothed trajectory has one fewer point due to moving average algorithm
-        assert len(smoothed) == len(large_trajectory.points) - 1
+        # One smoothed point per original point
+        assert len(smoothed) == len(large_trajectory.points)
         assert smoothed != large_trajectory.points
         
         # Smoothed points should be different from original (due to noise reduction)
         # The smoothing algorithm provides meaningful smoothing for noisy data
         # Just verify that smoothing is applied (some points differ)
         differences = sum(1 for i, smooth in enumerate(smoothed) 
-                         if i < len(large_trajectory.points) - 1 and 
-                         (abs(large_trajectory.points[i].x - smooth.x) > 1e-10 or 
+                         if (abs(large_trajectory.points[i].x - smooth.x) > 1e-10 or
                           abs(large_trajectory.points[i].y - smooth.y) > 1e-10))
         assert differences > 0  # At least some points should be smoothed
 
@@ -151,12 +150,11 @@ class TestTrajectory:
             smooth_window_size=1
         )
         smoothed_ws1 = traj_ws1.smooth_trajectory
-        # With window size 1, smoothing still reduces length by 1
-        assert len(smoothed_ws1) == len(points) - 1
-        # Values should be same as original but shifted by 1 (skips first point)
-        for i, smooth_pt in enumerate(smoothed_ws1):
-            assert smooth_pt.x == points[i + 1].x
-            assert smooth_pt.y == points[i + 1].y
+        # A window of one point averages nothing: the trajectory comes back unchanged
+        assert len(smoothed_ws1) == len(points)
+        for smooth_pt, point in zip(smoothed_ws1, points):
+            assert smooth_pt.x == point.x
+            assert smooth_pt.y == point.y
         
         # Test with larger window size
         traj_ws10 = Trajectory(
@@ -168,7 +166,30 @@ class TestTrajectory:
             smooth_window_size=10
         )
         smoothed_ws10 = traj_ws10.smooth_trajectory
-        assert len(smoothed_ws10) == len(points) - 1
+        assert len(smoothed_ws10) == len(points)
+
+    def test_smooth_trajectory_starts_at_first_point(self, large_trajectory):
+        """The trailing window at the first point holds only edge copies of that point."""
+        smoothed = large_trajectory.smooth_trajectory
+        assert smoothed[0].x == pytest.approx(large_trajectory.points[0].x)
+        assert smoothed[0].y == pytest.approx(large_trajectory.points[0].y)
+
+    def test_speed_over_time_constant_velocity(self):
+        """Segments past the smoothing warm-up report the true speed of a constant-velocity track."""
+        # 40 points 1 unit apart over 39 seconds: 1 unit per second throughout.
+        points = [Coordinate(x=float(i), y=0.0, z=0.0) for i in range(40)]
+        start = datetime(2024, 1, 1, 12, 0, 0)
+        end = datetime(2024, 1, 1, 12, 0, 39)
+        traj = Trajectory(
+            calibration_type=CalibrationType.IMAGE,
+            id="constant_velocity",
+            start=start,
+            end=end,
+            points=points,
+        )
+        speeds = traj._raw_speed_over_time()
+        # The first entry averages in the warm-up segment; the rest are steady state.
+        assert speeds[1:] == pytest.approx([1.0] * (len(speeds) - 1))
 
     def test_distance_single_point(self, single_point_trajectory):
         """Test distance calculation with single point."""
@@ -498,8 +519,8 @@ class TestTrajectory:
             speed_segment_size=8
         )
         
-        # Should apply smoothing (length will be reduced by 1)
-        assert len(trajectory2.smooth_trajectory) == len(points) - 1
+        # Should apply smoothing (one smoothed point per original point)
+        assert len(trajectory2.smooth_trajectory) == len(points)
 
     def test_distance_with_less_than_two_trajectory_points(self):
         """Test distance calculation when stride processing results in less than 2 points."""
@@ -637,14 +658,14 @@ class TestTrajectory:
         )
         
         smoothed = trajectory.smooth_trajectory
-        # Smoothing always reduces length by 1
-        assert len(smoothed) == len(points) - 1
+        # Smoothing keeps one point per original point
+        assert len(smoothed) == len(points)
         
         if window_size == 1:
-            # Window size 1 should return values same as original but shifted by 1 (skips first point)
-            for i, smooth_pt in enumerate(smoothed):
-                assert abs(smooth_pt.x - points[i + 1].x) < 1e-10
-                assert abs(smooth_pt.y - points[i + 1].y) < 1e-10
+            # Window size 1 should return the original values
+            for smooth_pt, point in zip(smoothed, points):
+                assert abs(smooth_pt.x - point.x) < 1e-10
+                assert abs(smooth_pt.y - point.y) < 1e-10
         else:
             # Larger windows should smooth the trajectory
             # Check that some points are different (smoothed)
