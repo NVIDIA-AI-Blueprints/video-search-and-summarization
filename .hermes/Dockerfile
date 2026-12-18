@@ -130,6 +130,7 @@ RUN set -eux; \
 
 RUN mkdir -p /etc/openshell && chmod 0755 /etc/openshell
 COPY --chmod=0644 .hermes/policy.yaml /etc/openshell/policy.yaml
+COPY --chmod=0444 .hermes/LICENSE-3rd-party.txt /opt/hermes/LICENSE-3rd-party.txt
 
 # Real directories (not symlinks): OpenShell chowns read_write paths at sandbox start.
 RUN for d in task output logs tests solution; do mkdir -p "/$d" && chmod 777 "/$d"; done

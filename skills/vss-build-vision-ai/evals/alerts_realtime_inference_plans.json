@@ -4,6 +4,13 @@
   ],
   "profile": "alerts-realtime-inference-plans",
   "runtime_deploy": false,
+  "resources": {
+    "platforms": {
+      "ANY": {
+        "gpu_count": 0
+      }
+    }
+  },
   "expects": [
     {
       "artifact_expected": false,
