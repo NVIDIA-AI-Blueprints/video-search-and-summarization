@@ -9,7 +9,8 @@
 - Alert enhancement — a custom VLM response parser returning structured fields
   instead of a Yes/No verdict: `2d_cv` only, wired per
   [`services/alerts.md`](../services/alerts.md#custom-vlm-response-parser-alert-enhancement).
-- RTX PRO 4500 Blackwell (`RTXPRO4500BW`) is supported only with a remote LLM.
+- RTX PRO 4500 Blackwell (`RTXPRO4500BW`) is supported for Alerts only. The
+  profile runs no LLM, so it needs no remote LLM either.
 
 ## Profile Service Set
 
@@ -42,7 +43,6 @@ need MCP add `vss-va-mcp` explicitly (`services/sop.md`).
 | ELK | `elasticsearch`, `elasticsearch-init-container`, `kafka`, `kafka-topic-init-container`, `redis`, `kibana`, `logstash`, `broker-health-check`, `kibana-init-container-alerts` |
 | VIOS | `nvstreamer-alerts`, `centralizedb`, `vst-ingress`, `sensor-ms`, `streamprocessing-ms` |
 | UI | `vss-ui` |
-| Video-analytics MCP (required while stock agent configs use it) | `vss-va-mcp` |
 | Ingress | `vss-haproxy-ingress` |
 
 ## Profile-specific environment knobs

@@ -36,9 +36,7 @@ global:
   externalHost: "EXTERNAL_HOST" # e.g. vss-alerts.140.238.75.84.nip.io
   externalPort: "" # Default 80 (http) / 443 (https): use "" — chart omits :port in URLs. Non-default port only: e.g. "8080", "8443".
   kibanaPublicUrl: ""
-  llmBaseUrl: ""
   vlmBaseUrl: ""
-  llmName: "nvidia/nemotron-3.5-lightning-30b-a3b"
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
 
 # Shared umbrella helm/services/nims — override gpuType here (see dev-profile-alerts/values.yaml for full nims.* defaults).

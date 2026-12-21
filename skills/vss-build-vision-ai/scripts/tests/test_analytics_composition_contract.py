@@ -319,7 +319,7 @@ def test_active_build_flow_guards_harness_only_deltas() -> None:
         'uv run "$REPO/skills/vss-build-vision-ai/scripts/resolve_service_graph.py"'
     )
 
-    assert "Harness-only delta invariant" in step_five
+    assert "Harness-only invariant" in step_five
     assert "ADDED_PROFILES=∅" in step_five
     assert "REMOVED_PROFILES" in step_five
     assert command in step_five
@@ -336,9 +336,9 @@ def test_active_build_flow_guards_harness_only_deltas() -> None:
     assert '--final "$FINAL_PROFILES"' in composition
     assert '--requested "${REQUESTED_PROFILES:-}"' in composition
     assert "bypass generic forward-closure/unused-service pruning" in step_five
-    assert "harness-only delta bypasses owner pruning" in agent_owner
-    assert "preserve `vss-ui`" in agent_owner
-    assert "`phoenix` leaves with the agent" in agent_owner
+    assert "harness-only build bypasses owner pruning" in agent_owner
+    assert "preserve the Foundation as it is" in agent_owner
+    assert "the developer profiles ship no `phoenix`" in agent_owner
 
 
 @requires_docker_compose
@@ -429,10 +429,11 @@ def test_explicit_legacy_mcp_selection_remains_available(tmp_path: Path) -> None
 
     assert "vss-va-mcp" in services
     assert "vss-agent" not in services
-    assert document["services"]["vss-va-mcp"]["command"][0:3] == [
+    assert document["services"]["vss-va-mcp"]["command"][0:4] == [
         "mcp",
         "serve",
         "--config_file",
+        str(WAREHOUSE_VA_MCP_CONFIG),
     ]
     assert any(
         target.service == "vss-va-mcp" and "9901" in target.url

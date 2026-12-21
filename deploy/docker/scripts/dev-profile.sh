@@ -726,7 +726,7 @@ function usage() {
   echo "                                     - IGX-THOR"
   echo "                                     - AGX-THOR"
   echo "                                     - OTHER"
-  echo "                                   • RTXPRO4500BW is only valid for alerts with a remote LLM"
+  echo "                                   • RTXPRO4500BW is only valid for alerts"
   echo "                                   • DGX-SPARK, IGX-THOR, and AGX-THOR only valid when profile is base or alerts"
   echo "                                   • profile search additionally supported on DGX-SPARK and AGX-THOR (not IGX-THOR):"
   echo "                                     VLM must be remote (--use-remote-vlm); LLM defaults to remote, pass"
@@ -1044,17 +1044,13 @@ function process_args() {
         ((_all_good++))
       fi
 
-      # RTX PRO 4500 Blackwell is validated only for Alerts with a remote LLM.
+      # RTX PRO 4500 Blackwell is validated only for Alerts, which runs no LLM.
       # Keep this policy outside SKIP_HARDWARE_CHECK: that escape hatch skips
       # host probing in CI, not unsupported profile/model combinations.
       case "${hardware_profile}" in
         RTXPRO4500BW)
           if [[ "${profile}" != "alerts" ]]; then
             echo "[ERROR] Hardware profile 'RTXPRO4500BW' is only valid for profile alerts, not '${profile}'"
-            ((_all_good++))
-          fi
-          if ! contains_element "use-remote-llm" "${options_provided[@]}"; then
-            echo "[ERROR] Hardware profile 'RTXPRO4500BW' requires --use-remote-llm with LLM_ENDPOINT_URL"
             ((_all_good++))
           fi
           ;;
@@ -1853,9 +1849,12 @@ function state_up() {
   # A local LLM reads services/nim/<slug>/hw-<HARDWARE_PROFILE>[-shared].env as a
   # Compose env_file. A missing file surfaces as an opaque Compose error after the
   # stack has begun coming up, so fail here with the actual reason instead.
+  # Only a profile whose Compose profile list names the LLM service starts one;
+  # the others (base, alerts, search) run no LLM and need no tuning file.
   local _llm_slug_final _llm_hw_env _llm_hw_suffix
   _llm_slug_final="$(get_env_value "${_generated_env}" "LLM_NAME_SLUG")"
-  if [[ "${llm_mode}" != "remote" ]] && [[ -n "${_llm_slug_final}" ]] && [[ "${_llm_slug_final}" != "none" ]]; then
+  if [[ "${llm_mode}" != "remote" ]] && [[ -n "${_llm_slug_final}" ]] && [[ "${_llm_slug_final}" != "none" ]] \
+    && grep -qF 'llm_${LLM_MODE}_${LLM_NAME_SLUG}' "${_source_env}" "${_overrides_env}"; then
     _llm_hw_suffix=""
     [[ "${llm_mode}" == "local_shared" ]] && _llm_hw_suffix="-shared"
     _llm_hw_env="${deployment_directory}/services/nim/${_llm_slug_final}/hw-${hardware_profile}${_llm_hw_suffix}.env"

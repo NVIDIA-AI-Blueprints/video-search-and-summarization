@@ -33,16 +33,16 @@ a peer, nothing else reaches the agent, so the whole owner (and the LLM peer onl
 `vss-agent` required) is pruned as unreachable. "Headless" is just the explicit
 name for that pruning, not a separate trigger. This is ordinary capability
 pruning only. It does not apply when Q3 is the sole customization: that
-harness-only delta bypasses owner pruning and removes only the harness-owned
-keys defined in `SKILL.md` Step 5.
+harness-only build bypasses owner pruning and keeps the Foundation set as it
+is (`SKILL.md` Step 5).
 
 Video-analytics MCP (`vss-va-mcp`), Web UI (`vss-ui`), and tracing (`phoenix`)
 are independently gated during an ordinary capability-removal build: each is
 reached only by an explicit request for that surface and carries no capability
 another owner needs. Prune each unless itself requested. In a harness-only
-delta, preserve `vss-ui` with the rest of the Foundation, while `phoenix` leaves with the agent
-whose traces it collected, as does the `llm_*` key once no enabled service calls
-the LLM (`lvs-server` does; `alert-bridge` does not); `vss-va-mcp` follows the
+build, preserve the Foundation as it is: the developer profiles ship no `phoenix`,
+and an `llm_*` key only where an enabled service calls the LLM (`lvs-server`
+does; `alert-bridge` does not); `vss-va-mcp` follows the
 narrower legacy-MCP rule in `SKILL.md` Step 5. The
 video-analytics MCP is an agent-tier tool surface;
 browsing or operating analytics is served by the host-side `vss analytics` CLI

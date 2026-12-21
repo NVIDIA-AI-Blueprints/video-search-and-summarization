@@ -158,6 +158,8 @@ services:
       # === End of Video Management Tab Configuration ===
 
       # === Search Tab Configuration ===
-      NEXT_PUBLIC_ENABLE_SEARCH_TAB: ${NEXT_PUBLIC_ENABLE_SEARCH_TAB:-false}
+      # The Search tab sends queries through the chat sidebar, so it follows the
+      # external harness adapter unless set explicitly, like the sidebar.
+      NEXT_PUBLIC_ENABLE_SEARCH_TAB: ${NEXT_PUBLIC_ENABLE_SEARCH_TAB:-${VSS_AGENT_ADAPTER_ENABLED:-false}}
       NEXT_PUBLIC_SEARCH_TAB_MEDIA_WITH_OBJECTS_BBOX: ${NEXT_PUBLIC_SEARCH_TAB_MEDIA_WITH_OBJECTS_BBOX:-true}
       # === End of Search Tab Configuration ===

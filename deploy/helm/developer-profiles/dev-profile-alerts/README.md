@@ -53,10 +53,9 @@ With default **`values.yaml`** and the mode values files, the stack requests **4
 | `vss-rtvi-cv` | 1 |
 | `vss-rtvi-vlm` | 1 |
 | `vss-vios-streamprocessing` | 1 |
-| `nemotron-35-lightning-30b-a3b` (NIM) | 1 |
-| **Total** | **4** |
+| **Total** | **3** |
 
-With [remote LLM/VLM](#remote-llm-and-vlm) (`nims.enabled=false`), the Nemotron NIM is not deployed and the total drops to **3 GPUs**.
+The profile runs no LLM, so a [remote VLM](#remote-vlm) (`nims.enabled=false`) leaves the total unchanged.
 
 ### Alert real-time (`values-realtime.yaml`)
 
@@ -64,10 +63,9 @@ With [remote LLM/VLM](#remote-llm-and-vlm) (`nims.enabled=false`), the Nemotron 
 |----------|-----|
 | `vss-vios-streamprocessing` | 1 |
 | `vss-rtvi-vlm` | 1 |
-| `nemotron-35-lightning-30b-a3b` (NIM) | 1 |
-| **Total** | **3** |
+| **Total** | **2** |
 
-With [remote LLM/VLM](#remote-llm-and-vlm) (`nims.enabled=false`), the total drops to **2 GPUs**.
+The profile runs no LLM, so a [remote VLM](#remote-vlm) (`nims.enabled=false`) leaves the total unchanged.
 
 
 ## Prerequisites
@@ -113,8 +111,8 @@ Edit **`values-verification.yaml`** or **`values-realtime.yaml`** (use **one** *
 | **`global.externalPort`** | Port segment in generated URLs; use **`""`** so URLs omit **`:port`** when using default 80/443. Set only for non-default ports (e.g. **`8080`**). |
 | **`global.kibanaPublicUrl`** | Optional. Public Kibana base URL (no `/kibana` suffix) for the Dashboard tab and Kibana **`SERVER_PUBLICBASEURL`**. When empty and **`global.externalHost`** is set, both derive **`<scheme>://kibana.<externalHost>[:port]`**. A custom **`vssIngress.kibanaHost`** does not update this URL; set **`global.kibanaPublicUrl`** to the same host. |
 | **`nims`** | **`nims.enabled`**: umbrella for all NIM subcharts. Use **`nims.gpuType`** to select model tuning from **`gpuProfiles`** and **`nims.nemotron35.enabled`** / **`nims.cosmos3.enabled`** to choose the models to deploy. Set **`nims.enabled`** to **`false`** when using [remote LLM/VLM](#remote-llm-and-vlm) only. |
-| **`global.llmBaseUrl`** / **`global.vlmBaseUrl`** (remote) | HTTP(S) base URLs when LLM/VLM are **not** deployed in-cluster; use with **`nims.enabled: false`**. Must be reachable from **vss-agent** (and **vss-alert-bridge** / **vss-rtvi-vlm** as applicable). Align **`global.llmName`** / **`global.vlmName`** with remote endpoints. |
-| **`global.llmName`** / **`global.vlmName`** (remote) | Model IDs. **`global.llmName`** reaches **vss-agent** **`LLM_NAME`**. **`global.vlmName`** reaches RT-VLM when **`useSharedNim`** is **`true`**. It does **not** replace **`agent.vss-agent.vlmName`** (set in both mode files) or **`vss-alert-bridge.vlmName`** (set in chart **`values.yaml`**). Both stay **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`** until you set them to the ID the remote endpoint advertises. |
+| **`global.vlmBaseUrl`** (remote) | HTTP(S) base URL when the VLM is **not** deployed in-cluster; use with **`nims.enabled: false`**. Must be reachable from **vss-alert-bridge** / **vss-rtvi-vlm** as applicable. Align **`global.vlmName`** with the remote endpoint. |
+| **`global.vlmName`** (remote) | VLM model ID. It reaches RT-VLM when **`useSharedNim`** is **`true`**. It does **not** replace **`vss-alert-bridge.vlmName`** (set in chart **`values.yaml`**), which stays **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`** until you set it to the ID the remote endpoint advertises. |
 | **`vssIngress`** (optional) | Set **`vssIngress.enabled`** to **`true`** to create a Kubernetes **`Ingress`**. Phoenix is at **`/phoenix`** on the main host unless **`vssIngress.phoenixHost`** is set. Kibana and NVStreamer get **`kibana.<host>`** and **`streamer.<host>`** when those workloads are enabled. Requires an existing **IngressClass** (see [VSS Ingress (`vssIngress`)](#vss-ingress-vssingress)). **`vssIngress.host`** can stand in for **`global.externalHost`** for the Ingress rule only. Browser URLs still need **`global.externalHost`**. Mode sample files enable this by default. |
 
 #### RT-VLM GPU-memory configuration
@@ -184,10 +182,8 @@ In **Description**, **Real-time (`values-realtime.yaml`)** notes which subcharts
 | **`global.externalPort`** | **`""`** | Port segment in generated URLs; use **`""`** so URLs omit **`:port`** when using default 80/443. Set only for non-default ports (e.g. **`8080`**). |
 | **`global.kibanaPublicUrl`** | **`""`** | Public Kibana base URL (no **`/kibana`** path suffix). Prefer this over duplicating **`infra.kibana.kibanaPublicUrl`** unless Kibana must use a different host than the main UI. |
 | **`global.storageClass`** | unset in repo **`values.yaml`** | Set in **`values-verification.yaml`** or **`values-realtime.yaml`**. The chart writes this name onto the PVCs it creates. |
-| **`global.llmBaseUrl`** | **`""`** | Remote LLM base URL for **vss-agent** when models are not in-cluster (use with **`nims.enabled: false`**). Must be reachable from pods in the release namespace. |
-| **`global.vlmBaseUrl`** | **`""`** | Remote VLM base URL; same constraints. **vss-alert-bridge** and **vss-rtvi-vlm** may use separate overrides when enabled. |
-| **`global.llmName`** | e.g. **`nvidia/nemotron-3.5-lightning-30b-a3b`** | Catalog-style model ID for **vss-agent** **`LLM_NAME`**. Align with **`global.llmBaseUrl`** when remote. |
-| **`global.vlmName`** | e.g. **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`** | Model ID RT-VLM uses in shared-NIM mode. **`agent.vss-agent.vlmName`** and **`vss-alert-bridge.vlmName`** are separate and stay at the local ID until you set them. For integrated RT-VLM, the ID must match **`/v1/models`**. |
+| **`global.vlmBaseUrl`** | **`""`** | Remote VLM base URL when the VLM is not in-cluster (use with **`nims.enabled: false`**). Must be reachable from pods in the release namespace. **vss-alert-bridge** and **vss-rtvi-vlm** may use separate overrides when enabled. |
+| **`global.vlmName`** | e.g. **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`** | Model ID RT-VLM uses in shared-NIM mode. **`vss-alert-bridge.vlmName`** is separate and stays at the local ID until you set it. For integrated RT-VLM, the ID must match **`/v1/models`**. |
 | **`vios.vstStorage.createSharedPvcs`** | **`true`** | **`true`:** the **`vios`** umbrella creates **PersistentVolumeClaims** so **sensor** and **streamprocessing** share on-disk folders for VST data and video; data survives pod restarts but your cluster must have a working **StorageClass** (see **`global.storageClass`**). **`false`:** no shared PVCs from **`vios`**; behavior depends on **`vios.vss-vios-*`** persistence settings. |
 | **`vios.vstStorage.accessMode`** | **`ReadWriteOnce`** | Access mode for the three shared VST PVCs (see **`helm/services/vios/templates/vst-storage-pvc.yaml`**). |
 | **`vios.vstStorage.vstData`** | **`size`:** **10Gi**, **`storageClass`:** **`""`** | Claim size for the shared **VST data** volume. Leave **`storageClass`** empty to inherit **`global.storageClass`**; set it only if this volume needs a different class than the rest of the chart. |
@@ -285,13 +281,13 @@ In **Description**, **Real-time (`values-realtime.yaml`)** notes which subcharts
 | **`rtvi.vss-rtvi-vlm.kafkaBootstrapServers`** | **`""`** | Kafka bootstrap for **vss-rtvi-vlm**. When empty, defaults to **`kafka-kafka:9092`**; with **`global.useReleaseNamePrefix: true`**, **`<RELEASE_NAME>-kafka-kafka:9092`**. |
 | **`rtvi.vss-rtvi-vlm.redisHost`** | **`""`** | Redis host for **vss-rtvi-vlm**. When empty and the prefix flag is **`false`**, defaults to **`redis`**. **`redisPort`** / **`waitForKafka`** and other keys are in **`deploy/helm/services/rtvi/charts/rtvi-vlm/values.yaml`**. |
 | **`vss-proxy.enabled`** | **`false`** | Optional nginx proxy. |
-| **`nims.enabled`** | **`true`** | Master switch for the NIM subcharts under **`nims`** (requires NIM Operator + GPUs). Set **`false`** for remote-only LLM/VLM. That does not flip **`rtvi.vss-rtvi-vlm.nims.enabled`** or **`rtvi.vss-rtvi-vlm.useSharedNim`**. Remote VLM still needs **`useSharedNim: true`** and **`global.vlmBaseUrl`**. |
+| **`nims.enabled`** | **`true`** | Master switch for the NIM subcharts under **`nims`** (requires NIM Operator + GPUs). Set **`false`** for a remote-only VLM. That does not flip **`rtvi.vss-rtvi-vlm.nims.enabled`** or **`rtvi.vss-rtvi-vlm.useSharedNim`**. Remote VLM still needs **`useSharedNim: true`** and **`global.vlmBaseUrl`**. |
 | **`nims.gpuType`** | **`H100`** in chart `values.yaml`; **`RTXPRO6000BW`** in both mode sample files | Selects **`gpuProfiles`** tuning for the bundled **`nemotron35`** and **`cosmos3`** NIM ConfigMaps. Supported values are **`H100`**, **`GB300`**, **`L40S`**, **`RTXPRO4500BW`**, **`RTXPRO6000BW`**, and **`OTHER`**. |
-| **`nims.<model>.enabled`** | per model | Enable only models you deploy; align slugs and **vss-agent**/**vss-alert-bridge** NGC ids. |
+| **`nims.<model>.enabled`** | per model | Enable only models you deploy; align slugs and **vss-alert-bridge** NGC ids. |
 
-### Remote LLM and VLM
+### Remote VLM
 
-When LLM and VLM run **outside** this release, set **`nims.enabled`** to **`false`**, **`rtvi.vss-rtvi-vlm.useSharedNim`** to **`true`**, and set **`global.llmBaseUrl`**, **`global.vlmBaseUrl`**, **`global.llmName`**, and **`global.vlmName`**. **`useSharedNim`** is what switches RT-VLM off its integrated checkpoint (`MODEL_PATH=none`, `VLM_MODEL_TO_USE=openai-compat`). **`global.vlmBaseUrl`** then supplies **`VIA_VLM_ENDPOINT`**. Parent **`nims.enabled`** does not alias **`rtvi.vss-rtvi-vlm.nims.enabled`**.
+This profile runs no LLM. When the VLM runs **outside** this release, set **`nims.enabled`** to **`false`**, **`rtvi.vss-rtvi-vlm.useSharedNim`** to **`true`**, and set **`global.vlmBaseUrl`** and **`global.vlmName`**. **`useSharedNim`** is what switches RT-VLM off its integrated checkpoint (`MODEL_PATH=none`, `VLM_MODEL_TO_USE=openai-compat`). **`global.vlmBaseUrl`** then supplies **`VIA_VLM_ENDPOINT`**. Parent **`nims.enabled`** does not alias **`rtvi.vss-rtvi-vlm.nims.enabled`**.
 
 RT-VLM **`NGC_API_KEY`** and **`VIA_VLM_API_KEY`** both come from **`global.ngcApiSecret`** (default secret **`ngc-api`**, key **`NGC_API_KEY`**). A remote VLM that expects a different token needs **`rtvi.vss-rtvi-vlm.ngcApiSecret.name`** and **`.key`** pointed at that Secret. The docker secret **`ngc-secret`** is image-pull only.
 
@@ -333,15 +329,12 @@ helm upgrade --install vss-alerts ./dev-profile-alerts \
   --set global.externalHost="vss-alerts.$EXTERNAL_HOST.nip.io" \
   --set global.storageClass="$STORAGE_CLASS"
 
-# OR — verification with remote LLM/VLM (no in-cluster NIMs); reuse exports above
-export LLM_BASE_URL='<REMOTE LLM ENDPOINT, no trailing /v1>'
+# OR — verification with a remote VLM (no in-cluster NIMs); reuse exports above
 export VLM_BASE_URL='<REMOTE VLM ENDPOINT, no trailing /v1>'
 
-# Discover the exact model IDs the remote endpoints advertise — do not assume
+# Discover the exact model ID the remote endpoint advertises — do not assume
 # they match the in-cluster defaults.
-curl -sf "$LLM_BASE_URL/v1/models" | jq -r '.data[].id'
 curl -sf "$VLM_BASE_URL/v1/models" | jq -r '.data[].id'
-export LLM_NAME='<LLM MODEL ID FROM ABOVE>'
 export VLM_NAME='<VLM MODEL ID FROM ABOVE>'
 
 helm upgrade --install vss-alerts ./dev-profile-alerts \
@@ -352,9 +345,7 @@ helm upgrade --install vss-alerts ./dev-profile-alerts \
   --set-string ngc.apiKey="$NGC_CLI_API_KEY" \
   --set global.externalHost="vss-alerts.$EXTERNAL_HOST.nip.io" \
   --set global.storageClass="$STORAGE_CLASS" \
-  --set-string global.llmBaseUrl="$LLM_BASE_URL" \
   --set-string global.vlmBaseUrl="$VLM_BASE_URL" \
-  --set-string global.llmName="$LLM_NAME" \
   --set-string global.vlmName="$VLM_NAME" \
   --set-string vss-alert-bridge.vlmName="$VLM_NAME" \
   --set rtvi.vss-rtvi-vlm.useSharedNim=true
@@ -385,15 +376,12 @@ helm upgrade --install vss-alerts ./dev-profile-alerts \
   --set global.externalHost="vss-alerts.$EXTERNAL_HOST.nip.io" \
   --set global.storageClass="$STORAGE_CLASS"
 
-# OR — real-time with remote LLM/VLM (no in-cluster NIMs); reuse exports above
-export LLM_BASE_URL='<REMOTE LLM ENDPOINT, no trailing /v1>'
+# OR — real-time with a remote VLM (no in-cluster NIMs); reuse exports above
 export VLM_BASE_URL='<REMOTE VLM ENDPOINT, no trailing /v1>'
 
-# Discover the exact model IDs the remote endpoints advertise — do not assume
+# Discover the exact model ID the remote endpoint advertises — do not assume
 # they match the in-cluster defaults.
-curl -sf "$LLM_BASE_URL/v1/models" | jq -r '.data[].id'
 curl -sf "$VLM_BASE_URL/v1/models" | jq -r '.data[].id'
-export LLM_NAME='<LLM MODEL ID FROM ABOVE>'
 export VLM_NAME='<VLM MODEL ID FROM ABOVE>'
 
 helm upgrade --install vss-alerts ./dev-profile-alerts \
@@ -404,9 +392,7 @@ helm upgrade --install vss-alerts ./dev-profile-alerts \
   --set-string ngc.apiKey="$NGC_CLI_API_KEY" \
   --set global.externalHost="vss-alerts.$EXTERNAL_HOST.nip.io" \
   --set global.storageClass="$STORAGE_CLASS" \
-  --set-string global.llmBaseUrl="$LLM_BASE_URL" \
   --set-string global.vlmBaseUrl="$VLM_BASE_URL" \
-  --set-string global.llmName="$LLM_NAME" \
   --set-string global.vlmName="$VLM_NAME" \
   --set-string vss-alert-bridge.vlmName="$VLM_NAME" \
   --set rtvi.vss-rtvi-vlm.useSharedNim=true
@@ -448,7 +434,7 @@ helm upgrade <RELEASE_NAME> ./dev-profile-alerts \
   --set global.storageClass="$STORAGE_CLASS"
 ```
 
-Add `--set nims.enabled=false`, `--set-string global.llmBaseUrl=…`, `--set-string global.vlmBaseUrl=…`, `--set-string global.llmName=…`, and `--set-string global.vlmName=…` as well if you installed for remote LLM/VLM. To avoid repeating the list, move those settings into `my-always-on.yaml` (or any values file) and pass only `-f` files.
+Add `--set nims.enabled=false`, `--set-string global.vlmBaseUrl=…`, and `--set-string global.vlmName=…` as well if you installed for a remote VLM. To avoid repeating the list, move those settings into `my-always-on.yaml` (or any values file) and pass only `-f` files.
 
 > **Important:** `alwaysOn: true` is not sufficient on its own in this profile. Always-on rules start only from `camera_streaming` events posted to `/api/v1/realtime/always-on`, and this profile's `configs/sdrc/config-realtime.yml` points `WDM_WL_ADD_URL` at `/api/v1/proxy/stream/add`. End-to-end always-on is not validated here. Take `warehouse-2d-app` (`WDM_WL_ADD_URL: /api/v1/realtime/always-on`) as the reference, or use the [Docker Compose real-time alerts workflow](https://nvidia-vss.docs.buildwithfern.com/vss/vision-agent/agent-workflows/real-time-alerts#direct-docker-compose-overrides).
 
@@ -563,7 +549,7 @@ helm upgrade <RELEASE_NAME> ./dev-profile-alerts \
   --set global.storageClass="$STORAGE_CLASS"
 ```
 
-Use **`-f ./dev-profile-alerts/values-realtime.yaml`** if you installed **real-time** mode. Repeat every `--set` and `--set-string` override from your install command, including the remote LLM/VLM values when you used them; `helm upgrade` resets anything you do not pass again to the chart defaults. To change always-on behavior, see [Always-on alerts with Helm](#always-on-alerts-with-helm).
+Use **`-f ./dev-profile-alerts/values-realtime.yaml`** if you installed **real-time** mode. Repeat every `--set` and `--set-string` override from your install command, including the remote VLM values when you used them; `helm upgrade` resets anything you do not pass again to the chart defaults. To change always-on behavior, see [Always-on alerts with Helm](#always-on-alerts-with-helm).
 
 **Uninstall**
 

@@ -312,14 +312,6 @@ For instructions on downloading the deployment package, see [Download the Deploy
 
 #### Step 1: Deploy the Search Agent
 
-The Search configuration loads `search_prompt_policy.SearchPromptWorker` from the
-deployment's mounted `search_prompt_policy.py`. Keep that module on `PYTHONPATH` when
-customizing the agent container; the supplied Compose and Helm deployments configure
-the mount and import path. Its prompt policy infers time filters only when the query
-explicitly requests a date or time. Explicit API start/end parameters still apply.
-For a custom Helm agent configuration, enable `searchPromptPolicy` when selecting
-this worker; the stock Search profile enables it automatically.
-
 <Note>
 - Set the NGC CLI API key and authenticate Docker to `nvcr.io` before running the deploy commands. See [Verify Your NGC Access](/getting-started/prerequisites#verify-your-ngc-access).
 
@@ -1201,7 +1193,7 @@ The Vision Agent uses four search methods to find relevant video clips and objec
 
 By default, fusion search uses Reciprocal Rank Fusion (RRF) with default weights. No configuration changes are required.
 
-If you need to customize the fusion algorithm, you can modify the settings in the search agent configuration file at `deploy/docker/developer-profiles/dev-profile-search/vss-agent/configs/config.yml`:
+If you need to customize the fusion algorithm, you can modify the settings in the `search_agent` section of your agent configuration file. The `dev-profile-search` developer profile no longer ships the agent or this file:
 
 **Reciprocal Rank Fusion (RRF)** - Default
 

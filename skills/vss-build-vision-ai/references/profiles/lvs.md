@@ -59,7 +59,6 @@ project from it ([`../services/vios.md`](../services/vios.md)).
 ## Stock readiness checks
 
 ```bash
-curl -sf "http://${HOST_IP}:8000/health"
 curl -sf "http://${HOST_IP}:38111/v1/ready"
 curl -sf "http://${HOST_IP}:8018/v1/health/ready"
 curl -sf "http://${HOST_IP}:${LLM_PORT:-30081}/v1/health/ready"

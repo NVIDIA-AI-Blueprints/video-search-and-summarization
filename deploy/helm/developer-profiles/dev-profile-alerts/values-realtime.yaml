@@ -35,11 +35,8 @@ global:
   externalPort: "" # Default 80 (http) / 443 (https): use "" — chart omits :port in URLs. Non-default port only: e.g. "8080", "8443".
   # When empty and externalHost is set, vss-agent-ui / kibana derive http(s)://kibana.<externalHost> (same host as ingress kibana rule).
   kibanaPublicUrl: ""
-  # Remote NIM defaults for vss-agent. Override with
-  # agent.vss-agent.llmBaseUrl / llmName if needed.
-  llmBaseUrl: ""
+  # Remote VLM defaults (this profile runs no LLM).
   vlmBaseUrl: ""
-  llmName: "nvidia/nemotron-3.5-lightning-30b-a3b"
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
 
 infra:

@@ -49,10 +49,8 @@ global:
   externalScheme: ""
   externalHost: ""
   externalPort: ""
-  # Remote NIM: optional single place for charts that read global.
-  llmBaseUrl: ""
+  # Remote VLM: optional single place for charts that read global.
   vlmBaseUrl: ""
-  llmName: ""
   vlmName: ""
 # global.storageClass set in values-base.yaml
 

@@ -95,6 +95,7 @@ Match the user's intent to a skill. Start here before opening any individual `SK
 | Summarize a long recording | [`vss-summarize-video`](operations/vss-summarize-video/SKILL.md) |
 | Ask a one-off visual question about a clip | [`vss-ask-video`](operations/vss-ask-video/SKILL.md) |
 | Produce a formatted analysis report | [`vss-generate-video-report`](operations/vss-generate-video-report/SKILL.md) |
+| Produce a report using the frag / Enterprise-RAG pipeline | [`vss-generate-video-report-rag`](operations/vss-generate-video-report-rag/SKILL.md) — **deprecated**, redirects to `vss-generate-video-report` |
 | Add / manage / monitor alerts on a stream | [`vss-manage-alerts`](operations/vss-manage-alerts/SKILL.md) |
 | Read incidents, metrics, or sensor data (incl. Slack/Kafka feeds) | [`vss-query-analytics`](operations/vss-query-analytics/SKILL.md) |
 | Add a camera, extract a clip, grab a snapshot, manage recordings | [`vss-manage-video-io-storage`](operations/vss-manage-video-io-storage/SKILL.md) |
@@ -160,6 +161,7 @@ repository organisation only and never appears in the installed path or in the
 | [vss-summarize-video](operations/vss-summarize-video/SKILL.md) | 3 | Summarize a recorded video via chunking, dense captioning, and aggregation using the Long Video Summarization (LVS) microservice (HITL-gated, VLM fallback). |
 | [vss-ask-video](operations/vss-ask-video/SKILL.md) | 3 | Route video questions through hot conversation context, agent Markdown memory, structured VSS memory, bounded memory introspection, or a direct `vss vlm run` for an explicitly scoped fresh inspection. |
 | [vss-generate-video-report](operations/vss-generate-video-report/SKILL.md) | 3 | Produce a formatted markdown report through one of three backends — per-clip VLM, delegating to `vss-summarize-video` when LVS is ready or the clip is 120 seconds or longer (Mode A), incident-range via `vss-query-analytics` (Mode B), or SOP compliance via the SOP tools (Mode C). Never via the VSS agent's `/generate`. |
+| [vss-generate-video-report-rag](operations/vss-generate-video-report-rag/SKILL.md) | 3 | **Deprecated; removed in the next release.** The LVS developer profile no longer ships the in-stack agent or its RAG config; redirects to `vss-generate-video-report`. |
 | [vss-query-analytics](operations/vss-query-analytics/SKILL.md) | 3 | Query analytics metrics, incidents, alerts, and analytics sensor data through the project-local `vss analytics` CLI and configured Video Analytics API. |
 | [vss-manage-alerts](operations/vss-manage-alerts/SKILL.md) | 2 | Add, manage, and monitor alerts on streamed video — CV verification mode or VLM real-time mode, Alert-Bridge subscriptions, Slack notifications, camera onboarding. |
 | [vss-manage-video-io-storage](operations/vss-manage-video-io-storage/SKILL.md) | middleware | Video/stream management, recording timelines, clip extraction, snapshots, and add/delete sensors via the Video IO & Storage (VIOS) microservices. |
@@ -199,6 +201,7 @@ The VSS 3.2 GA skill names replaced the pre-GA slash-command names:
 | `/video-summarization` | `/vss-summarize-video` |
 | `/video-understanding` | `/vss-ask-video` |
 | `/vios` | `/vss-manage-video-io-storage` |
+| `/vss-frag` | `/vss-generate-video-report-rag` (deprecated) |
 
 ## Install
 

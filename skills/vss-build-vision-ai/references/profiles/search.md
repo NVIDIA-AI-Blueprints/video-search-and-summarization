@@ -76,7 +76,6 @@ governed by the Alert-Bridge carve-out, not a search requirement.
 ## Stock readiness checks
 
 ```bash
-curl -sf "http://${HOST_IP}:8000/health"
 curl -sf "http://${HOST_IP}:8017/v1/ready"
 curl -sf "http://${HOST_IP}:8018/v1/health/ready"
 curl -sf "http://${HOST_IP}:${RTVI_CV_HOST_PORT:-9000}/ready"

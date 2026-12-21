@@ -412,7 +412,7 @@ Then exercise the product, not only the resource list:
 
 1. Open the UI at the URL that matches how you exposed it (Ingress, NodePort, or port-forward). The browser must be calling the VST URLs from the overlay for that mode.
 2. Upload a clip on **Video Management**.
-3. Run a search with the `vss` CLI (`vss search run embed --query "<text>"`) after `vss configure --base-url <origin>`.
+3. Run a search with the `vss` CLI (`vss search run embed --query "<text>"`) after `vss configure --base-url <origin>`. This step needs the Ingress exposure: `vss configure` finds services by probing the ingress routes on one origin, which NodePort and port-forward do not provide.
 
 A rollout that never becomes ready, a PVC stuck in `Pending`, or a search that returns an error is a failed deploy.
 

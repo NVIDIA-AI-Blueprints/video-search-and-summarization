@@ -21,14 +21,13 @@ Helm chart for deploying **VSS Base Developer Profile** on Kubernetes.
 
 ## GPU requirements
 
-Local defaults request **3 GPUs** (`nvidia.com/gpu: 1` each): the LLM NIM, RT-VLM, and **`vss-vios-streamprocessing`**. The LLM NIM is now off by default (**`nims.nemotron35.enabled: false`**); the counts here include it. The [remote LLM/VLM](#remote-llm-and-vlm) example sets **`nims.enabled=false`** and still requests **2 local GPUs** (RT-VLM and streamprocessing). Counts below are the chart defaults; validated **`resources`** overrides and hardware or model compatibility can change them. **`global.useReleaseNamePrefix`** is **`false`**, so workload names are unprefixed (`vss-rtvi-vlm`, `nemotron-35-lightning-30b-a3b`, `vss-vios-streamprocessing`). Set it to **`true`** to prefix them with the release name. Deployment pods add a replica-hash suffix. StatefulSet pods use an ordinal (`vss-vios-streamprocessing-0`), not that hash. The table lists the workload name from `kubectl get pods`, not the full pod name.
+Local defaults request **2 GPUs** (`nvidia.com/gpu: 1` each): RT-VLM and **`vss-vios-streamprocessing`**. The LLM NIM is off by default (**`nims.nemotron35.enabled: false`**); enabling it adds one GPU. The [remote VLM](#remote-vlm) example sets **`nims.enabled=false`** and still requests the same **2 local GPUs**. Counts below are the chart defaults; validated **`resources`** overrides and hardware or model compatibility can change them. **`global.useReleaseNamePrefix`** is **`false`**, so workload names are unprefixed (`vss-rtvi-vlm`, `nemotron-35-lightning-30b-a3b`, `vss-vios-streamprocessing`). Set it to **`true`** to prefix them with the release name. Deployment pods add a replica-hash suffix. StatefulSet pods use an ordinal (`vss-vios-streamprocessing-0`), not that hash. The table lists the workload name from `kubectl get pods`, not the full pod name.
 
 | Workload | Local default | Remote example |
 |----------|---------------|----------------|
 | `vss-rtvi-vlm` (RT-VLM) | 1 | 1 |
-| `nemotron-35-lightning-30b-a3b` (NIM) | 1 | 0 (`nims.enabled=false`) |
 | `vss-vios-streamprocessing` | 1 | 1 |
-| **Total** | **3** | **2** |
+| **Total** | **2** | **2** |
 
 
 ## RT-VLM frame cap
@@ -110,10 +109,10 @@ Create `values-base.yaml` and set the following (all are required for a typical 
 | **`global.externalPort`** | Port segment in generated URLs; use **`""`** so URLs omit **`:port`** when using default 80/443. Set only for non-default ports (e.g. **`8080`**). |
 | **`nims.nemotron35.enabled`** | **`false`** by default. Set **`true`** to deploy the in-cluster LLM Service **`nemotron-35-lightning-30b-a3b`**. |
 | **`vlmNameSlug`** | Sample **`values-base.yaml`** sets **`none`**. Chart **`values.yaml`** leaves it **`""`**. Neither deploys a VLM NIM. RT-VLM loads the integrated checkpoint. Keep **`global.vlmName`** aligned with the RT-VLM `/v1/models` basename. |
-| **`nims`** | Shared umbrella **`helm/services/nims`**: **`nims.enabled`**, **`nims.gpuType`**, **`nims.nemotron35`**, **`nims.cosmos3`** (**`nims.cosmos3.enabled`** is **`false`** by default because base uses RT-VLM), **`nims.global`**. Set **`nims.enabled`** to **`false`** when using [remote LLM/VLM](#remote-llm-and-vlm) only. |
+| **`nims`** | Shared umbrella **`helm/services/nims`**: **`nims.enabled`**, **`nims.gpuType`**, **`nims.nemotron35`**, **`nims.cosmos3`** (**`nims.cosmos3.enabled`** is **`false`** by default because base uses RT-VLM), **`nims.global`**. Set **`nims.enabled`** to **`false`** when using [remote LLM/VLM](#remote-vlm) only. |
 | **`rtvi`** | Umbrella for **`vss-rtvi-vlm`**. Default base enables RT-VLM with the integrated Cosmos Reason3 Nano BF16 checkpoint (`modelPath=ngc:nim/nvidia/cosmos3-nano-reasoner:bf16-final`). |
-| **`global.llmBaseUrl`** / **`global.vlmBaseUrl`** (remote) | HTTP(S) base URLs for LLM and VLM when they are **not** deployed by this chart (OpenAI-compatible or NIM endpoints reachable from **vss-agent** pods). Use with **`nims.enabled: false`**. Leave **`""`** when serving models from in-cluster **NIM** / **RT-VLM** subcharts. |
-| **`global.llmName`** / **`global.vlmName`** (remote) | Model identifiers the agent should use; **`global.vlmName`** must match the RT-VLM `/v1/models` basename (default **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`**). |
+| **`global.vlmBaseUrl`** (remote) | HTTP(S) base URL for the VLM when it is **not** deployed by this chart (an OpenAI-compatible or NIM endpoint reachable from RT-VLM pods). Use with **`nims.enabled: false`**. Leave **`""`** when serving the model from the in-cluster **RT-VLM** subchart. |
+| **`global.vlmName`** (remote) | VLM model identifier; must match the RT-VLM `/v1/models` basename (default **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`**). |
 | **`vssIngress`** (optional) | Set **`vssIngress.enabled`** to **`true`** to create a Kubernetes **`Ingress`** for UI, agent, VST, and (when Phoenix is enabled) Phoenix under one hostname. Requires an **IngressClass** that already exists on the cluster (see [VSS Ingress (`vssIngress`)](#vss-ingress-vssingress)). **`global.externalHost`** must be set unless you set **`vssIngress.host`**. **`values-base.yaml`** enables this by default; set **`enabled: false`** if you use port-forward, **`NodePort`**, or a custom Ingress only. |
 
 #### RT-VLM GPU-memory configuration
@@ -157,7 +156,7 @@ VLM, configure the memory budget at that model's serving deployment.
 
 | File | Role |
 |------|------|
-| **`values-base.yaml`** | **Your** small override file: fill required keys (NGC, StorageClass, external host, **`nims.nemotron35`**, and **`global.llmName`**—or **`global.llmBaseUrl`** / **`global.vlmBaseUrl`** and **`nims.enabled: false`** for remote models) and anything else you change. Pass it with **`-f values-base.yaml`**. |
+| **`values-base.yaml`** | **Your** small override file: fill required keys (NGC, StorageClass, external host—or **`global.vlmBaseUrl`** / **`global.vlmName`** and **`nims.enabled: false`** for a remote VLM) and anything else you change. Pass it with **`-f values-base.yaml`**. |
 | **`values.yaml`** | **Chart defaults** shipped with the profile (full value tree). You normally **do not** edit it; add only the keys you need to your override file (**`values-base.yaml`**) and Helm merges your file on top of these defaults. |
 
 Use the table below when you want to change behavior beyond the minimal **`values-base.yaml`** fields. Defaults described here match the chart’s **`values.yaml`** in this repository.
@@ -176,9 +175,7 @@ Use the table below when you want to change behavior beyond the minimal **`value
 | **`global.externalHost`** | `""` in defaults | Hostname or IP clients use in the browser (e.g. **`vss.YOUR_IP.nip.io`**). |
 | **`global.externalPort`** | `""` in defaults | Port segment in generated URLs; use **`""`** so URLs omit **`:port`** when using default 80/443. Set only for non-default ports (e.g. **`8080`**). |
 | **`global.storageClass`** | unset in default **`values.yaml`** | Set in **`values-base.yaml`** to the StorageClass **`metadata.name`**. Chart PVCs use this as `storageClassName`. You do not need to mark that class as the cluster default. |
-| **`global.llmBaseUrl`** | `""` | Remote LLM API base URL for **vss-agent** when models are not in-cluster (use with **`nims.enabled: false`**). Must be reachable from pods in the release namespace (cluster DNS, **`NodePort`**, LB, or routable IP). |
 | **`global.vlmBaseUrl`** | `""` | Optional external VLM service root, without a trailing `/v1`. When set, keep RT-VLM enabled and set `rtvi.vss-rtvi-vlm.useSharedNim=true` so RT-VLM proxies that endpoint. |
-| **`global.llmName`** | e.g. **`nvidia/nemotron-3.5-lightning-30b-a3b`** | Catalog-style model ID passed to the agent; must match the model served at **`global.llmBaseUrl`**. |
 | **`global.vlmName`** | e.g. **`nim_nvidia_cosmos3-nano-reasoner_bf16-final`** | RT-VLM `/v1/models` basename (or remote model ID); must match the model served at **`global.vlmBaseUrl`** / RT-VLM. |
 | **`vios.vstStorage.createSharedPvcs`** | `true` | **`true`:** the **`vios`** umbrella creates **PersistentVolumeClaims** so **sensor** and **streamprocessing** share on-disk folders for VST data and video; data survives pod restarts but your cluster must have a working **`StorageClass`** (see **`global.storageClass`**). **`false`:** no shared PVCs from **`vios`**—pods use emptyDir or per-subchart PVCs depending on **`vios.vss-vios-*`** persistence. **`false`** avoids disk provisioning but **uploaded video and VST cache are lost** when pods are rescheduled if nothing else persists them. |
 | **`vios.vstStorage.accessMode`** | **`ReadWriteOnce`** | Access mode for the three shared VST PVCs (see **`helm/services/vios/templates/vst-storage-pvc.yaml`**). **`vss-vios-sensor`** mounts **`<RELEASE_NAME>-vst-data`** and **`<RELEASE_NAME>-vst-video`**. **`vss-vios-streamprocessing`** mounts those two plus **`<RELEASE_NAME>-vst-streamer-videos`**. `ReadWriteOnce` allows those pods on one node. On node-local storage such as local-path, a volume stays on the node where it was created, and this chart does not co-locate the two workloads. On more than one node, set the same **`nodeSelector`** on both. The sensor and streamprocessing charts read **`nodeSelector`** only. See [shared VST volumes](#shared-vst-volumes-on-node-local-storage). |
@@ -199,13 +196,13 @@ Use the table below when you want to change behavior beyond the minimal **`value
 | **`vios.vss-vios-streamprocessing.persistence`** | **`vstData`**, **`vstVideo`**, **`streamerVideos`**: same idea as sensor | **Streamprocessing** mounts up to **three** shared folders: VST **data**, VST **video**, and **streamer** uploads. Use blank **`existingClaim`** to use the shared PVCs from **`vios`** (when **`vios.vstStorage.createSharedPvcs`** is **`true`**), or set **`existingClaim`** / **`enabled`** per volume the same way as for **sensor**. |
 | **`vios.vss-vios-ingress.enabled`** | `true` | Deploys the in-cluster **VST ingress** (nginx). |
 | **`vios.vss-vios-ingress.externallyAccessibleIp`** | `""` | Hostname or IP address advertised to VST/nginx for external access. If unset, the subchart uses **`global.externalHost`**; if that is unset, it defaults to **`127.0.0.1`**. Override this value only when the VST ingress must use a hostname or IP that differs from **`global.externalHost`**. |
-| **`vssIngress.enabled`** | `false` in chart **`values.yaml`**; **`true`** in sample **`values-base.yaml`** | When **`true`**, renders **`templates/vss-ingress.yaml`**: one **`Ingress`** named **`vss-ingress`** unless **`vssIngress.resourceName`** is set. Mounts come from the [canonical route table](../../services/common/README.md) — **`/`**, **`/api/chat`**, **`/api/agent`**, **`/api/vss-chat`**, and **`/api/proxy`** to **vss-agent-ui**; **`/api`**, **`/chat`**, **`/websocket`**, **`/static`** (and **`/docs`**, **`/redoc`**, **`/generate`**, **`/openapi.json`**) to **vss-agent**; **`/vst`** and **`/storage`** to **vss-vios-ingress**; **`/rtvi-vlm`** to RT-VLM; **`/phoenix`** to Phoenix on the main host; **`/llm`** to the in-cluster LLM NIM when **`nims.nemotron35`** is enabled. **`/llm`** is omitted when **`nims.enabled`** is **`false`**. A second Phoenix hostname is created only when **`vssIngress.phoenixHost`** is set. A service this profile does not deploy is not mounted. No effect if **`global.externalHost`** and **`vssIngress.host`** are both empty. |
+| **`vssIngress.enabled`** | `false` in chart **`values.yaml`**; **`true`** in sample **`values-base.yaml`** | When **`true`**, renders **`templates/vss-ingress.yaml`**: one **`Ingress`** named **`vss-ingress`** unless **`vssIngress.resourceName`** is set. Mounts come from the [canonical route table](../../services/common/README.md) — **`/`**, **`/api/chat`**, **`/api/agent`**, **`/api/vss-chat`**, and **`/api/proxy`** to **vss-agent-ui**; **`/vst`** and **`/storage`** to **vss-vios-ingress**; **`/rtvi-vlm`** to RT-VLM. This profile deploys no **vss-agent**, Phoenix, or LLM NIM, so their routes (**`/api`**, **`/chat`**, **`/websocket`**, **`/phoenix`**, **`/llm`**) are not mounted unless you enable those services. A second Phoenix hostname is created only when **`vssIngress.phoenixHost`** is set. No effect if **`global.externalHost`** and **`vssIngress.host`** are both empty. |
 | **`vssIngress.ingressClassName`** | `haproxy` | **`spec.ingressClassName`** on the **`Ingress`**. Must match an **`IngressClass`** that already exists (for example the class created by **HAProxy Kubernetes Ingress**). Use another name (e.g. **`nginx`**) if your controller uses a different class. |
 | **`vssIngress.host`** | `""` | Ingress hostname rule. If empty, **`global.externalHost`** is used. Set only when the Ingress hostname must differ from **`global.externalHost`**. |
 | **`vssIngress.annotations`** | `{}` | Extra annotations for the generated **`Ingress`**, for example a Traefik or NGINX rewrite middleware. Merged with the rewrite annotation the template generates. Supplying **`haproxy.org/path-rewrite`** here **replaces** the generated rewrite table for every backend rather than merging into it. See [VSS Ingress (`vssIngress`)](#vss-ingress-vssingress). |
 | **`vssIngress.vssUiPort`** | `3000` | Backend **`Service`** port for **vss-agent-ui** paths. |
 | **`vssIngress.vstIngressPort`** | `30888` | Backend **`Service`** port for **vss-vios-ingress** (**`/vst`**, **`/storage`**). |
-| **`vssIngress.rtviVlmServiceName`** | `vss-rtvi-vlm` | **`Service`** behind **`/rtvi-vlm`**. Empty falls back to **`agent.vss-agent.rtviVlmServiceName`**, then **`vss-rtvi-vlm`**. Do not use **`vlmNameSlug`** — with **`vlmNameSlug=none`** it names no **`Service`**. |
+| **`vssIngress.rtviVlmServiceName`** | `vss-rtvi-vlm` | **`Service`** behind **`/rtvi-vlm`**. Empty falls back to **`vss-rtvi-vlm`**. Do not use **`vlmNameSlug`** — with **`vlmNameSlug=none`** it names no **`Service`**. |
 | **`vssIngress.rtviVlmPort`** | `8000` | Backend **`Service`** port for RT-VLM. The OpenAI-compatible root is **`<host>/rtvi-vlm/v1`**, **not** **`<host>/v1`**. |
 | **`vssIngress.elasticsearchPort`** | `9200` | Backend **`Service`** port for **`/elasticsearch`**, mounted when **`infra.elasticsearch.enabled`** (off in this profile). |
 | **`vssIngress.resourceName`** | `""` | **`Ingress`** **`metadata.name`**. Empty uses **`vss-ingress`** (not prefixed with the release name). Set this to override the name. |
@@ -252,13 +249,13 @@ render and names the missing value. The same applies to `sdrc`
 (`infra.sdrc.useReleaseNamePrefix` with `peerUseReleaseNamePrefix.sdrc`) in profiles that set
 `global.vios.useSdrc`. An explicit `vss-vios-sensor.streamProcessorEndpoint` bypasses both.
 
-### Remote LLM and VLM
+### Remote VLM
 
-When LLM and VLM run **outside** this release, disable bundled NIM workloads and configure the external service roots and the model IDs those endpoints advertise:
+This profile runs no LLM by default. When the VLM runs **outside** this release, disable bundled NIM workloads and configure the external service root and the model ID that endpoint advertises:
 
 - **`nims.enabled`**: **`false`** — skips **NIM** workloads and related **NIMOperator** objects. This does not remove every local GPU request. The documented remote path still requests one GPU for RT-VLM and one for **`vss-vios-streamprocessing`** (**2** local GPUs). See [GPU requirements](#gpu-requirements).
-- **`global.llmBaseUrl`** / **`global.vlmBaseUrl`**: service-root URLs reachable from pods, without a trailing `/v1`.
-- **`global.llmName`** / **`global.vlmName`**: the exact ids returned by each endpoint’s **`/v1/models`**. Do not reuse the in-cluster Nemotron 3.5 Lightning id unless that remote LLM advertises it. **`global.vlmName`** is what RT-VLM sends as **`VIA_VLM_OPENAI_MODEL_DEPLOYMENT_NAME`**.
+- **`global.vlmBaseUrl`**: service-root URL reachable from pods, without a trailing `/v1`.
+- **`global.vlmName`**: the exact id returned by the endpoint’s **`/v1/models`**. RT-VLM sends it as **`VIA_VLM_OPENAI_MODEL_DEPLOYMENT_NAME`**.
 - **`rtvi.vss-rtvi-vlm.useSharedNim`**: **`true`** — keeps RT-VLM in the request path and makes it proxy the external VLM instead of loading the integrated checkpoint.
 
 **Credentials are separate from the NGC registry key.** **`ngc.apiKey`** creates **`ngc-api`** (`NGC_API_KEY`) and **`ngc-secret`** for nvcr.io. RT-VLM sets **`VIA_VLM_API_KEY`** from that same secret (`rtvi.vss-rtvi-vlm.ngcApiSecret`, default name **`ngc-api`**, key **`NGC_API_KEY`**). A remote VLM that expects a different token needs a secret whose data key you name with **`rtvi.vss-rtvi-vlm.ngcApiSecret.name`** and **`rtvi.vss-rtvi-vlm.ngcApiSecret.key`**. The agent does not read that secret: **`NVIDIA_API_KEY`** renders empty and **`OPENAI_API_KEY`** renders **`NOAPIKEYSET`**. If the remote LLM requires a credential the agent sends, set it with **`agent.vss-agent.extraEnv`**.
@@ -303,16 +300,13 @@ helm upgrade --install vss-base ./dev-profile-base \
   --set global.externalHost=vss.$EXTERNAL_HOST.nip.io \
   --set global.storageClass="$STORAGE_CLASS"
 
-# OR — base with remote LLM/VLM. RT-VLM remains deployed and proxies the external VLM.
+# OR — base with a remote VLM. RT-VLM remains deployed and proxies the external VLM.
 # This path still requests 2 local GPUs (RT-VLM and vss-vios-streamprocessing).
 # (reuse NGC_CLI_API_KEY, STORAGE_CLASS, EXTERNAL_HOST exports from the example above).
-export LLM_BASE_URL='<REMOTE LLM SERVICE ROOT, no trailing /v1>'
 export VLM_BASE_URL='<REMOTE VLM SERVICE ROOT, no trailing /v1>'
 
-# Query each remote endpoint and use the exact model ID it advertises.
-curl -fsS "$LLM_BASE_URL/v1/models" | jq -r '.data[].id'
+# Query the remote endpoint and use the exact model ID it advertises.
 curl -fsS "$VLM_BASE_URL/v1/models" | jq -r '.data[].id'
-export LLM_MODEL_NAME='<MODEL ID returned by the LLM command above>'
 export VLM_MODEL_NAME='<MODEL ID returned by the VLM command above>'
 
 # ngc.apiKey is the NGC registry key. RT-VLM copies it into VIA_VLM_API_KEY.
@@ -325,9 +319,7 @@ helm upgrade --install vss-base ./dev-profile-base \
   --set-string ngc.apiKey="$NGC_CLI_API_KEY" \
   --set global.externalHost=vss.$EXTERNAL_HOST.nip.io \
   --set global.storageClass="$STORAGE_CLASS" \
-  --set-string global.llmBaseUrl="$LLM_BASE_URL" \
   --set-string global.vlmBaseUrl="$VLM_BASE_URL" \
-  --set-string global.llmName="$LLM_MODEL_NAME" \
   --set-string global.vlmName="$VLM_MODEL_NAME" \
   --set rtvi.vss-rtvi-vlm.useSharedNim=true
 ```

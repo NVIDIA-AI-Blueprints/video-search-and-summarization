@@ -52,7 +52,7 @@ through the agent API: it deletes file sources and uploads videos.
 |---|---|
 | User asks to benchmark the OpenClaw chat route | This runner does not measure it; explain the gap instead of presenting CLI timings as chat timings |
 | User asks to benchmark the retired agent REST search endpoint | This runner does not measure it; for historical comparison, use the external legacy `run_eval.py` noted in `references/troubleshooting.md` |
-| No search profile deployed in this session | Use `vss-build-vision-ai` to deploy the **stock search profile with its in-stack agent REST API and in-stack LLM retained**. Explicitly name both requirements in the build request so it skips the harness question (which would remove the agent and possibly the LLM); do not select a NemoClaw-only or CLI-only harness. Record the reachable agent endpoint and unified origin, then return here. Check agent `/health` and LLM `/v1/models`, run Step 3 to inspect indices, and complete Step 4 ingestion and its ingest gate before scoring |
+| No search profile deployed in this session | Use `vss-build-vision-ai` to deploy the **stock search profile**. It ships no in-stack agent and no LLM, so for live decomposition also request its `llm_*` key in the build, or pass `--llm-url` for a reachable LLM; with neither, run `--no-decompose` and say so. Record the unified origin, then return here. Check the LLM's `/v1/models`, run Step 3 to inspect indices, and complete Step 4 ingestion and its ingest gate before scoring |
 | User did not give an endpoint | Ask for it. Do not guess, and do not default to localhost |
 | Endpoint uses `localhost` or `127.0.0.1` | This is valid when the runner is on the deployment host. Verify the actual VST clip URL is reachable from RT-VLM before trusting critic-filtered metrics |
 | User did not give a dataset | Ask which dataset and where its `--data-dir` is. Do not invent one |
@@ -182,7 +182,7 @@ eval. Both measure a different flow; the result records the routing mode.
 
 | Requirement | How to check |
 |---|---|
-| Search profile agent reachable | `curl -sf --connect-timeout 5 --max-time 10 ${ENDPOINT}/health` returns 200 |
+| `--endpoint` names the deployment host | The runner derives VST, the origin and the LLM from its host; the default `vst-direct` ingest sends nothing to it, and the search profile runs no agent behind it |
 | Unified HAProxy origin routes the services | `curl -sf --connect-timeout 5 --max-time 10 ${ORIGIN}/vst/api/v1/sensor/version` returns 200. ORIGIN is usually the endpoint host on port 7777; use it for `vss configure`; Step 3's `--check-indices` reads the same origin. The runner separately derives VST's direct ingress on port 30888 (`--vst-port` default); do not pass the HAProxy port as `--vst-port` |
 | `vss` CLI runs from this checkout | `vss search run --help` exits 0 |
 | CLI points at the right origin | `vss configure show` reports the ORIGIN above |
@@ -192,8 +192,8 @@ eval. Both measure a different flow; the result records the routing mode.
 | LLM model selected unambiguously | If `/v1/models` lists multiple IDs, pass `--llm-model` matching the deployed agent's model |
 | Critic clip URL reachable **from RT-VLM** | Inspect a returned VST `videoUrl` and test that exact URL from the RT-VLM container. The CLI uses `video_url_scope="internal"`; CLI ORIGIN may legitimately be localhost on the host |
 
-Agent `/health` confirms the process is reachable, not that VIOS and the search
-indices are ready. Step 3 and the ingest gate are the retrieval readiness
+The origin check confirms the ingress is reachable, not that VIOS and the
+search indices are ready. Step 3 and the ingest gate are the retrieval readiness
 gates.
 
 ## Step 1 — Configure the CLI

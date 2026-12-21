@@ -82,6 +82,11 @@ spec:
             {{- if not (hasKey $ov "NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR") }}
             {{- $_ := set $ov "NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR" ($adapterEnabled | toString) }}
             {{- end }}
+            {{- /* The Search tab sends queries through the chat sidebar, so it follows the
+                   adapter the same way unless a profile sets it in envOverrides. */}}
+            {{- if not (hasKey $ov "NEXT_PUBLIC_ENABLE_SEARCH_TAB") }}
+            {{- $_ := set $ov "NEXT_PUBLIC_ENABLE_SEARCH_TAB" ($adapterEnabled | toString) }}
+            {{- end }}
             {{- if not (hasKey $ov "NEXT_PUBLIC_APP_SUBTITLE") }}
             {{- if ne (.Values.appSubtitle | default "" | trim) "" }}
             {{- $_ := set $ov "NEXT_PUBLIC_APP_SUBTITLE" .Values.appSubtitle }}

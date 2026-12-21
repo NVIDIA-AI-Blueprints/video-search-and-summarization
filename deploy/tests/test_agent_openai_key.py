@@ -62,22 +62,9 @@ def test_compose_key_default_and_operator_override(tmp_path, provided):
     assert agent["environment"]["OPENAI_API_KEY"] == (provided or LOCAL_KEY)
 
 
-def _helm_agent(tmp_path, profile=None, extra_env=None):
-    chart = (
-        DEPLOY / "helm/developer-profiles" / f"dev-profile-{profile}"
-        if profile
-        else DEPLOY / "helm/services/agent/charts/agent"
-    )
-    if profile:
-        subprocess.run(
-            ["helm", "dependency", "build", str(chart)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    args = ["helm", "template", "client-key", str(chart)]
-    if not profile:
-        args.extend(["--set", "enabled=true"])
+def _helm_agent(tmp_path, extra_env=None):
+    chart = DEPLOY / "helm/services/agent/charts/agent"
+    args = ["helm", "template", "client-key", str(chart), "--set", "enabled=true"]
     if extra_env:
         values = tmp_path / "values.yaml"
         values.write_text(yaml.safe_dump({"extraEnv": extra_env}))
@@ -92,9 +79,8 @@ def _helm_agent(tmp_path, profile=None, extra_env=None):
 
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is required")
-@pytest.mark.parametrize("profile", [None])
-def test_helm_default_is_available_to_direct_commands(tmp_path, profile):
-    agent = _helm_agent(tmp_path, profile)
+def test_helm_default_is_available_to_direct_commands(tmp_path):
+    agent = _helm_agent(tmp_path)
     keys = [entry for entry in agent["env"] if entry["name"] == "OPENAI_API_KEY"]
     assert keys == [{"name": "OPENAI_API_KEY", "value": LOCAL_KEY}]
 

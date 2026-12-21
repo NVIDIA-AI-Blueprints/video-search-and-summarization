@@ -93,11 +93,15 @@ cd agent  # back to services/agent/ for Quick Start and local development below
 
 ## Quick Start
 
-The instructions below use the **dev-profile-base** profile as an example.
-The same pattern applies to other profiles (search, alerts, LVS) — substitute the
-corresponding `.env` and `config.yml` from
-[`deploy/docker/developer-profiles/`](../../deploy/docker/developer-profiles/).
+The developer profiles no longer ship the agent. The instructions below use the
+**warehouse-operations** industry profile, which does; the same pattern applies
+to **smartcities** — substitute its `.env`, `overrides.env` and `config.yml` from
+[`deploy/docker/industry-profiles/`](../../deploy/docker/industry-profiles/).
 See [Configuration](#configuration) for the full list of profiles.
+
+The agent connects to the profile's backend at startup: its config loads the
+Video Analytics MCP tools, so `vss-va-mcp` must be reachable at
+`VIDEO_ANALYSIS_MCP_URL` before `nat serve` starts.
 
 ### 1. Set Environment Variables
 
@@ -105,32 +109,33 @@ Create a `.env_file` that points to the profile's `.env` so the agent auto-loads
 environment variables on startup (one-time per profile):
 
 ```bash
-echo "../../deploy/docker/developer-profiles/dev-profile-base/.env" > .env_file
+echo "../../deploy/docker/industry-profiles/warehouse-operations/.env" > .env_file
 ```
 
-Then source the same `.env` in your shell and override the placeholders.
-`set -a` auto-exports every variable so child processes inherit them.
-Because `HOST_IP` and `LLM/VLM_BASE_URL` are set **after** sourcing, every
-variable the `.env` derived from them (VST URLs, Phoenix, reports URL, …)
-must be re-evaluated — that is what the remaining lines do.
+Then source the profile's `.env` and `overrides.env` in your shell and set the
+host-side endpoints. `set -a` auto-exports every variable so child processes
+inherit them. The profile files address the backend by Compose service name
+(`vss-llm-nim`, `rtvi-vlm`, …), which only resolves inside the Compose network,
+so a host-run agent overrides each URL with the host and port where you
+reach that service.
 
 ```bash
 set -a
-source ../../deploy/docker/developer-profiles/dev-profile-base/.env
+source ../../deploy/docker/industry-profiles/warehouse-operations/.env
+source ../../deploy/docker/industry-profiles/warehouse-operations/overrides.env
 
-HOST_IP=<YOUR_HOST_IP>                 # placeholder in .env
-LLM_BASE_URL=http://${HOST_IP}:${LLM_PORT}   # empty in .env
-VLM_BASE_URL=http://${HOST_IP}:${VLM_PORT}   # empty in .env
-EXTERNAL_IP=${HOST_IP}                 # not in .env, used by config
-INTERNAL_IP=${HOST_IP}                 # not in .env, used by config
-
-# re-evaluate vars that were derived from the placeholder HOST_IP / empty URLs
-EXTERNALLY_ACCESSIBLE_IP=${HOST_IP}
-VST_INTERNAL_URL=http://${HOST_IP}:${VST_PORT}
-VST_EXTERNAL_URL=http://${EXTERNALLY_ACCESSIBLE_IP}:${VST_PORT}
-VSS_AGENT_REPORTS_BASE_URL=http://${EXTERNALLY_ACCESSIBLE_IP}:${VSS_AGENT_PORT}/static/
-PHOENIX_ENDPOINT=http://${HOST_IP}:6006
-EVAL_LLM_JUDGE_BASE_URL=${LLM_BASE_URL}
+HOST_IP=<YOUR_HOST_IP>                 # placeholder in overrides.env
+EXTERNAL_IP=${HOST_IP}
+LLM_BASE_URL=http://${HOST_IP}:<LLM_PORT>
+VLM_BASE_URL=http://${HOST_IP}:<VLM_PORT>
+RTVI_VLM_BASE_URL=http://${HOST_IP}:${RTVI_VLM_PORT}
+VIDEO_ANALYSIS_MCP_URL=http://${HOST_IP}:${VSS_VA_MCP_HOST_PORT}
+VST_INTERNAL_URL=http://${HOST_IP}:<VST_PORT>
+VST_EXTERNAL_URL=http://${EXTERNAL_IP}:${HAPROXY_HOST_PORT}
+VSS_AGENT_REPORTS_BASE_URL=http://${EXTERNAL_IP}:8000/static/
+VSS_AGENT_TEMPLATE_PATH=../../deploy/docker/industry-profiles/warehouse-operations/vss-agent/templates
+PHOENIX_ENDPOINT=http://${HOST_IP}:${PHOENIX_HOST_PORT}
+OPENAI_API_KEY=${OPENAI_API_KEY:-NOAPIKEYSET}  # Compose default; the OpenAI client needs a value even when unused
 set +a
 ```
 
@@ -138,7 +143,7 @@ set +a
 
 ```bash
 nat serve \
-  --config_file ../../deploy/docker/developer-profiles/dev-profile-base/vss-agent/configs/config.yml \
+  --config_file ../../deploy/docker/industry-profiles/warehouse-operations/vss-agent/configs/config.yml \
   --host 0.0.0.0 --port 8000
 ```
 
@@ -176,17 +181,16 @@ Agent behavior is defined in YAML config files with four top-level sections:
 Config values support `${ENV_VAR}` substitution with optional defaults (`${VAR:-default}`).
 
 Ready-to-use configurations are provided under
-[`deploy/docker/developer-profiles/`](../../deploy/docker/developer-profiles/):
+[`deploy/docker/industry-profiles/`](../../deploy/docker/industry-profiles/):
 
 | Profile | Path | Description |
 |---------|------|-------------|
-| Base | [`dev-profile-base/.../config.yml`](../../deploy/docker/developer-profiles/dev-profile-base/vss-agent/configs/config.yml) | Video understanding and report generation |
-| Search | [`dev-profile-search/.../config.yml`](../../deploy/docker/developer-profiles/dev-profile-search/vss-agent/configs/config.yml) | Search and RAG workflow |
-| LVS | [`dev-profile-lvs/.../config.yml`](../../deploy/docker/developer-profiles/dev-profile-lvs/vss-agent/configs/config.yml) | LVS video understanding |
-| Alerts | [`dev-profile-alerts/.../config.yml`](../../deploy/docker/developer-profiles/dev-profile-alerts/vss-agent/configs/config.yml) | Incident analysis and alerting |
+| Warehouse | [`warehouse-operations/.../config.yml`](../../deploy/docker/industry-profiles/warehouse-operations/vss-agent/configs/config.yml) | Warehouse safety incidents, analytics and reports |
+| Smart Cities | [`smartcities/.../config.yml`](../../deploy/docker/industry-profiles/smartcities/vss-agent/configs/config.yml) | Traffic incidents, analytics and reports |
 
-Each profile has a companion `.env` file in the same directory with all deployment variables
-pre-configured.
+Each profile has companion `.env` and `overrides.env` files in its directory with the
+deployment variables pre-configured. The developer profiles (base, lvs, alerts, search)
+no longer ship the agent.
 
 ### Deployment version API
 

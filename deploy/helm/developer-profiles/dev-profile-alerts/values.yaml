@@ -32,9 +32,9 @@ ngc:
 # Set global.imagePullSecrets for private registry. Set global.storageClass for PVCs in values file.
 # When subchart URL/host fields are empty, vss-agent-ui / vss-agent / vss-vios-ingress / vss-alert-bridge use global.external* (scheme defaults to http).
 # global.kibanaPublicUrl: optional override for public Kibana URL (no path suffix). When empty and global.externalHost is set, vss-agent-ui / kibana derive http(s)://kibana.<externalHost> (matches vssIngress kibana host rule when enabled).
-# global.llmBaseUrl / vlmBaseUrl: remote NIM endpoints (optional). Passed through to vss-agent for LLM_BASE_URL / VLM_BASE_URL and RTVI_VLM_BASE_URL
-# (verification: RTVI tracks VLM; real-time: RTVI uses remote VLM URL when set, else vss-rtvi-vlm). Override per-agent with agent.vss-agent.llmBaseUrl / vlmBaseUrl.
-# global.llmName / vlmName: shared defaults for vss-agent (override with agent.vss-agent.llmName, etc. when needed).
+# global.vlmBaseUrl: remote VLM endpoint (optional), passed through as RTVI_VLM_BASE_URL
+# (verification: RTVI tracks VLM; real-time: RTVI uses remote VLM URL when set, else vss-rtvi-vlm).
+# global.vlmName: shared VLM model ID. This profile runs no LLM.
 global:
   useReleaseNamePrefix: false
   postgresServiceHost: ""
@@ -47,9 +47,7 @@ global:
   externalHost: ""
   externalPort: ""
   kibanaPublicUrl: ""
-  llmBaseUrl: ""
   vlmBaseUrl: ""
-  llmName: "nvidia/nemotron-3.5-lightning-30b-a3b"
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
   # When true (default), vss-vios-sensor uses the same PVC base name as vss-vios-streamprocessing for vst-data / vst-video. Keep aligned with vios.vstStorage.createSharedPvcs.
   createSharedVstPvcs: true
@@ -241,6 +239,8 @@ vss-agent-ui:
   alertsApiUrl: ""
   envOverrides:
     - name: NEXT_PUBLIC_ENABLE_CHAT_TAB
+      value: "false"
+    - name: NEXT_PUBLIC_ENABLE_SEARCH_TAB
       value: "false"
     - name: NEXT_PUBLIC_SIDEBAR_CHAT_WORKFLOW
       value: "VSS Agent"

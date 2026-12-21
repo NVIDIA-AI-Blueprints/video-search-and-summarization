@@ -502,12 +502,12 @@ else
 fi
 EOF
 chmod +x "${_mock_rtx4500_ok_dir}/nvidia-smi"
-LLM_ENDPOINT_URL=http://127.0.0.1:8000 PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
-  run_dry_run_test "RTXPRO4500BW alerts verification with remote LLM passes GPU count and driver check" \
-  up -p alerts -i 127.0.0.1 -m verification -H RTXPRO4500BW --use-remote-llm --llm x -d
-LLM_ENDPOINT_URL=http://127.0.0.1:8000 PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
-  run_dry_run_test "RTXPRO4500BW alerts real-time with remote LLM passes GPU count and driver check" \
-  up -p alerts -i 127.0.0.1 -m real-time -H RTXPRO4500BW --use-remote-llm --llm x -d
+PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
+  run_dry_run_test "RTXPRO4500BW alerts verification needs no LLM and passes GPU count and driver check" \
+  up -p alerts -i 127.0.0.1 -m verification -H RTXPRO4500BW -d
+PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
+  run_dry_run_test "RTXPRO4500BW alerts real-time needs no LLM and passes GPU count and driver check" \
+  up -p alerts -i 127.0.0.1 -m real-time -H RTXPRO4500BW -d
 _mock_rtx4500_one_gpu_dir="$(mktemp -d)"
 CLEANUP_DIRS+=("${_mock_rtx4500_one_gpu_dir}")
 cat > "${_mock_rtx4500_one_gpu_dir}/nvidia-smi" <<'EOF'
@@ -831,7 +831,9 @@ LLM_ENDPOINT_URL=http://127.0.0.1:8000 run_dry_run_up_and_check_generated_env "g
 LLM_ENDPOINT_URL=http://127.0.0.1:8000 run_dry_run_up_and_check_generated_env "generated.env alerts real-time RTXPRO4500BW remote LLM" "alerts" \
   -i 127.0.0.1 -m real-time -H RTXPRO4500BW --use-remote-llm --llm x -d -- \
   "LLM_MODE" "remote" "HARDWARE_PROFILE" "RTXPRO4500BW"
-EXPECTED_ERROR="requires --use-remote-llm" run_negative_test "RTXPRO4500BW rejects alerts without a remote LLM" 1 up -p alerts -i 127.0.0.1 -m verification -H RTXPRO4500BW -d
+run_dry_run_up_and_check_generated_env "generated.env alerts RTXPRO4500BW needs no LLM" "alerts" \
+  -i 127.0.0.1 -m verification -H RTXPRO4500BW -d -- \
+  "HARDWARE_PROFILE" "RTXPRO4500BW" "RTVI_VLLM_GPU_MEMORY_UTILIZATION" "0.8" "RTVI_VLM_MAX_MODEL_LEN" "18000"
 EXPECTED_ERROR="only valid for profile alerts" run_negative_test "RTXPRO4500BW rejects lvs" 1 up -p lvs -i 127.0.0.1 -H RTXPRO4500BW -d
 EXPECTED_ERROR="only valid for profile alerts" run_negative_test "RTXPRO4500BW rejects search" 1 up -p search -i 127.0.0.1 -H RTXPRO4500BW -d
 EXPECTED_ERROR="only valid for profile alerts" run_negative_test "RTXPRO4500BW rejects base" 1 up -p base -i 127.0.0.1 -H RTXPRO4500BW -d
