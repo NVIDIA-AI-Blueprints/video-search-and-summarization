@@ -58,25 +58,44 @@ def _probe(base_url: str, probe_path: str, timeout: float) -> tuple[bool, str]:
     return routed, f"HTTP {response.status_code}"
 
 
-def _lvs_readiness(base_url: str, timeout: float) -> tuple[str, str]:
-    """How ``/lvs/v1/ready`` answers. Informational: a 503 is warmup, not absence.
+def _lvs_readiness_reason(response: Any) -> str:
+    """Extract a single-line ``message`` from an LVS JSON readiness error, if present."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    message = payload.get("message")
+    if not isinstance(message, str):
+        return ""
+    return " ".join(message.split())
+
+
+def _lvs_readiness(endpoint: str, timeout: float) -> tuple[str, str]:
+    """How ``<lvs>/v1/ready`` answers. Informational: a 503 is not route absence.
 
     The route itself is recorded on ``/v1/live`` (see ``INGRESS_SERVICES``).
-    Readiness stays 503 for minutes while the model loads, so folding it into
-    that probe would drop a deployment that is only still starting.
+    Readiness returns 503 both during startup and when a dependency such as
+    RTVI VLM is unavailable, so report it as ``not ready`` (with any JSON
+    ``message`` from LVS) rather than claiming warmup, while keeping the probe
+    informational so startup does not fail the check or drop the service.
     """
     import httpx
 
-    url = f"{base_url.rstrip('/')}/lvs/v1/ready"
+    url = f"{endpoint.rstrip('/')}/v1/ready"
     try:
         response = httpx.get(url, timeout=timeout, follow_redirects=True)
     except httpx.HTTPError as exc:
         return "not ready", f"{type(exc).__name__}: {exc}"
     if response.status_code == 200:
         return "ready", "HTTP 200"
+    detail = f"HTTP {response.status_code}"
     if response.status_code == 503:
-        return "warming", "HTTP 503"
-    return "not ready", f"HTTP {response.status_code}"
+        reason = _lvs_readiness_reason(response)
+        if reason:
+            detail = f"{detail} ({reason})"
+    return "not ready", detail
 
 
 #: Where a deployment reports its version. Served by the agent; see
@@ -1183,11 +1202,12 @@ def check() -> None:
 
     click.echo(f"configured {deployment.written_at or 'unknown'} against {deployment.base_url}", err=True)
     stale = _recheck_services(deployment)
-    # Readiness is informational. A 503 is warmup, not a missing route, so it
-    # must not mark the check stale.
+    # Readiness is informational. A 503 can mean startup or an unavailable
+    # dependency, not a missing route, so it must not mark the check stale.
     if deployment.has("lvs"):
-        state, detail = _lvs_readiness(deployment.base_url, _PROBE_TIMEOUT_SECONDS)
-        click.echo(f"  {'lvs ready':<14} {state:<12} {deployment.endpoint('lvs').rstrip('/')}/v1/ready  {detail}")
+        lvs_endpoint = deployment.endpoint("lvs").rstrip("/")
+        state, detail = _lvs_readiness(lvs_endpoint, _PROBE_TIMEOUT_SECONDS)
+        click.echo(f"  {'lvs ready':<14} {state:<12} {lvs_endpoint}/v1/ready  {detail}")
     if not deployment.is_direct_vlm:
         # A bare endpoint has no agent behind it to report a version.
         version, version_detail = _deployment_version(deployment.base_url, _PROBE_TIMEOUT_SECONDS)
