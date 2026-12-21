@@ -15,9 +15,8 @@
 ## Model
 
 A **harness** is what a person or another agent talks to in order to drive a
-build. Two exist, they are **mutually exclusive**, and **at most one** is
-deployed. `vss-agent` is removed unless the request names it, so a build carries
-the NemoClaw sandbox, the in-stack agent, or no harness at all — never two.
+build. Deploy **at most one** harness. `vss-agent` is removed unless the
+request names it.
 
 **Q3 is binary — these are its only two outcomes:**
 
@@ -31,11 +30,16 @@ Compose project and is reached through the agent REST API (`/generate`) and Web
 UI. Select it through the Agent owner ([`services/agent.md`](services/agent.md))
 only when the request names it; skip Q3 entirely.
 
+**Explicit Hermes requests:** Follow the [standalone OpenShell guide](../../../docs/openshell.mdx)
+against a ready VSS deployment, including its optional Web UI setup and
+teardown. Do not run `deploy_nemoclaw.ipynb` with `AGENT_RUNTIME=hermes`:
+the notebook supports only OpenClaw.
+
 `vss-agent` is in-stack: it is a container, it is reached through the build's own
 origin, and forward closure retains it whenever agentic orchestration is
 requested or another owner declares it as a peer — unless NemoClaw is selected,
-which removes it. NemoClaw is host-side: an OpenShell sandbox running an agent
-harness (OpenClaw or Hermes) with the repository's skills installed, driving the
+which removes it. NemoClaw is host-side: an OpenShell sandbox running
+OpenClaw with the repository's skills installed, driving the
 deployment from outside over the same public routes an operator would use.
 
 **NemoClaw is the default harness.** When a build has an interactive surface and
@@ -636,7 +640,7 @@ Set the environment, then run the notebook:
 | `VSS_PUBLIC_URL` | **leave unset** for a Compose build | the deployment origin `vss configure` records; empty means this host's Compose deployment and 3.2 fills it in — see [`VSS_PUBLIC_URL` is the deployment origin](#vss_public_url-is-the-deployment-origin---leave-it-empty-on-compose) below |
 | `NEMOCLAW_SANDBOX_NAME` | `vss-harness-sandbox` unless already set | a new build replaces the sandbox of the same name, which is why Q3 settles first whether that name is this build's to take |
 | `NEMOCLAW_RECREATE_SANDBOX` | `1` | onboard is the only step that applies the provider, endpoint, model and key, so a reused sandbox would run on whatever it was onboarded with. Section 3.1 adds `--recreate-sandbox` when a sandbox of that name exists, discarding it and its agent sessions |
-| `AGENT_RUNTIME` | `openclaw` (default) or `hermes` | selects the harness profile; a change needs a fresh onboard |
+| `AGENT_RUNTIME` | leave unset (defaults to `openclaw`) or set `openclaw` | the only runtime supported by the NemoClaw notebook |
 | `NEMOCLAW_GATEWAY_PORT` | leave unset (`8080`) | the gateway behind the forward, one per user rather than per sandbox; a non-default value keeps its state under `~/.nemoclaw/gateways/<port>` |
 | `NEMOCLAW_DASHBOARD_PORT` | selected port; default `18789` | NemoClaw's own forward, loopback only |
 | `NEMOCLAW_DASHBOARD_RELAY_PORT` | selected port; default `18790` | the section 3.5 relay the UI adapter backend URL must use (`ws://host.docker.internal:<relay-port>`); the Brev secure link and `CHAT_UI_URL` publish this port |
@@ -747,7 +751,7 @@ own the deployment lifecycle too.
 ### Harness source ref
 
 Only when SKILL.md's [Harness source ref](../SKILL.md#harness-source-ref)
-selected one. The sandbox Dockerfiles fetch `develop` unless their build
+selected one. The OpenClaw Dockerfile fetches `develop` unless its build
 context holds a staged snapshot (`.vss-src/`), and the notebook takes every
 harness asset — the Dockerfile, the plugin, the policy, the skills, the
 workspace docs — from `VSS_REPO_DIR`. So build the whole harness from one
@@ -778,7 +782,7 @@ git -C "$REPO" show "$COMMIT:.openclaw/Dockerfile" | grep -q 'vss-sr\[c\]' \
 git -C "$REPO" worktree remove --force "$SRC" 2>/dev/null || true
 GIT_LFS_SKIP_SMUDGE=1 git -C "$REPO" worktree add -q --detach "$SRC" "$COMMIT"
 python3 "$SRC/skills/vss-build-vision-ai/scripts/stage_vss_src.py" \
-  --repo-root "$SRC" .openclaw .hermes
+  --repo-root "$SRC" .openclaw
 
 export VSS_REPO_DIR="$SRC"                         # every harness asset from the ref
 ```
@@ -795,11 +799,10 @@ The worktree is the build's, not the checkout's: it stays under
 
 The OpenClaw sandbox image ships only the **operation** skills — the ones whose
 `SKILL.md` declares `vss-requires` — and activates those the recorded deployment
-can serve (`vss-openclaw-sync` — or `vss-hermes-sync` on Hermes — inside the sandbox re-selects after
+can serve (`vss-openclaw-sync` inside the sandbox re-selects after
 `vss configure`). It does **not** receive this skill: the sandbox operates the
 build it was given and is not expected to compose further builds or manage the
-`_builds/` tree this run produced. A Hermes sandbox (`.hermes/`) ships the same operation skills and
-does not receive it either.
+`_builds/` tree this run produced.
 
 ## Verification
 
