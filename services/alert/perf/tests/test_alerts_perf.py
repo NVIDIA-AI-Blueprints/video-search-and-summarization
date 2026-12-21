@@ -176,7 +176,9 @@ def test_dataset_paths_cannot_escape_dataset_root(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "native_exit,verification_failures,expected_exit", [(0, 0, 0), (0, 5, 0), (1, 0, 1)]
+    "native_exit,verification_failures,expected_exit,measurement_status",
+    [(0, 0, 0, "success"), (0, 5, 0, "success"), (1, 0, 1, "success"),
+     (0, 0, 1, "error")]
 )
 @pytest.mark.parametrize("inherited_path", [None, "/path/to/stale-data", "/tmp/other-deployment"])
 @pytest.mark.parametrize("scenario", ["synthetic_alerts", "e2e_alerts_eval", "all"])
@@ -185,7 +187,7 @@ def test_dataset_paths_cannot_escape_dataset_root(tmp_path):
 @pytest.mark.parametrize("registered", [False, True])
 def test_pipeline_outcome_and_canonical_report(
     tmp_path, monkeypatch, native_exit, verification_failures, expected_exit,
-    inherited_path, scenario, gpu_model, cleanup_failure, request, registered,
+    inherited_path, scenario, gpu_model, cleanup_failure, request, registered, measurement_status,
 ):
     import json
     import os
@@ -253,7 +255,7 @@ def test_pipeline_outcome_and_canonical_report(
         }}
     )
     native_summary = {
-        "summary_status": "success",
+        "summary_status": measurement_status,
         "e2e_count": 5,
         "e2e_avg_sec": 0.377736,
         "e2e_p90_sec": 0.9109926445779066,
@@ -321,7 +323,7 @@ def test_pipeline_outcome_and_canonical_report(
     assert reports[0].name.startswith("alerts-verification_alerts-verification-compose_")
     assert report["metadata"]["service"] == "Alerts-Verification"
     assert report["metadata"]["execution_outcome"] == (
-        "error" if native_exit or cleanup_failure else "completed"
+        "error" if native_exit or cleanup_failure or measurement_status != "success" else "completed"
     )
     gpu = report["metadata"]["platform"]["gpu"]
     assert gpu["model"] == (gpu_model or "H100")
@@ -339,10 +341,10 @@ def test_pipeline_outcome_and_canonical_report(
         "synthetic_kafka" if scenario in ("synthetic_alerts", "all") else "e2e_kafka"
     )
     assert report["metadata"]["config"]["agent_host_port"] == 8001
-    if cleanup_failure and not native_exit:
+    if cleanup_failure and not native_exit and measurement_status == "success":
         assert report["test_cases"][-1]["error"]["stage"] == "runtime_cleanup"
         assert report["test_cases"][0]["native_summary"] == native_summary
-    if native_exit:
+    if native_exit or measurement_status != "success":
         assert report["test_cases"][-1]["error"]["stage"] == "benchmark"
     else:
         case = report["test_cases"][0]
@@ -350,8 +352,8 @@ def test_pipeline_outcome_and_canonical_report(
         assert case["metrics"]["latency"]["e2e_seconds"] == native_summary["e2e_avg_sec"]
         assert case["metrics"]["latency"]["e2e_p90_seconds"] == native_summary["e2e_p90_sec"]
     assert report["summary"]["overall_status"] == (
-        "PARTIAL" if cleanup_failure and not native_exit and not verification_failures
-        else "FAIL" if native_exit or verification_failures else "PASS"
+        "PARTIAL" if cleanup_failure and not native_exit and not verification_failures and measurement_status == "success"
+        else "FAIL" if native_exit or verification_failures or measurement_status != "success" else "PASS"
     )
 
 
@@ -490,3 +492,16 @@ def test_only_synthetic_alerts_is_enabled():
     for old in ("quick_test", "full_alerts_latency"):
         with pytest.raises(ValueError, match="Unknown Alerts scenario"):
             runner.resolve_scenario(config, old)
+
+
+@pytest.mark.parametrize('status,summary_status,count,expected', [
+    ('success', 'success', 10, True), ('completed', 'completed', 10, True),
+    ('error', 'success', 10, False), ('success', 'error', 10, False),
+    ('success', 'success', 0, False), ('success', 'success', None, False),
+    ('success', 'success', True, False), ('success', 'success', float('nan'), False),
+])
+def test_only_completed_alert_measurements_are_nonfatal(status, summary_status, count, expected):
+    from alert_results_adapter import evaluation_completed
+    payload = {'status': status, 'summary': {'summary_status': summary_status,
+               'e2e_count': count, 'verification_failed_events': 5}}
+    assert evaluation_completed(payload) is expected

@@ -104,7 +104,9 @@ def test_shell_output_validation(tmp_path, kind):
         assert not output.exists()
 
 
-@pytest.mark.parametrize("native_exit, expected_exit", [(1, 0), (2, 1), (143, 1)])
+@pytest.mark.parametrize("native_exit, expected_exit", [
+    (1, 0), (2, 1), (124, 1), (130, 1), (137, 1), (143, 1), (-15, 1),
+])
 def test_completed_kpi_failure_is_reported_without_hiding_execution_errors(tmp_path, native_exit, expected_exit):
     output = tmp_path / "run"
     measured = {"count": 1000, "ok_count": 1000, "ok_ratio": 1.0, "p50_s": .1, "p99_s": .15}
@@ -128,6 +130,7 @@ def test_completed_kpi_failure_is_reported_without_hiding_execution_errors(tmp_p
     assert report["summary"]["failed"] >= 1
     assert report["summary"]["overall_status"] in ("FAIL", "PARTIAL")
     assert "p50_s" in json.dumps(report["test_cases"])
+    assert report["metadata"]["execution_outcome"] == ("completed" if expected_exit == 0 else "error")
 
 
 @pytest.mark.parametrize("measurement_exit", [0, 1])

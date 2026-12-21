@@ -112,3 +112,28 @@ Jenkins checks this policy before invoking old pinned helpers. Owned resource
 cleanup and normal GPU/port readiness checks still apply after a directory skip.
 A skipped directory is not proof that a node is ready. Retain private registrations
 and pinned helper metadata for recovery; keep report/diagnostic archives unchanged.
+
+## Benchmark result versus execution outcome
+
+A completed evaluation may retain FAIL/PARTIAL test cases while its service
+entrypoint returns zero. Jenkins reads the unchanged canonical statuses to mark
+failed evaluations; `metadata.execution_outcome=completed` keeps a KPI-only
+failure from failing the overall job. Another hardware/scenario's operational
+failure still fails the job.
+
+BA and Video Analytics API use `evaluation_outcome.py` to recognize measured
+latency-limit violations. BA sample counts come from `topics.<name>.total`,
+while corrected latency stays under `corrected`; API counts live beside endpoint
+latency. Missing/invalid samples, missing KPI configuration, stage errors and
+teardown/interrupt exit codes must not be treated as completed evaluations.
+
+RTVI VLM/Embed preserve the dedicated completed-test-failure code internally;
+their standard wrappers normalize it only after report finalization. Explicit
+execution errors, resource-bound/incomplete latency measurements, empty suites,
+cleanup errors and report-generation errors remain operational failures.
+Alerts verification failures are reportable results when the evaluator completed
+with E2E samples; incomplete/error evaluator responses remain operational even
+when the native process exits zero. Current LVS native failures describe failed
+file/iteration processing rather than a separate threshold-evaluation result;
+these and cleanup failures remain operational. None of these adapters changes
+native measurements, workloads, pass/fail decisions or KPI thresholds.

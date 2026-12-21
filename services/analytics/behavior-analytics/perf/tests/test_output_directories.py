@@ -104,7 +104,9 @@ def test_shell_output_validation(tmp_path, kind):
         assert not output.exists()
 
 
-@pytest.mark.parametrize("native_exit, expected_exit", [(1, 0), (2, 1), (143, 1)])
+@pytest.mark.parametrize("native_exit, expected_exit", [
+    (1, 0), (2, 1), (124, 1), (130, 1), (137, 1), (143, 1), (-15, 1),
+])
 def test_completed_kpi_failure_is_reported_without_hiding_execution_errors(tmp_path, native_exit, expected_exit):
     output = tmp_path / "run"
     measured = {"count": 1000, "ok_count": 1000, "ok_ratio": 1.0, "p50_s": .1, "p99_s": .15}
@@ -114,7 +116,8 @@ def test_completed_kpi_failure_is_reported_without_hiding_execution_errors(tmp_p
                "duration_seconds": 60, "warmup_seconds": 10,
                "kpis": {"passed": False, "violations": [violation]},
                "error": "KPI violations: " + violation,
-               'topics': {"frames": {"present": True, "corrected": measured}}}
+               'topics': {"frames": {"present": True, "total": {"count": 1000},
+                                     "corrected": {k: v for k, v in measured.items() if k != "count"}}}}
 
     def native(*args, **kwargs):
         if args[0][0] == "bash":
@@ -128,6 +131,7 @@ def test_completed_kpi_failure_is_reported_without_hiding_execution_errors(tmp_p
     assert report["summary"]["failed"] >= 1
     assert report["summary"]["overall_status"] in ("FAIL", "PARTIAL")
     assert "p50_s" in json.dumps(report["test_cases"])
+    assert report["metadata"]["execution_outcome"] == ("completed" if expected_exit == 0 else "error")
 
 
 @pytest.mark.parametrize("measurement_exit", [0, 1])
@@ -149,3 +153,36 @@ def test_native_wrapper_does_not_hide_teardown_failure(tmp_path, measurement_exi
                             capture_output=True, text=True)
     assert result.returncode == 2
     assert "Teardown failed" in result.stderr
+
+
+def test_native_latency_payload_kpi_failure_keeps_report_but_returns_zero(tmp_path):
+    # Use the real parser and KPI evaluator, not a hand-written corrected payload.
+    text = 'RAW MESSAGES\n| sensor | 11445 | 0 | 0.005 | 0.000333 | 0.36 | 0.000333 | 0.001 | 0.001 |\n'
+    for topic in ('FRAMES', 'BEHAVIOR', 'EVENTS', 'INCIDENTS'):
+        text += topic + ' MESSAGES\n| sensor | 130 | 0.023 | 0.148 | 0.062292 | 0.449 | 0.056553 | 0.112415 | 0.127785 |\n'
+    payload = core.build_native_result(
+        text, artifact_ref='registry/ba:fixture', scenario='quick_test', config_id='hardware-test',
+        duration_seconds=60, warmup_seconds=10,
+        kpis={'scenarios': {'quick_test': {'hardware-test': {
+            'required_topics': ['raw', 'frames', 'behavior', 'events', 'incidents'],
+            'events': {'max_p99_s': .12},
+        }}}},
+    )
+    assert payload['topics']['events']['total']['count'] == 130
+    assert 'count' not in payload['topics']['events']['corrected']
+    assert payload['kpis']['violations'] == ['events.corrected.p99_s 0.126785 > 0.12']
+    output = tmp_path / 'reports'
+
+    def native(argv, **kwargs):
+        if argv[0] == 'bash':
+            (output / 'execution_summary.json').write_text(json.dumps(payload))
+            return subprocess.CompletedProcess(argv, 1)
+        return subprocess.CompletedProcess(argv, 1, stdout='', stderr='')
+
+    with patch.dict(os.environ, {'UPLOAD_TO_MINIO': 'false'}), patch.object(core.subprocess, 'run', side_effect=native):
+        assert core.main(['--output-json', str(output)]) == 0
+    report = json.loads(next((output / 'vss-perf-results').glob('*.json')).read_text())
+    assert report['metadata']['execution_outcome'] == 'completed'
+    assert report['summary']['overall_status'] == 'FAIL'
+    assert report['summary']['failed'] == 1
+    assert report['test_cases'][0]['metrics']['kpis']['violations'] == payload['kpis']['violations']

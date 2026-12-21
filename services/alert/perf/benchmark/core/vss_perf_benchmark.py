@@ -30,7 +30,7 @@ import runtime_cleanup  # noqa: E402
 from support_images import load as load_images, environment as image_environment, save_snapshot  # noqa: E402
 
 from vss_perf_reporting import build_and_save, discover_platform  # noqa: E402
-from alert_results_adapter import to_test_cases  # noqa: E402
+from alert_results_adapter import evaluation_completed, to_test_cases  # noqa: E402
 
 from hardware_config import profile_for_config, remote_llm_arguments, supporting_images_for_profile
 
@@ -619,6 +619,8 @@ def main(argv=None):
                 )
             raise RuntimeError("Local Alerts evaluation did not produce its native report")
         cases = to_test_cases(payload)
+        if not evaluation_completed(payload):
+            raise RuntimeError("Native evaluation did not produce a completed measurement with E2E samples")
         if returncode:
             raise RuntimeError(
                 f"Native evaluation exited {returncode}; inspect diagnostics"

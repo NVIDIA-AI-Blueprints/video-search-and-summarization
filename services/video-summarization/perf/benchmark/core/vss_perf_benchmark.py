@@ -238,6 +238,7 @@ def write_vss_result_json(
     duration_seconds: float,
     passed: int,
     failed: int,
+    operational_failure: bool = False,
 ) -> Optional[str]:
     """Write (and optionally upload) one combined VSS result JSON for all scenarios."""
     if not test_cases or not getattr(args, "output_json", None):
@@ -293,7 +294,7 @@ def write_vss_result_json(
             release=(getattr(args, "release", None) or global_config.get("release") or "").strip(),
             passed=passed,
             failed=failed,
-            execution_outcome="error" if failed else "completed",
+            execution_outcome="error" if failed or operational_failure else "completed",
         )
         logger.info("VSS result JSON: %s", json_path)
         if getattr(args, "upload", False):
@@ -445,6 +446,12 @@ def run_single_scenario(
             benchmark.cleanup_resources()
         except Exception as e:
             logger.warning(f"Error during cleanup: {e}")
+            previous_error = scenario_result.get("error")
+            scenario_result.update(
+                success=False,
+                cleanup_failed=True,
+                error=f"{previous_error + '; ' if previous_error else ''}cleanup failed: {e}",
+            )
 
     return scenario_result
 
@@ -852,6 +859,7 @@ def main():
             duration_seconds=total_execution_time,
             passed=total_passed,
             failed=total_failed,
+            operational_failure=any(r.get("cleanup_failed") for r in scenario_results),
         )
         result_output_failed = json_path is None or any(
             r.get("result_conversion_error") for r in scenario_results

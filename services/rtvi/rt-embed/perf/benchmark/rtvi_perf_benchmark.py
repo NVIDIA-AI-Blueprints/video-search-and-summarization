@@ -67,7 +67,7 @@ def _execution_outcome(execution_results: Dict) -> str:
     """Distinguish incomplete/errored execution from a completed KPI evaluation."""
     cases = execution_results.get("test_cases", [])
     if (
-        not cases or execution_results.get("cleanup_failed")
+        not cases or execution_results.get("error") or execution_results.get("cleanup_failed")
         or execution_results.get("report_generation_failed")
     ):
         return "error"
@@ -162,9 +162,12 @@ def _canonical_test_cases_with_outcomes(test_cases, execution_results: Dict, ben
 
 def benchmark_suite_exit_code(scenario_results) -> int:
     """Classify suite results as pass, reportable test failure, or operational failure."""
+    if not scenario_results:
+        return 1
     for result in scenario_results:
         if (
-            result.get("cleanup_failed")
+            result.get("execution_outcome") in ("error", "timeout", "aborted")
+            or result.get("cleanup_failed")
             or result.get("report_generation_failed")
             or result.get("total_test_cases", 0) <= 0
         ):
@@ -370,6 +373,7 @@ def run_single_scenario(
 
         # Execute benchmark
         execution_results = benchmark.execute(full_config, scenario_name)
+        scenario_result["execution_outcome"] = _execution_outcome(execution_results)
 
         # Analyze results and generate report
         results_dir = execution_results["scenario_dir"]
@@ -482,9 +486,8 @@ def run_single_scenario(
                         if upload_result_file(str(json_path), service_name):
                             logger.info("Uploaded to MinIO: %s/%s", service_name, json_path.name)
                         else:
-                            logger.warning(
-                                "Upload failed. Optional: set MINIO_ACCESS_KEY, MINIO_SECRET_KEY if your "
-                                "server does not use default (minioadmin). Check MINIO_ENDPOINT is reachable."
+                            raise RuntimeError(
+                                "Canonical report upload failed; inspect MinIO configuration and diagnostics"
                             )
                 else:
                     raise ValueError("No canonical test cases were generated")

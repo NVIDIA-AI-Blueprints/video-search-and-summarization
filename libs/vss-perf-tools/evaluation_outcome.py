@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Recognize completed latency evaluations without weakening native KPI checks."""
 from collections.abc import Mapping
+import math
 import re
 
 _NUMBER = r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -14,6 +15,8 @@ def latency_kpi_failure(payload, measurement_key, return_code=1):
     The native runner still decides thresholds and test results. This function
     changes only the canonical entrypoint's process exit status after publication.
     """
+    if not isinstance(payload, Mapping) or measurement_key not in ('topics', 'endpoints'):
+        return False
     if return_code not in (0, 1) or payload.get('success') is not False or payload.get('failure_stage'):
         return False
     measurements = payload.get(measurement_key)
@@ -31,8 +34,20 @@ def latency_kpi_failure(payload, measurement_key, return_code=1):
         if not isinstance(measured, Mapping) or measured.get('present') is not True:
             return False
         values = measured.get('corrected', measured)
-        if not isinstance(values, Mapping) or not isinstance(values.get('count'), (int, float)) or values['count'] <= 0:
+        # BA's native correction retains counts in total, not corrected. VAA
+        # keeps endpoint counts beside its latency values. Do not modify either
+        # native payload or its KPI decisions to normalize these layouts.
+        samples = measured.get('total', values) if measurement_key == 'topics' else measured
+        if not isinstance(values, Mapping) or not values or not isinstance(samples, Mapping):
             return False
-    if measurement_key == 'topics' and (payload.get('raw') or {}).get('count', 0) <= 0:
+        if not _positive_count(samples.get('count')):
+            return False
+    raw = payload.get('raw')
+    if measurement_key == 'topics' and (not isinstance(raw, Mapping) or not _positive_count(raw.get('count'))):
         return False
     return True
+
+
+def _positive_count(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)

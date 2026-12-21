@@ -1,5 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Preserve native evaluator aggregates; do not recalculate latency percentiles."""
+from collections.abc import Mapping
+import math
+
+
+def evaluation_completed(payload):
+    """A negative verification result is valid; an incomplete measurement is not."""
+    if not isinstance(payload, Mapping) or payload.get("status") not in ("success", "completed"):
+        return False
+    summary = payload.get("summary")
+    if not isinstance(summary, Mapping) or summary.get("summary_status") not in ("success", "completed"):
+        return False
+    count = summary.get("e2e_count")
+    return (not payload.get("error") and not payload.get("failure_stage")
+            and isinstance(count, (int, float)) and not isinstance(count, bool)
+            and math.isfinite(count) and count > 0)
 
 
 def to_test_cases(payload):

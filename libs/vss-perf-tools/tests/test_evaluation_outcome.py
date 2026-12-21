@@ -13,7 +13,9 @@ def payload_for(key):
     violation = 'frames.corrected.p50_s 0.1 > 0.02' if key == 'topics' else 'frames.p50_s 0.1 > 0.05'
     measured = {'count': 20, 'p50_s': .1, 'p99_s': .15}
     return {'success': False, 'raw': {'count': 1000},
-            key: {'frames': {'present': True, **({'corrected': measured} if key == 'topics' else measured)}},
+            key: {'frames': {'present': True, **({'total': measured,
+                'corrected': {k: v for k, v in measured.items() if k != 'count'}}
+                if key == 'topics' else measured)}},
             'kpis': {'passed': False, 'violations': [violation]},
             'error': 'KPI violations: ' + violation}
 
@@ -27,7 +29,7 @@ def test_completed_latency_failure_is_nonfatal(key):
 
 
 @pytest.mark.parametrize('key', ['topics', 'endpoints'])
-@pytest.mark.parametrize('code', [-15, 2, 130, 137, 143])
+@pytest.mark.parametrize('code', [-15, 2, 124, 130, 137, 143])
 def test_interruption_and_cleanup_failure_remain_fatal(key, code):
     assert not latency_kpi_failure(payload_for(key), key, code)
 
@@ -60,3 +62,30 @@ def test_unrelated_stage_or_error_is_not_hidden():
     del payload['failure_stage']
     payload['error'] = 'deployment failed'
     assert not latency_kpi_failure(payload, 'endpoints')
+
+
+@pytest.mark.parametrize('key', ['topics', 'endpoints'])
+@pytest.mark.parametrize('count', [None, 0, -1, True, '20', float('nan'), float('inf')])
+def test_invalid_sample_counts_remain_operational(key, count):
+    payload = payload_for(key)
+    samples = payload[key]['frames']['total'] if key == 'topics' else payload[key]['frames']
+    samples['count'] = count
+    assert not latency_kpi_failure(payload, key)
+
+
+def test_real_ba_total_count_layout_and_no_mutation():
+    payload = {'success': False, 'raw': {'count': 11445},
+               'topics': {'events': {'present': True, 'total': {'count': 130},
+                                     'corrected': {'p99_s': 0.126785}}},
+               'kpis': {'passed': False, 'violations': ['events.corrected.p99_s 0.126785 > 0.12']},
+               'error': 'KPI violations: events.corrected.p99_s 0.126785 > 0.12'}
+    before = deepcopy(payload)
+    assert latency_kpi_failure(payload, 'topics', 1)
+    assert payload == before
+
+
+@pytest.mark.parametrize('raw', [None, {}, {'count': 0}, {'count': 'bad'}])
+def test_missing_raw_baseline_remains_operational(raw):
+    payload = payload_for('topics')
+    payload['raw'] = raw
+    assert not latency_kpi_failure(payload, 'topics')
