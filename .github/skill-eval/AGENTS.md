@@ -322,9 +322,10 @@ The canonical harbor command is in § Harbor invocation.
       "choosing" the same lock-free-looking one and serialising
       (check-then-act TOCTOU — the failure mode that motivated this).
 
-      Ordering inside the wrapper uses connected registered nodes first so
-      dedicated capacity is consumed before managed cloud instances. Within
-      each tier, exact name-hinted `gpu_count` matches (`*-1g*` → 1,
+      For NemoClaw, only Brev-managed cloud instances are eligible: registered
+      external nodes are excluded even when connected and allowlisted. The
+      legacy operational harness may use connected registered nodes first.
+      Within each eligible tier, exact name-hinted `gpu_count` matches (`*-1g*` → 1,
       `*-2g*` → 2) sort before over-provisioned boxes;
       `envs/brev_env.py` still validates the final pick (`gpu_count >=`
       required) and `start()` wipes the box before the trial, so an
@@ -494,8 +495,9 @@ The canonical harbor command is in § Harbor invocation.
 | `rtx` / `rtxpro6000bw` | RTX PRO: `vss-eval-rtx*` (e.g. registered `vss-eval-rtx-2g-VM1b`); GeForce: `vss-eval-geforce-rtx4090-vm*` | RTX PRO 6000 BW by default. RTX PRO suffixes denote per-host GPU count (`-1g` = 1 GPU, `-2g` = 2 GPU). Allowlisted single-GPU RTX 4090 nodes are eligible only for skills proven on 24 GB. |
 | `spark` | BYOH registered node `SPARK` | Edge / unified memory; only `remote-llm` mode supported today. Already registered. |
 
-Pool naming is operator-managed; the actual fleet is the union of managed
-instances from `brev ls --json` and connected registered nodes from
+Pool naming is operator-managed. For NemoClaw, the pool consists only of
+managed instances from `brev ls --json`; an exact instance pin must also name
+a managed instance. For the legacy harness, the fleet additionally includes connected registered nodes from
 `brev ls nodes --json` that are explicitly named in the coordinator's
 comma/space-separated `BREV_REGISTERED_POOL` allowlist. Registered-node
 JSON omits GPU metadata, so `run_leg.py` accepts only documented hardware
@@ -557,8 +559,8 @@ Match rules enforced by `envs/brev_env.py::_check_instance_matches`
 - **gpu_count is `>=`, not exact.** `_check_instance_matches` accepts any
   box with **at least** the spec's `gpu_count` — a 1-GPU spec runs fine on
   a 2-GPU box (2nd GPU idles); only an *under*-provisioned box is rejected.
-  `run_leg.py` prefers registered capacity first, then exact name-hinted
-  counts within the registered/managed tier. An over-provisioned box is a
+  `run_leg.py` prefers registered capacity for the legacy harness only, then
+  exact name-hinted counts within the eligible tier. An over-provisioned box is a
   valid fallback when no exact match is free/reachable. Because the `>=`
   check passes (rather
   than raising), `start()` runs `_reset_docker_runtime` on the fallback
@@ -591,19 +593,32 @@ markers; and releases the lock when it exits.
 `run_leg.py` resolves independent coding and operational routes. For a spec
 under `skills/operations/`, the coding route runs the first `expects[]` task as
 the deployment/readiness contract and the operational route runs the remaining
-tasks. If the operational route is NemoClaw, Build Vision AI also attaches its
-sandbox during that first task. Specs outside `skills/operations/`, including
+tasks. If the operational route is NemoClaw, the spec also bootstraps its
+sandbox during that first task, as explicitly requested in the spec query.
+The runner forwards `SKILLS_EVAL_OPERATIONAL_HARNESS` and provider/lifecycle
+inputs; it does not append instructions or copy skills into generated tasks.
+Adapters must include the spec-declared Build Vision AI skill. Specs outside `skills/operations/`, including
 `vss-build-vision-ai`, use the coding route throughout. Worker selection and
 locking remain route-independent.
 
-Manual dispatch exposes matching `coding_*` and `operational_*` harness and
-model inputs. The model catalog remains `https://inference.nvidia.com/`, while
-both routes use the fixed `https://inference-api.nvidia.com/v1` API base; there
-is no endpoint input that can redirect a runner credential. `model_config.py`
-validates both routes before `run_leg.py` waits for a worker. One route must
-never inherit an override from the other. Coordinator and judge routing stays
-runner-managed; do not infer or rewrite any route in an adapter, skill, or
-notebook.
+Manual dispatch exposes independent `coding_*` and `operational_*` harness,
+model, and deployment inputs. Hosted routes use the fixed
+`https://inference-api.nvidia.com/v1` API base. `local-nim` routes are owned by
+`run_leg.py` and the environment: the worker resolves a model-specific NIM,
+checks architecture, starts it after Docker reset, and shares one deployment
+when both roles select the same model. Do not deploy these inference models
+in an adapter or ask the evaluated agent to deploy them. The harness manages
+their endpoints, non-secret client placeholders, readiness, logs, and cleanup.
+Coordinator and judge routing stays runner-managed. One role must never inherit
+another role's model or deployment override. See README.md for lifecycle details.
+
+When `SKILLS_EVAL_SPARK_RUNNER=true`, the wrapper selects the registered Brev
+Spark node `extnode-3I3rYbpIyfB6TcEXWk2k0wabSR8` (`Spark-ba-WiFi`) under the
+same per-worker lock. Do not override it with `--instance`, choose another
+pool worker, or change the GitHub coordinator. This explicit override checks
+ARM64 only and skips existing GPU/memory/disk resource checks. Report the
+actual machine from the wrapper's output; spec platform labels describe the
+requested scenario, not the selected hardware.
 
 `$DS` / `$RES` are this leg's per-leg roots — see § "Per-leg scratch
 isolation". Never write to an unscoped `datasets/` or `results/<run_id>`
@@ -645,8 +660,12 @@ Notes that have burned prior runs:
   (`envs.brev_env:BrevEnvironment`), not a filesystem path. Do not
   prepend `.github.skill-eval.` — `.github` isn't a valid Python
   package and `PYTHONPATH` already points past it.
-- `--ak api_base="…"` passes the Anthropic base URL to claude-code.
-  Always append `/v1`.
+- Claude Code takes its route from `ANTHROPIC_BASE_URL`, passed through
+  `--ae` from `SKILL_EVAL_AGENT_ROUTE_BASE_URL` and scoped by
+  `NvClaudeCode`. Pass the API root without a terminal `/v1`; the Anthropic
+  SDK appends `/v1/messages`. Harbor 0.20.0 ignores `--ak api_base` for
+  Claude, so do not use that flag. Codex/OpenAI-compatible routes still
+  require `/v1`.
 - `--max-retries 0 -n 1` means one trial, one attempt. Harbor retries
   on harness errors (not agent errors) if `--max-retries > 0`, which
   double-counts in the reward table. Keep it 0.
@@ -711,7 +730,7 @@ dataset for that spec, rerun. Do not start modifying flags.
 `harbor view` runs persistently on the CI runner host under the
 `harbor-view.service` systemd unit at `http://localhost:8080`,
 serving the **shared, fixed** `/tmp/skill-eval/results/_viewer`,
-tunneled to `https://harbor-<BREV_ENV_ID>.brevlab.com`. For the viewer
+tunneled to `https://harbor-<BREV_ENV_ID>.gobrev.dev`. For the viewer
 to pick up a trial, its directory must live under
 `/tmp/skill-eval/results/_viewer/<leg-slug>__<run_id>__<date>/` as a
 **real dir (not a symlink)**, flattened — no nested `<date>/` level.
@@ -724,8 +743,9 @@ date dir's *contents* into a pre-made job dir — the workflow's
 "Collect results" step runs *after* this agent and tars `$RES` for
 the artifact, so a `mv` would upload an artifact with no
 `result.json`. Copying keeps `$RES` intact for the collector (which
-excludes `agent/` from the public tarball) while the `_viewer` copy
-keeps `agent/` for the live Harbor Trace tab. You do not run `cp`
+redacts and includes `agent/trajectory.json` while excluding raw
+`agent/sessions/` and CLI scratch) and keeps the `_viewer` copy
+for the live Harbor Trace tab. You do not run `cp`
 yourself.
 
 ### Trace URLs — read them, never build them
@@ -746,20 +766,21 @@ inventing one.
 The URL shape is:
 
 ```
-https://harbor-<COORDINATOR_ENV_ID>.brevlab.com/jobs/<leg-slug>__<run_id>__<date>/tasks/<source>/<agent>/<provider>/<model>/<task>
+https://harbor-<COORDINATOR_ENV_ID>.gobrev.dev/jobs/<leg-slug>__<run_id>__<date>
 ```
 
-Two things make hand-assembly unreliable, which is why it moved into
+The dated job is scoped to one Harbor invocation, so its job page links to
+that trial's task. The older task deep-link encoded slashes inside model and
+task IDs as `%2F`. Harbor accepted that route locally, but the gobrev.dev
+gateway returned HTTP 400 before forwarding it. Use the job URL recorded by
+the wrapper rather than manually changing the hostname on an older task URL.
+
+Two things make hand-assembly unreliable, which is why it stays in
 the wrapper:
 
-- **`<task>` is Harbor's fully-qualified `task_name`**
-  (`nvidia-vss/<dataset>-step-N`), *not* the `--include-task-name`
-  filter (`step-N`) used to select the task. A bare `step-N` matches
-  no task, and because the viewer is a client-side SPA — every route
-  returns the same HTTP 200 shell — the page renders **blank** rather
-  than 404ing. That is indistinguishable from missing trace data.
-  (Observed on PR #1254, run 30284131217: all seven step links were
-  built with the filter and every one opened empty.)
+- **The `<date>` is Harbor's actual invocation output directory**, not an
+  inferred time from the workflow or task name. It identifies the one viewer
+  job that contains this step's trial.
 - **`BREV_ENV_ID` is the coordinator host's env id** (the CI runner,
   set by Brev in `/etc/environment`). It is **NOT** a per-trial
   instance id from `brev ls --json` (the `id` field of `vss-eval-*`
@@ -767,10 +788,9 @@ the wrapper:
   per-trial boxes do not. `run_leg.py` reads the runner env and falls
   back to `/etc/environment` — never substitute from `brev ls`.
 
-Every segment `run_leg.py` emits comes from the trial's own
-`result.json` (`source`, `agent_info.name`,
-`agent_info.model_info.provider|name`, `task_name`), so the link
-cannot drift from what the viewer indexes, and it is produced even
+`run_leg.py` emits a job link only for a trial with complete
+`result.json` identity (`source`, `agent_info.name`,
+`agent_info.model_info.provider|name`, `task_name`), and it is produced even
 when `harbor-view.service` is down. To inspect the index by hand:
 `GET http://localhost:8080/api/jobs/<leg-slug>__<run_id>__<date>/tasks`.
 
@@ -779,8 +799,8 @@ when `harbor-view.service` is down. To inspect the index by hand:
 `BrevEnvironment.start()` performs two cleanups before this trial's
 `claude --print` runs:
 
-- archives prior-trial session JSONLs (`mv
-  /logs/agent/sessions/projects/* $HOME/.claude-archive/<ts>/`), because
+- archives all prior-trial `/logs/agent/sessions` entries, including hidden
+  files and nested directories, under `$HOME/.claude-archive/<ts>/sessions/`, because
   harbor's mapper merges **every** `*.jsonl` under
   `sessions/projects/<project>/` into one `trajectory.json` — on a warm box
   that would otherwise splice in every prior trial (observed: 7549 steps
@@ -914,6 +934,20 @@ harbor invocation, result format, failure modes, the DONE/BLOCKED marker
 
 ## Manual full-sweep mode
 
+An explicit manual `setup_only=true` dispatch sets
+`SKILLS_EVAL_SETUP_ONLY=true`. For this mode only, generate the full original
+operational spec dataset and let `run_leg.py` select step 1; do not edit a spec,
+adapter, task, or check to shorten it. NemoClaw readiness, including native local
+inference, still runs. `leg_report.py` labels the report **Setup only** and keeps
+all declared steps in its summary with `scope: "setup-only"` and
+`evaluated_steps: [1]`. A passing setup requires step 1 `recorded-pass`, no
+collection errors, and every later step `not-run`. Use the scope-specific final
+marker `DONE: N/N setups passed` (or `DONE: 0/1 setups passed; <failure>`),
+never `specs passed`: operational steps and full-spec success were not evaluated.
+The `specs` manual input can restrict the selected skill's filename stems; the
+plan already applied it, so do not change the selected spec. Automatic PR runs
+and manual runs without `setup_only` retain the full-spec contract below.
+
 The `workflow_dispatch` trigger runs the **same matrix as a push** — the
 `plan` job enumerates the picked skill's specs (`MANUAL_SKILLS_FILTER`, a
 skill-dir name or `*` for every skill) instead of diffing, and the `eval`
@@ -939,14 +973,23 @@ the PR-driven path.
 
 ## Output requirements
 
+Spark selection retries transient SSH disconnects at most three times, waiting
+10s and then 20s, within the existing work deadline. Only the read-only
+reachability probe is retried; authentication and node-identity failures stop
+immediately. A persistent disconnect remains a failing blocker.
+
 - Stream prose freely to stdout — the GitHub Actions log is your
   audit trail. Tool calls get a one-line breadcrumb automatically.
 - **Mandatory final marker.** Your last printed line MUST start with
   either `DONE:` or `BLOCKED:`. A `DONE:` marker MUST report a positive
-  complete count as `DONE: N/N specs passed; ...`. The Python wrapper fails
+  complete count as `DONE: N/N specs passed; ...`, or `DONE: N/N setups passed`
+  for the explicit manual setup-only mode above. The Python wrapper fails
   malformed markers with exit code 4 and completed partial/zero-pass outcomes
-  with exit code 5. Neither a missing verdict nor a reported eval failure can
-  produce a green check.
+  with exit code 5. A valid `BLOCKED:` marker fails with exit code 7, including
+  worker disconnects, exhausted capacity, authentication failures, and adapter
+  updates awaiting a rerun. Preserve the blocker reason in the final marker.
+  Neither a missing verdict, a reported eval failure, nor a blocker can produce
+  a green check.
   Examples:
     - `DONE: 3/3 specs passed; 0 blockers`
     - `DONE: 0/1 specs passed; timeout` (valid syntax, failing exit code 5)

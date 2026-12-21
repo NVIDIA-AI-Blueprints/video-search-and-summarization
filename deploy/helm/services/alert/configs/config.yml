@@ -45,7 +45,7 @@ vst_config:
   recording_check_max_attempts: 3
   base_url: "{{ $vstBase }}"
   sensor_list_endpoint: "/vst/api/v1/sensor/streams"
-  add_overlay: true
+  add_overlay: false
   segment_anchor: "end"
   segment_duration_seconds: 10
   timeout: 60
@@ -73,9 +73,9 @@ vlm:
   base_url: "{{ $vlmUrl | default (printf "http://%s:8000" $cosmosHost) }}/v1"
   model: "{{ $vlmNameStr }}"
   max_tokens: 4096
-  request_timeout: 5
+  request_timeout: {{ .Values.vlmRequestTimeout | default 5 }}
   vlm_media_source_using_base64: false
-  response_format: "cosmos-reason"
+  response_format: {{ .Values.vlmResponseFormat | default "cosmos-reason" | quote }}
   use_vlm_media_defaults: false
   temperature: 0.6
   do_resize: true
@@ -146,14 +146,14 @@ alert_agent:
   # 5s watchdog margin past the budget -- 65s at this default -- so size a
   # startup probe against that, not against the budget alone.
   startup_timeout_seconds: 60
-  async_dispatch_max_in_flight: 16    # Global in-flight bound, 2-4x max_vlm_concurrent
+  async_dispatch_max_in_flight: 64    # Global in-flight bound, 2-4x max_vlm_concurrent
   async_io:
     external_timeout_seconds: 30
     sink_warn_in_flight: 20
     # event_loop per-service caps. max_vlm_concurrent MUST be set explicitly
     # (default falls back to async_dispatch_workers) and MUST stay at or below
     # the benchmarked VLM backend ceiling.
-    max_vlm_concurrent: 4
+    max_vlm_concurrent: 16
     max_vst_concurrent: 8
   url_transform:
     enabled: true
@@ -166,10 +166,11 @@ alert_agent:
     use_verdict: false
   enrichment:
     enabled: false
-  # Intentional deployment-specific behavior: Helm keeps this disabled for the
-  # dev alerts real-time profile, while Docker Compose sets
-  # ALERT_AGENT_ALWAYS_ON=true. This difference is expected; do not align them.
-  always_on: false
+  # Docker Compose sets ALERT_AGENT_ALWAYS_ON=true; Helm defaults this off so the
+  # dev alerts real-time profile keeps its existing behaviour. Profiles that wire
+  # the VIOS always-on webhook (see a profile's configs/sdrc/config.yml,
+  # WDM_WL_ADD_URL: /api/v1/realtime/always-on) can opt in with alwaysOn: true.
+  always_on: {{ .Values.alwaysOn | default false }}
   # OpenTelemetry tracing. On Kubernetes the switch is tracing.enabled in
   # values.yaml -- there is no host env var to set; the chart renders
   # ENABLE_OTEL_MONITORING into the pod from it. This block is the tuning,

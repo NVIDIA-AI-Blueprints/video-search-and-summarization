@@ -113,8 +113,41 @@ def test_only_final_nonempty_line_is_the_terminal_marker() -> None:
     )
 
 
-def test_blocked_remains_a_valid_non_crash_outcome() -> None:
-    assert _exit_code("BLOCKED: pool exhausted for RTXPRO6000BW") == 0
+def test_blocked_outcomes_fail_and_preserve_the_reason() -> None:
+    for reason in (
+        "Spark-ba-WiFi Disconnected; SSH probe failed (exit 255)",
+        "pool exhausted for DGX-SPARK",
+        "lock timeout on Spark-ba-WiFi",
+        "brev auth expired",
+        "anthropic rate limit after 3 retries",
+        "missing adapter auto-committed; eval re-runs on sync",
+        "unexpected infrastructure blocker",
+    ):
+        code, message = skills_eval_agent._evaluate_terminal_marker(
+            [f"BLOCKED: {reason}"]
+        )
+        assert code == skills_eval_agent._BLOCKED_EXIT_CODE
+        assert message == f"evaluation blocked: {reason}"
+
+
+def test_main_preserves_blocked_exit_and_still_builds_summary() -> None:
+    async def blocked_run():
+        return skills_eval_agent._evaluate_terminal_marker(
+            ["BLOCKED: worker disconnected"]
+        )[0]
+
+    with (
+        mock.patch.object(skills_eval_agent, "_require_supported_python"),
+        mock.patch.object(skills_eval_agent, "_ensure_sdk"),
+        mock.patch.object(skills_eval_agent, "_disable_server_thinking"),
+        mock.patch.object(skills_eval_agent, "_set_bash_timeouts"),
+        mock.patch.object(skills_eval_agent, "_set_work_deadline"),
+        mock.patch.object(skills_eval_agent, "_run_agent_with_work_deadline", blocked_run),
+        mock.patch.object(skills_eval_agent, "build_benchmark_md") as build_summary,
+        mock.patch.dict(os.environ),
+    ):
+        assert skills_eval_agent.main() == skills_eval_agent._BLOCKED_EXIT_CODE
+        build_summary.assert_called_once_with()
 
 
 def test_blocked_requires_a_nonempty_reason() -> None:
@@ -313,9 +346,55 @@ def test_renderer_that_wrote_nothing_is_not_green(tmp_path) -> None:
 
 
 def test_pretrial_blocked_owes_nothing(tmp_path) -> None:
-    """No trials and no DONE means a legitimate blocker; it stays green."""
+    """Pre-trial blockers need no renderer outputs; their marker fails the job."""
     results_root = tmp_path / "res"
     results_root.mkdir()
     assert not skills_eval_agent.missing_renderer_outputs(
         "BLOCKED: pool exhausted", results_root,
         results_root / "s.json", tmp_path / "pr-x.md")
+
+
+def test_setup_only_terminal_unit_cannot_claim_a_full_spec_pass() -> None:
+    evaluate = skills_eval_agent._evaluate_terminal_marker
+    assert evaluate(['DONE: 1/1 setups passed'], setup_only=True)[0] == 0
+    assert evaluate(['DONE: 0/1 setups passed; native check failed'], setup_only=True)[0] == skills_eval_agent._EVAL_FAILURE_EXIT_CODE
+    assert evaluate(['DONE: 1/1 specs passed'], setup_only=True)[0] == skills_eval_agent._PROTOCOL_FAILURE_EXIT_CODE
+    assert evaluate(['DONE: 1/1 setups passed'])[0] == skills_eval_agent._PROTOCOL_FAILURE_EXIT_CODE
+
+
+def test_manual_setup_prompt_retains_original_tasks_and_scope_specific_verdict() -> None:
+    leg = {**_LEG, 'eval_skill': 'vss-manage-alerts', 'eval_spec_path': 'skills/operations/vss-manage-alerts/evals/cv_mode_gate.json'}
+    with mock.patch.dict(os.environ, {'SKILLS_EVAL_SETUP_ONLY': 'true'}):
+        prompt = skills_eval_agent.build_user_prompt(**leg, pr_number='', manual=True, daily_run=False)
+    assert 'complete original dataset' in prompt
+    assert 'step 1 `state == "recorded-pass"`' in prompt
+    assert 'every later declared step `state == "not-run"`' in prompt
+    assert 'DONE: 1/1 setups passed' in prompt
+    assert 'DONE: 1/1 specs passed' not in prompt
+
+
+def test_setup_only_summary_requires_passing_first_step_and_no_operational_trials(tmp_path: Path) -> None:
+    import copy
+    import json
+    valid = {'scope': 'setup-only', 'evaluated_steps': [1], 'declared_steps': 2,
+             'collection_errors': [], 'steps': [{'step': 1, 'state': 'recorded-pass'}, {'step': 2, 'state': 'not-run'}]}
+    path = tmp_path / 'summary.json'
+    path.write_text(json.dumps(valid))
+    assert skills_eval_agent.setup_summary_passed(path)
+    invalid = []
+    for key, value in (('scope', 'full'), ('evaluated_steps', [1, 2]), ('collection_errors', ['unreadable']), ('declared_steps', 1)):
+        summary = copy.deepcopy(valid)
+        summary[key] = value
+        invalid.append(summary)
+    for step, state in ((0, 'recorded-fail'), (1, 'recorded-pass')):
+        summary = copy.deepcopy(valid)
+        summary['steps'][step]['state'] = state
+        invalid.append(summary)
+    for key, value in (('exception', 'RuntimeError'), ('harness_failure', {'stage': 'local_inference'})):
+        summary = copy.deepcopy(valid)
+        summary['steps'][0][key] = value
+        invalid.append(summary)
+    invalid.extend(([], {'steps': None}))
+    for summary in invalid:
+        path.write_text(json.dumps(summary))
+        assert not skills_eval_agent.setup_summary_passed(path)

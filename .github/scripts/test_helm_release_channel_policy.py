@@ -6,8 +6,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from release_set import inventory_by_compose_name  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GHCR_ROOT = "ghcr.io/nvidia-ai-blueprints/vss"
@@ -56,6 +61,9 @@ HELM_VALUES = {
     ],
     "vss-rt-cv-mv3dt-bev-fusion": [
         "deploy/helm/services/rtvi/charts/rtvi-cv/values.yaml",
+    ],
+    "reid-embed": [
+        "deploy/helm/services/rtvi/charts/reid-embed/values.yaml",
     ],
     "vss-rt-cv-mv3dt-config-init": [
         "deploy/helm/services/rtvi/charts/rtvi-cv/values.yaml",
@@ -113,6 +121,9 @@ HELM_HELPERS = {
     ],
     "vss-rt-cv-mv3dt-bev-fusion": [
         "deploy/helm/services/rtvi/charts/rtvi-cv/templates/_helpers.tpl",
+    ],
+    "reid-embed": [
+        "deploy/helm/services/rtvi/charts/reid-embed/templates/_helpers.tpl",
     ],
     "vss-rt-cv-mv3dt-config-init": [
         "deploy/helm/services/rtvi/charts/rtvi-cv/templates/_helpers.tpl",
@@ -194,13 +205,32 @@ class HelmReleaseChannelPolicyTest(unittest.TestCase):
             for image in inventory["images"]
             if image.get("ghcr_build") is True and image.get("tag_suffix")
         ]
+        # A variant rides its parent's repository: another GitHub-built entry
+        # without a suffix. Helm serves the parent only when it is a compose
+        # service; the harness images are consumed by `onboard --from` instead.
+        parents = {
+            image["name"]: image
+            for image in inventory["images"]
+            if image.get("ghcr_build") is True and not image.get("tag_suffix")
+        }
         self.assertTrue(variants)
+        # A missing compose_image_names field is not "no compose reference":
+        # inventory_by_compose_name (the same lookup release_set.py uses to
+        # decide Compose membership) defaults it to [image["name"]], so an
+        # omitted field still counts as one. Checking the parent's effective
+        # compose names here, not bare dict.get, keeps this test accurate if
+        # a future parent omits the field instead of setting it to [].
+        by_compose_name = inventory_by_compose_name(inventory)
         for variant in variants:
             self.assertEqual(variant.get("compose_image_names"), [])
             self.assertEqual(variant.get("tag_variables"), [])
             repository = variant.get("repository")
             self.assertTrue(repository)
-            self.assertIn(repository, HELM_VALUES)
+            self.assertIn(repository, parents)
+            parent = parents[repository]
+            is_compose_service = by_compose_name.get(parent["name"]) is parent
+            if is_compose_service:
+                self.assertIn(repository, HELM_VALUES)
 
     def test_helm_defaults_to_managed_ghcr_channel(self):
         for name, relative_paths in HELM_VALUES.items():
@@ -233,6 +263,25 @@ class HelmReleaseChannelPolicyTest(unittest.TestCase):
                 self.assertIn(f"/{name}", text)
                 self.assertIn(COMPOSE_TAG_VARIABLES.get(name, "VSS_CONTAINER_TAG"), text)
                 self.assertIn("develop-latest", text)
+
+    def test_base_profile_vlm_memory_matches_compose(self):
+        compose = (
+            REPO_ROOT
+            / "deploy/docker/developer-profiles/dev-profile-base/overrides.env"
+        ).read_text()
+        helm = (
+            REPO_ROOT / "deploy/helm/developer-profiles/dev-profile-base/values.yaml"
+        ).read_text()
+        fraction = re.search(
+            r"^RTVI_VLLM_GPU_MEMORY_UTILIZATION=(.+)$", compose, re.MULTILINE
+        )
+        helm_fraction = re.search(
+            r'- name: VLLM_GPU_MEMORY_UTILIZATION\n\s+value: "([^"]*)"', helm
+        )
+        self.assertIsNotNone(fraction)
+        self.assertIsNotNone(helm_fraction)
+        self.assertEqual(fraction[1], "0.4")
+        self.assertEqual(helm_fraction[1], fraction[1])
 
     def test_helm_sync_prompt_enforces_shared_channel(self):
         prompt = (REPO_ROOT / ".github/helm-sync/AGENTS.md").read_text()

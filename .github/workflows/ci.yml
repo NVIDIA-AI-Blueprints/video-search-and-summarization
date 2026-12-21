@@ -466,20 +466,25 @@ jobs:
       - name: Video summarization contracts
         working-directory: ${{ github.workspace }}
         run: |
-          uv run --project services/agent pytest \
+          uv run --project services/agent --with requests pytest \
             .github/skill-eval/tests/test_generic_judge_trajectory_guidance.py \
             .github/skill-eval/tests/test_lvs_deployment_config.py \
             .github/skill-eval/tests/test_vss_summarize_eval_contract.py \
             .github/skill-eval/tests/test_vss_summarize_model_selection.py \
             deploy/docker/scripts/tests/test_orchestrator_mcp_helper.py \
+            deploy/docker/scripts/tests/test_pin_docker_version.py \
             deploy/docker/scripts/tests/test_run_setup_notebook.py \
             deploy/docker/scripts/tests/test_dashboard_relay.py \
+            deploy/docker/scripts/tests/test_dashboard_forward_watchdog.py \
             .openclaw/tests/test_runtime_instructions.py \
             skills/vss-build-vision-ai/scripts/tests/test_sync_skills.py \
             skills/vss-build-vision-ai/scripts/tests/test_stage_vss_src.py \
             skills/vss-build-vision-ai/scripts/tests/test_apply_onboard_config.py \
             skills/vss-build-vision-ai/scripts/tests/test_container_tag_override.py \
             skills/vss-build-vision-ai/scripts/tests/test_script_help.py \
+            skills/vss-build-vision-ai/scripts/tests/test_check_credentials_gate.py \
+            skills/benchmarking/benchmark-video-search/scripts/tests/test_search_eval_flows.py \
+            skills/benchmarking/vss-benchmark-vlm-qa/scripts/tests/test_benchmark_vlm_qa.py \
             -q
 
       - name: Skill eval harness contracts
@@ -489,18 +494,36 @@ jobs:
         run: |
           uvx --python 3.12 --from "pytest==9.1.1" pytest \
             .github/skill-eval/tests/test_adapter_agent_timeout.py \
+            .github/skill-eval/tests/test_vss_search_archive_adapter.py \
             .github/skill-eval/tests/test_eval_env_forwarding.py \
             .github/skill-eval/tests/test_leg_timing.py \
             .github/skill-eval/tests/test_leg_report.py \
+            .github/skill-eval/tests/test_local_nim.py \
+            .github/skill-eval/tests/test_model_config.py \
+            .github/skill-eval/tests/test_nv_claude_code.py \
+            .github/skill-eval/tests/test_nv_codex.py \
+            .github/skill-eval/tests/test_nemoclaw.py \
+            .github/skill-eval/tests/test_vss_ask_video_adapter.py \
+            .github/skill-eval/tests/test_vss_manage_alerts_adapter.py \
             .github/skill-eval/tests/test_python_runtime_contract.py \
+            .github/skill-eval/tests/test_plan_matrix.py \
             .github/skill-eval/tests/test_skills_eval_agent_protocol.py \
             .github/skill-eval/envs/tests/test_cancellation_recovery.py \
+            .github/skill-eval/envs/tests/test_step_gate.py \
+            .github/skill-eval/tests/test_generic_judge_trajectory_guidance.py \
+            .github/skill-eval/envs/tests/test_registered_node.py::LocalNimCredentialDelivery \
+            .github/skill-eval/envs/tests/test_registered_node.py::PreparationRetries \
+            .github/skill-eval/envs/tests/test_registered_node.py::NemoClawNamespaceClaim \
             .github/skill-eval/tests/test_run_leg.py::HarborCommand \
+            .github/skill-eval/tests/test_run_leg.py::SparkSelection \
+            .github/skill-eval/tests/test_run_leg.py::SetupOnlySelection \
+            .github/skill-eval/tests/test_run_leg.py::SparkReachability \
             .github/skill-eval/tests/test_run_leg.py::PhaseBudgets \
             .github/skill-eval/tests/test_run_leg.py::HarborEnvironment \
             .github/skill-eval/tests/test_run_leg.py::RunCommand \
             .github/skill-eval/tests/test_run_leg.py::ProcessGroupShutdown \
             .github/skill-eval/tests/test_run_leg.py::RunInvocations \
+            .github/skill-eval/tests/test_run_leg.py::GatewayAllocation \
             .github/skill-eval/tests/test_run_leg.py::TheHeartbeatNamesTheRightPhase \
             .github/skill-eval/tests/test_run_leg.py::InstrumentationNeverChangesTheVerdict \
             -q
@@ -797,13 +820,11 @@ jobs:
       - name: Run unit tests
         run: |
           mkdir -p test/coverage
+          # spatialai-data-utils pins NumPy 1.26.4, which has no Python 3.13 wheel.
+          # Unit tests mock that package, so install the locked app deps without it.
+          uv export --frozen --group dev --no-emit-project --prune spatialai-data-utils -o /tmp/vss-configurator-test-reqs.txt
           uv venv --python 3.13
-          uv pip install --python .venv/bin/python \
-            pytest \
-            pytest-cov \
-            Flask==3.1.0 \
-            requests==2.32.3 \
-            ruamel.yaml==0.18.15
+          uv pip install --python .venv/bin/python -r /tmp/vss-configurator-test-reqs.txt
           .venv/bin/pytest tests/ -v --tb=short \
             --junitxml=test/coverage/test-results.xml \
             --cov=app \
@@ -971,6 +992,9 @@ jobs:
     timeout-minutes: 150
     env:
       COMPOSE_TIMEOUT: "1800"
+      # The integration stack already uses host networking for its builds.
+      # Keep Compose's direct builder: Bake requires a separate entitlement.
+      COMPOSE_BAKE: "false"
       BUILD_SERVICE_IMAGE: ${{ needs.prepare-source.outputs.build-behavior-analytics }}
       CURRENT_BEHAVIOR_ANALYTICS_IMAGE: ${{ needs.prepare-source.outputs.current-behavior-analytics-image }}
     defaults:
@@ -1020,6 +1044,8 @@ jobs:
     timeout-minutes: 150
     env:
       COMPOSE_TIMEOUT: "300"
+      # Match the behavior analytics stack's host-network build policy.
+      COMPOSE_BAKE: "false"
       BUILD_TIMEOUT: "600"
       NPM_CONFIG_AUDIT: "false"
       NPM_CONFIG_FUND: "false"
@@ -1071,23 +1097,12 @@ jobs:
     needs: prepare-source
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: services/agent
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
         with:
-          name: source-${{ github.sha }}
-          path: .source-artifact
-
-      - name: Unpack source artifact
-        working-directory: ${{ github.workspace }}
-        run: |
-          find . -mindepth 1 -maxdepth 1 ! -name .source-artifact -exec rm -rf {} +
-          tar -xzf .source-artifact/source.tar.gz --strip-components=1
-          mkdir -p .ci
-          mv .source-artifact/tracked-files.txt .ci/tracked-files.txt
-          rm -rf .source-artifact
+          # The scan compares each changed file with its base commit copy.
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
@@ -1097,12 +1112,13 @@ jobs:
       - name: Install detect-secrets
         run: python -m pip install detect-secrets==1.5.0
 
+      - name: Unit-test the secret scan
+        run: python .github/scripts/test_scan_new_secrets.py
+
       - name: detect-secrets
-        run: |
-          detect-secrets-hook --no-verify \
-            --exclude-files '(gitleaks-baseline\.json|^deploy/docker/MANIFEST$)' \
-            --exclude-files '(\.secrets\.baseline|gitleaks-baseline\.json|^deployments/MANIFEST$)' \
-            $(cat "$GITHUB_WORKSPACE/.ci/tracked-files.txt")
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python .github/scripts/scan_new_secrets.py
 
   # ---------------------------------------------------------------------------
   # Job 5: Frontend lint + typecheck
@@ -1111,7 +1127,7 @@ jobs:
     name: Lint & Typecheck (UI)
     needs: prepare-source
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: services/ui
@@ -1140,17 +1156,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The remaining app workspace defines `lint` but runs ESLint without an
-      # ESLint 9 flat config in-tree. Exclude it until that source is fixed.
-      # TODO: remove this once the dev source is fixed for linting.
       - name: Lint
-        run: npm run lint -- --filter='!nv-metropolis-bp-vss-ui'
+        run: npm run lint
 
-      # The UI workspaces need the full local build graph before `tsc` can
-      # resolve sibling packages. Keep this check scoped to `common`.
-      # TODO: remove these filters once the dev source is fixed for typechecking.
       - name: Typecheck
-        run: npm run typecheck -- --filter='common'
+        run: npm run typecheck
 
   # ---------------------------------------------------------------------------
   # Job 6: Frontend build
@@ -1212,6 +1222,9 @@ jobs:
           mkdir -p .ci
           mv .source-artifact/tracked-files.txt .ci/tracked-files.txt
           rm -rf .source-artifact
+
+      - name: Test SPDX header checker
+        run: python3 .github/scripts/test_check_copyright_headers.py
 
       - name: Check SPDX headers
         run: python3 .github/scripts/check_copyright_headers.py
@@ -1314,7 +1327,9 @@ jobs:
     name: Check folder structure
     needs: prepare-source
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Downloading and unpacking the source artifact can consume five minutes.
+    # Allow setup headroom while keeping the validator itself bounded below.
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
@@ -1330,6 +1345,7 @@ jobs:
           rm -rf .source-artifact
 
       - name: Validate folder structures
+        timeout-minutes: 5
         run: python3 .github/scripts/check_folder_structure.py
 
   # ---------------------------------------------------------------------------
@@ -1423,6 +1439,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
         with:
+          # Full depth: the version-stamp check below derives the release line
+          # from the nearest v* tag, which a shallow clone cannot reach.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Unit-test static CI and deployment guards
@@ -1436,11 +1455,32 @@ jobs:
       - name: Unit-test the release-set tooling
         run: python3 .github/scripts/test_release_set.py
 
+      # Build constraints require pip 25.3+, as in the OpenCV builder's
+      # upgraded pip. Keep this isolated from the runner's system interpreter.
+      - name: Unit-test OpenCV isolated build constraints
+        run: |
+          python3 -m venv "$RUNNER_TEMP/opencv-build-test"
+          "$RUNNER_TEMP/opencv-build-test/bin/python" -m pip install --upgrade 'pip>=25.3'
+          "$RUNNER_TEMP/opencv-build-test/bin/python" .github/scripts/test_opencv_build_constraints.py
+
       - name: Unit-test the build change detection
         run: |
           python3 .github/scripts/test_detect_changed_images.py
           python3 .github/scripts/test_detect_sonarqube_projects.py
           python3 .github/scripts/test_container_build_plan.py
+
+      - name: Unit-test the version stamp (skills, compose edge, helm edge)
+        run: python3 .github/scripts/test_stamp_versions.py
+
+      # Every stamped version field -- SKILL.md metadata.version, the
+      # containers.env VSS_VERSION line, each ingress chart's vssVersion -- must
+      # equal the release line of the nearest v* tag (.github/version-convention.md).
+      # A hand edit, or a new skill / ingress chart without its field, fails
+      # here with the file list; the fix is `python3 .github/scripts/stamp_versions.py`,
+      # never the number. A PR opened before a new v* tag lands fails until it
+      # is rebased onto develop -- once per line, by design.
+      - name: Stamped version fields agree with the release tag
+        run: python3 .github/scripts/stamp_versions.py --check
 
       - name: Unit-test the downstream GHCR candidate reporter
         run: |
@@ -1488,7 +1528,9 @@ jobs:
       - name: Build developer-profile chart dependencies
         run: |
           helm version --short
-          for profile in deploy/helm/developer-profiles/*/; do
+          # Every chart that owns an ingress: the version route
+          # (deploy/tests/test_helm_ingress_version_route.py) is rendered on all of them.
+          for profile in deploy/helm/developer-profiles/*/ deploy/helm/industry-profiles/warehouse-operations/warehouse-{2d,3d,mv3dt}-app/; do
             helm dependency build "$profile"
           done
 

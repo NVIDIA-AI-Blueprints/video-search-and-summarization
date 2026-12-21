@@ -53,16 +53,18 @@ global:
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
   # When true (default), vss-vios-sensor uses the same PVC base name as vss-vios-streamprocessing for vst-data / vst-video. Keep aligned with vios.vstStorage.createSharedPvcs.
   createSharedVstPvcs: true
+  numSensors: ""
   # VIOS-only SDRC mode. true -> the VIOS pods get SDRC enabled.
   # Keep true; SDRC provides scalable stream placement in Kubernetes. See the
   # rationale in the infra.sdrc block below.
   vios:
     useSdrc: true
+    maxDevicesSupported: 100
 
 # External access: set global.externalScheme / externalHost / externalPort in your values file (no separate externalAccess.baseUrl).
 
 # Verification stack enabled by default. Image repository/tag/replicas: charts/<name>/values.yaml (override when needed).
-# Redis is the shared StatefulSet from helm/services/infra (vanilla redis:8.10.0-alpine),
+# Redis is the shared StatefulSet from helm/services/infra (vanilla redis:8.10.3-alpine),
 # used by the CV / streamprocessing (sdrc) pipeline. Alert MS no longer uses Redis
 # (dedup/filter state is in-process; verdict protection + alert configs are in Elasticsearch).
 infra:
@@ -107,6 +109,7 @@ infra:
   sdrc:
     enabled: true
     configFilePath: configs/sdrc/config-verification.yml
+    streamprocessingWlThreshold: ""
     config:
       configMapName: sdrc-config
       key: config.yml
@@ -168,12 +171,10 @@ infra:
       - name: mdx-incidents
       - name: mdx-vlm-incidents
       - name: mdx-vlm-captions
-      - name: mdx-vlm
       - name: mdx-embed
       - name: mdx-embed-filtered
-      - name: vision-llm-messages
       - name: vision-llm-events-incidents
-      - name: vision-llm-errors
+      - name: mdx-vlm-errors
   logstash:
     enabled: true
   vss-broker-health-check:
@@ -298,7 +299,7 @@ agent:
       - name: NVIDIA_API_KEY
         value: ''
       - name: OPENAI_API_KEY
-        value: ''
+        value: 'NOAPIKEYSET'
       - name: INSTALL_PROPRIETARY_CODECS
         value: 'true'
       # Enterprise RAG defaults used by config_rag.yml when enabled.
@@ -357,7 +358,7 @@ vss-agent-ui:
   enableDashboardTab: "false"
   fillAlertBridgeUrlFromGlobal: true
   agentApiUrlBase: ""
-  vstApiUrl: ""
+  viosApiUrl: ""
   chatCompletionUrl: ""
   websocketChatUrl: ""
   alertsApiUrl: ""
@@ -506,6 +507,11 @@ rtvi:
     useSharedNim: false
     kafkaBootstrapServers: ""
     redisHost: ""
+
+# The version this deployment reports at GET /api/v1/version, answered by the
+# HAProxy ingress. Stamped by .github/scripts/stamp_versions.py from the nearest
+# v* git tag, never by hand. See .github/version-convention.md.
+vssVersion: "3.3.0-rc0"
 
 # Helm-managed Ingress (ingressClassName from vssIngress.ingressClassName). Install a cluster ingress controller separately (e.g. HAProxy Kubernetes Ingress). Annotations use haproxy.org/path-rewrite for video-analytics-api, alert-bridge, and va-mcp strip prefixes.
 vssIngress:

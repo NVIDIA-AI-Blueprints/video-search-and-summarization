@@ -18,9 +18,7 @@ from advance_ghcr_alias import (  # noqa: E402
 )
 
 DIGEST = "sha256:" + "1" * 64
-# Every GHCR entry in the real inventory carries a source_path, so every one
-# has a content tag. A GHCR entry without one cannot exist in practice; the
-# refusal path is covered explicitly by test_missing_content_tag_refuses_to_plan.
+# Content tags are needed only for unchanged entries without a recorded digest.
 ALL_CONTENT = {
     "vss-agent": "tree-" + "a" * 40,
     "vss-rt-cv": "tree-" + "c" * 40,
@@ -84,12 +82,18 @@ class AliasPlanTest(unittest.TestCase):
         )
 
     def test_mirror_and_reuse_pinned_are_no_longer_skipped(self):
-        names = {item.name for item in alias_plan(release_set(), "develop-latest", ALL_CONTENT)}
+        names = {
+            item.name
+            for item in alias_plan(release_set(), "develop-latest", ALL_CONTENT)
+        }
         self.assertIn("vss-rt-cv", names)
         self.assertIn("vss-alert-ms", names)
 
     def test_non_ghcr_pin_is_excluded(self):
-        names = {item.name for item in alias_plan(release_set(), "develop-latest", ALL_CONTENT)}
+        names = {
+            item.name
+            for item in alias_plan(release_set(), "develop-latest", ALL_CONTENT)
+        }
         self.assertNotIn("vss-configurator", names)
 
     def test_non_ghcr_entry_without_digest_stays_excluded(self):
@@ -118,26 +122,23 @@ class AliasPlanTest(unittest.TestCase):
             "vss-agent-sbsa": "tree-" + "a" * 40 + "-sbsa",
         }
         by_name = {
-            item.name: item
-            for item in alias_plan(data, "develop-latest", content)
+            item.name: item for item in alias_plan(data, "develop-latest", content)
         }
         update = by_name["vss-agent-sbsa"]
         self.assertEqual(
             update.source,
-            "ghcr.io/nvidia-ai-blueprints/vss/vss-agent:"
-            + "tree-"
-            + "a" * 40
-            + "-sbsa",
+            "ghcr.io/nvidia-ai-blueprints/vss/vss-agent@" + DIGEST,
         )
         self.assertEqual(
             update.target,
-            "ghcr.io/nvidia-ai-blueprints/vss/vss-agent:"
-            "develop-latest-sbsa",
+            "ghcr.io/nvidia-ai-blueprints/vss/vss-agent:develop-latest-sbsa",
         )
 
     def test_pull_request_ref_is_accepted(self):
         """A PR branch publishes pr-<N>-* and needs the same complete coverage."""
-        plan = alias_plan(release_set("pull-request/1190"), "pr-1190-abc123abc123", ALL_CONTENT)
+        plan = alias_plan(
+            release_set("pull-request/1190"), "pr-1190-abc123abc123", ALL_CONTENT
+        )
         self.assertEqual(len(plan), 3)
         self.assertTrue(
             all(item.target.endswith(":pr-1190-abc123abc123") for item in plan)
@@ -163,7 +164,9 @@ class TreeShaGateTest(unittest.TestCase):
         report = verify_tree_shas(
             release_set(), Path("/repo"), "abc123", lambda *_: TREE
         )
-        self.assertTrue(any("vss-agent" in line and "matches" in line for line in report))
+        self.assertTrue(
+            any("vss-agent" in line and "matches" in line for line in report)
+        )
 
     def test_mismatched_tree_sha_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError, "not built from this commit"):
@@ -173,9 +176,7 @@ class TreeShaGateTest(unittest.TestCase):
 
     def test_unresolvable_source_path_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError, "does not resolve to a tree"):
-            verify_tree_shas(
-                release_set(), Path("/repo"), "abc123", lambda *_: None
-            )
+            verify_tree_shas(release_set(), Path("/repo"), "abc123", lambda *_: None)
 
     def test_entry_without_source_tree_sha_is_unverified_not_failed(self):
         report = verify_tree_shas(
@@ -222,40 +223,43 @@ class AdvanceTest(unittest.TestCase):
 
         return runner
 
-    def test_verifies_source_before_creating_alias(self):
-        """Inspect the SOURCE (stable content tag) before creating the alias,
-        not the TARGET after -- GHCR eventual consistency makes post-create
-        inspect of the new tag unreliable."""
+    def test_recorded_digest_is_used_without_resolving_shared_tree_tag(self):
         commands: list[list[str]] = []
-        advance(self._update(), self._runner(commands))
-        # First call: inspect the SOURCE content tag.
-        self.assertEqual(commands[0][3], "inspect")
-        self.assertTrue(commands[0][4].endswith(f":tree-{TREE}"))
-        # Second call: create the alias, reporting its result via metadata.
-        self.assertEqual(commands[1][3], "create")
-        self.assertIn("--metadata-file", commands[1])
-        # No third call -- we do not inspect the target after creation.
-        self.assertEqual(len(commands), 2)
-
-    def test_advance_rejects_digest_drift(self):
-        """Source digest != release-set digest → refuse to create the alias."""
-        commands: list[list[str]] = []
-        with self.assertRaisesRegex(RuntimeError, "content tag digest"):
-            advance(self._update(), self._runner(commands, source_digest=MIRROR_DIGEST))
-        self.assertEqual(len(commands), 1)  # refused before any create
-
-    def test_digestless_entry_never_inspects_the_target(self):
-        """Regression: reuse-pinned entries record no digest, and the created
-        digest must come from the buildx metadata file -- a post-create
-        inspect of the fresh tag races GHCR's read-after-write consistency
-        and fails runs whose retag actually succeeded."""
-        commands: list[list[str]] = []
-        advance(self._digestless_update(), self._runner(commands))
-        # Exactly one registry-writing call and no inspect of anything.
+        advance(self._update(), self._runner(commands, source_digest=MIRROR_DIGEST))
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0][3], "create")
-        self.assertIn("--metadata-file", commands[0])
-        self.assertNotIn("inspect", [part for c in commands for part in c])
+        self.assertEqual(
+            commands[0][-1], "ghcr.io/nvidia-ai-blueprints/vss/vss-agent@" + DIGEST
+        )
+
+    def test_digestless_entry_is_pinned_between_inspect_and_create(self):
+        commands: list[list[str]] = []
+        advance(
+            self._digestless_update(),
+            self._runner(commands, source_digest=REUSE_DIGEST),
+        )
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(commands[0][3], "inspect")
+        self.assertTrue(commands[0][4].endswith(f":tree-{TREE}"))
+        self.assertEqual(commands[1][3], "create")
+        self.assertTrue(commands[1][-1].endswith("@" + REUSE_DIGEST))
+        self.assertIn("--metadata-file", commands[1])
+
+    def test_digestless_source_is_resolved_once_across_aliases(self):
+        commands: list[list[str]] = []
+        resolved: dict[str, str] = {}
+        update = self._digestless_update()
+        advance(update, self._runner(commands, source_digest=REUSE_DIGEST), resolved)
+        advance(update, self._runner(commands, source_digest=MIRROR_DIGEST), resolved)
+        self.assertEqual([c[3] for c in commands], ["inspect", "create", "create"])
+        self.assertEqual(commands[1][-1], commands[2][-1])
+        self.assertTrue(commands[2][-1].endswith("@" + REUSE_DIGEST))
+
+    def test_digestless_invalid_resolution_fails_before_any_write(self):
+        commands: list[list[str]] = []
+        with self.assertRaisesRegex(RuntimeError, "invalid digest"):
+            advance(self._digestless_update(), self._runner(commands, source_digest=""))
+        self.assertEqual(len(commands), 1)
 
     def test_missing_create_metadata_fails_closed(self):
         """A create that succeeds but writes no metadata broke the buildx
@@ -263,13 +267,13 @@ class AdvanceTest(unittest.TestCase):
         publish."""
         commands: list[list[str]] = []
         with self.assertRaisesRegex(RuntimeError, "no usable metadata"):
-            advance(self._digestless_update(), self._runner(commands, write_metadata=False))
+            advance(
+                self._digestless_update(), self._runner(commands, write_metadata=False)
+            )
 
 
 class TreeSourceTest(unittest.TestCase):
-    """tree-<sha> is content-addressed: by definition the image built from
-    this commit's source, so it is correct where develop-latest was only
-    incidentally correct -- and stays correct on a PR branch."""
+    """Resolve unchanged source trees without falling back to a branch alias."""
 
     def _digestless(self):
         data = release_set()
@@ -303,21 +307,32 @@ class TreeSourceTest(unittest.TestCase):
 
     def test_plan_prefers_the_content_tag_over_the_moving_alias(self):
         data = self._digestless()
-        plan = {i.name: i.source for i in alias_plan(data, "develop-abc123abc123", ALL_CONTENT)}
+        plan = {
+            i.name: i.source
+            for i in alias_plan(data, "develop-abc123abc123", ALL_CONTENT)
+        }
         self.assertTrue(plan["vss-agent"].endswith(":" + ALL_CONTENT["vss-agent"]))
 
-    def test_content_tag_is_the_only_source_even_when_a_digest_exists(self):
-        """One source rule, no tiers: a fresh build's content tag and its
-        candidate tag are the same manifest, so there is nothing to choose."""
-        data = release_set()  # vss-agent has a real digest
-        plan = {i.name: i.source for i in alias_plan(data, "develop-latest", ALL_CONTENT)}
-        self.assertTrue(plan["vss-agent"].endswith(":" + ALL_CONTENT["vss-agent"]))
+    def test_recorded_digest_wins_over_concurrently_republished_tree_tag(self):
+        data = release_set()
+        # Another run can publish the same tree tag with different provenance.
+        content = {**ALL_CONTENT, "vss-agent": "tree-" + OTHER_TREE}
+        plan = {i.name: i.source for i in alias_plan(data, "develop-latest", content)}
+        self.assertEqual(plan["vss-agent"], data["images"][0]["image"] + "@" + DIGEST)
 
-    def test_missing_content_tag_refuses_to_plan(self):
-        """No fallback: a reference that may not describe this commit is worse
-        than a failed run."""
+    def test_recorded_digests_do_not_require_content_tags(self):
+        self.assertEqual(len(alias_plan(release_set(), "develop-latest", {})), 3)
+
+    def test_invalid_recorded_digest_does_not_fall_back_to_a_tag(self):
+        data = release_set()
+        data["images"][0]["digest"] = "sha256:invalid"
+        with self.assertRaisesRegex(ValueError, "malformed release-set digest"):
+            alias_plan(data, "develop-latest", ALL_CONTENT)
+
+    def test_missing_content_tag_for_digestless_entry_refuses_to_plan(self):
         with self.assertRaisesRegex(ValueError, "no content tag"):
-            alias_plan(release_set(), "develop-latest", {})
+            alias_plan(self._digestless(), "develop-latest", {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,13 +1,18 @@
 ######################################################################################################
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: LicenseRef-NvidiaProprietary
+# SPDX-License-Identifier: Apache-2.0
 #
-# NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
-# property and proprietary rights in and to this material, related
-# documentation and any modifications thereto. Any use, reproduction,
-# disclosure or distribution of this material and related documentation
-# without an express license agreement from NVIDIA CORPORATION or
-# its affiliates is strictly prohibited.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 ######################################################################################################
 
 # isort: skip_file
@@ -373,6 +378,9 @@ class _PhaseOneOnlyLiveStreamsBenchmark(LiveStreamsBenchmark):
         return f"stream-{stream_num}"
 
     def _batch_delete_streams(self, stream_ids, inter_delete_delay=0.0):
+        return None
+
+    def _stop_live_generation_requests(self, stream_ids, **kwargs):
         return None
 
     def _monitor_stream_latency(self, *args, **kwargs):
@@ -924,6 +932,44 @@ def test_add_failure_after_stable_window_reports_capacity_boundary(tmp_path):
     assert "RTSP add failure" in result["stream_add_failure"]
 
 
+def test_max_live_records_fixed_load_plateau_before_next_add(monkeypatch, tmp_path):
+    class PlateauTracker(_PhaseOneLatencyTracker):
+        def get_all_latencies(self):
+            return {"stream-1": [1.0, 2.0]}
+
+    clock = _AdvancingTime()
+    monkeypatch.setattr(live_streams_benchmark_module, "time", clock)
+    benchmark = _AddFailureAfterStableBenchmark(PlateauTracker([True]), tmp_path)
+    result = benchmark._execute_live_streams_test_case(
+        test_case_id="fixed_load_plateau",
+        video_config={
+            "name": "fixed_load_plateau",
+            "rtsp_url": "rtsp://example.test/live",
+            "chunk_sizes": [10],
+            "latency_threshold_seconds": 10,
+            "initial_stream_count": 1,
+            "add_stream_count": 1,
+            "fail_add_after_stream": 1,
+            "stability_check_interval": 1,
+            "required_stable_windows": 1,
+            "required_unstable_windows": 2,
+            "latency_plateau_counts": [1, 2],
+            "latency_plateau_duration_seconds": 2,
+            "binary_search_refinement": False,
+        },
+        chunk_size=10,
+        benchmark_config={"backend_type": "rtvi_vlm", "api_params": {}},
+        model_name="test-model",
+        scenario_dir=str(tmp_path),
+    )
+
+    assert result["latency_plateaus"][0]["stream_count"] == 1
+    assert result["latency_plateaus"][0]["duration_seconds"] >= 2
+    assert result["latency_plateaus"][0]["valid"] is True
+    assert result["unreached_latency_plateau_counts"] == [2]
+    assert result["fixed_load_latency_complete"] is False
+
+
 def test_max_live_blocking_delete_precedes_shared_monitor_wait(monkeypatch, tmp_path):
     tracker = _PhaseOneLatencyTracker([False])
     benchmark = _PhaseOneOnlyLiveStreamsBenchmark(tracker, tmp_path)
@@ -1290,6 +1336,226 @@ def test_latency_tracker_reports_fresh_stream_coverage():
     assert coverage["stale_streams"] == ["stream-2"]
 
 
+def _run_bounded_search(monkeypatch, tmp_path, sequence, on_check=None, **settings):
+    class Tracker(_PhaseOneLatencyTracker):
+        def get_stream_measurement_counts(self):
+            return {f"stream-{i}": self.is_stable_calls for i in range(1, 513)}
+
+        def is_stable(self, threshold):
+            assert self.is_stable_calls < 50, "Search did not terminate within 50 checks"
+            stable = super().is_stable(threshold)
+            if on_check is not None:
+                on_check(benchmark, self.is_stable_calls)
+            return stable
+
+    workers = []
+
+    class Executor(_ImmediateExecutor):
+        def __init__(self, max_workers):
+            workers.append(max_workers)
+
+        def shutdown(self, wait=False):
+            pass
+
+    monkeypatch.setattr(live_streams_benchmark_module, "time", _AdvancingTime())
+    monkeypatch.setattr(live_streams_benchmark_module, "ThreadPoolExecutor", Executor)
+    tracker = Tracker(sequence)
+    benchmark = _PhaseOneOnlyLiveStreamsBenchmark(tracker, tmp_path)
+    result = benchmark._execute_live_streams_test_case(
+        "bounded", {
+            "rtsp_url": "rtsp://example.test/live", "initial_stream_count": 1,
+            "latency_threshold_seconds": 10, "stability_check_interval": 1,
+            "required_stable_windows": 5, "required_unstable_windows": 2,
+            "binary_search_refinement": False, **settings,
+        }, 10, {"api_params": {}}, "test-model", str(tmp_path),
+    )
+    return result, tracker, benchmark, workers
+
+
+def test_response_error_latches_unstable_load_despite_fast_fresh_responses(monkeypatch, tmp_path):
+    def emit_one_error(benchmark, check):
+        if check == 1:
+            benchmark._record_response_chunks("stream-1", {"chunk_id": 1, "error": {"code": 503}})
+
+    result, _, _, _ = _run_bounded_search(
+        monkeypatch, tmp_path, [True], on_check=emit_one_error,
+        max_stream_count=1, unstable_window_size=5, require_no_dropped_chunks=False,
+    )
+    assert result["max_sustainable_streams"] == 0
+    assert result["capacity_success"] is False
+    assert result["total_response_errors"] == 1
+    assert result["stream_response_errors"] == {"stream-1": 1}
+
+
+def test_probe_response_error_cannot_recover_into_stable_capacity(monkeypatch):
+    benchmark = LiveStreamsBenchmark("http://localhost:0", output_base_dir="/tmp")
+    benchmark.gpu_monitor = _FakeGpuMonitor()
+
+    class Tracker(_PhaseOneLatencyTracker):
+        def is_stable(self, threshold):
+            stable = super().is_stable(threshold)
+            if self.is_stable_calls == 1:
+                benchmark._record_response_chunks("stream-1", {"error": {"code": 503}})
+            return stable
+
+    benchmark.latency_tracker = Tracker([True])
+    monkeypatch.setattr(live_streams_benchmark_module, "time", _AdvancingTime())
+    assert benchmark._run_probe_stability_check(
+        "error probe", 1, 1, 5, 2, 10, ["stream-1"],
+        {"unstable_window_size": 5, "require_no_dropped_chunks": False},
+    ) is False
+
+
+def test_error_evidence_survives_load_changes_without_erasing_lower_stable_bound(monkeypatch, tmp_path):
+    def emit_error_at_second_load(benchmark, check):
+        if check == 6:
+            benchmark._record_response_chunks("stream-2", {"chunk_id": 1, "error": {"code": 503}})
+
+    result, _, _, _ = _run_bounded_search(
+        monkeypatch, tmp_path, [True], on_check=emit_error_at_second_load,
+        max_stream_count=2, unstable_window_size=5,
+    )
+    assert result["max_sustainable_streams"] == 1
+    assert result["first_unstable_stream_count"] == 2
+    assert result["total_response_errors"] == 1
+    assert result["stream_response_errors"] == {"stream-2": 1}
+
+
+def test_max_live_validates_cap_without_probing_past_it(monkeypatch, tmp_path):
+    result, tracker, benchmark, workers = _run_bounded_search(
+        monkeypatch, tmp_path, [True], max_stream_count=3, add_stream_count=5,
+    )
+    assert result["last_stable_stream_count"] == 3
+    assert result["max_sustainable_streams"] == 3
+    assert tracker.is_stable_calls == 10
+    assert result["search_stop_reason"] == "max_stream_count"
+    assert result["capacity_censored"] is True
+    assert result["first_unstable_stream_count"] == 0
+    assert workers == [3]
+    assert benchmark.session.get_adapter("http://")._pool_maxsize > 3
+
+
+def test_max_live_can_validate_stream_301(monkeypatch, tmp_path):
+    result, _, _, workers = _run_bounded_search(
+        monkeypatch, tmp_path, [True], initial_stream_count=300, max_stream_count=301,
+    )
+    assert result["max_sustainable_streams"] == 301
+    assert workers == [301]
+
+
+def test_interruption_never_promotes_unvalidated_load(monkeypatch, tmp_path):
+    original = _PhaseOneLatencyTracker.is_stable
+    for completed_checks, expected_bound in ((0, 0), (5, 1)):
+        def interrupt(self, threshold):
+            if self.is_stable_calls == completed_checks:
+                raise KeyboardInterrupt
+            return original(self, threshold)
+
+        monkeypatch.setattr(_PhaseOneLatencyTracker, "is_stable", interrupt)
+        result, _, _, _ = _run_bounded_search(monkeypatch, tmp_path, [True])
+        assert result["search_stop_reason"] == "interrupted"
+        assert result["max_sustainable_streams"] == expected_bound
+        assert result["last_stable_stream_count"] == expected_bound
+        assert result["unresolved_stream_count"] == expected_bound + 1
+        assert result["capacity_success"] is False
+
+
+def test_two_unstable_out_of_five_ends_ramp_without_relaxing_pass(monkeypatch, tmp_path):
+    for sequence in (
+        [True, False, True, True, False],
+        [False, True, False, True, True],
+        [False, True, True, False, True],
+    ):
+        result, tracker, _, _ = _run_bounded_search(
+            monkeypatch, tmp_path, sequence, unstable_window_size=5,
+        )
+        assert tracker.is_stable_calls == 5
+        assert result["degradation_detected"] is True
+        assert result["max_sustainable_streams"] == 0
+        assert result["capacity_success"] is False
+
+
+def test_four_stable_one_unstable_is_inconclusive_not_capacity(monkeypatch, tmp_path):
+    result, tracker, _, _ = _run_bounded_search(
+        monkeypatch, tmp_path, [True, True, True, True, False] * 10,
+        unstable_window_size=5, max_windows_per_level=10,
+    )
+    assert tracker.is_stable_calls == 10
+    assert result["search_stop_reason"] == "inconclusive_level"
+    assert result["unresolved_stream_count"] == 1
+    assert result["max_sustainable_streams"] == 0
+    assert result["capacity_success"] is False
+    assert result["first_unstable_stream_count"] == 0
+    assert result["phase2_binary_search_applied"] is False
+    assert (tmp_path / "bounded" / "max_live_streams_results.json").exists()
+
+
+def test_invalid_search_limits_fail_before_gpu_monitoring(monkeypatch, tmp_path):
+    import pytest
+
+    for settings in (
+        {"max_stream_count": 0}, {"max_stream_count": True},
+        {"max_stream_count": 1.5}, {"max_stream_count": 2, "initial_stream_count": 3},
+        {"add_stream_count": 0}, {"unstable_window_size": 1},
+        {"max_windows_per_level": 0},
+        {"max_stream_count": 3, "binary_search_linear_extension_cap": 4},
+    ):
+        with pytest.raises(ValueError):
+            _run_bounded_search(monkeypatch, tmp_path, [True], **settings)
+
+
+def test_unresolved_level_retains_previous_stable_count(monkeypatch, tmp_path):
+    result, _, _, _ = _run_bounded_search(
+        monkeypatch, tmp_path, [True] * 5 + [True, True, True, True, False] * 2,
+        unstable_window_size=5, max_windows_per_level=10,
+    )
+    assert result["last_stable_stream_count"] == 1
+    assert result["max_sustainable_streams"] == 1
+    assert result["unresolved_stream_count"] == 2
+    assert result["capacity_censored"] is True
+    assert result["success"] is False
+
+
+def test_phase2_rolling_failures_and_oscillation_are_distinct(monkeypatch):
+    for sequence, expected_checks, inconclusive in (
+        ([True, False, True, True, False], 5, False),
+        ([True, True, True, True, False] * 3, 10, True),
+    ):
+        benchmark = LiveStreamsBenchmark("http://localhost:0", output_base_dir="/tmp")
+        tracker = _PhaseOneLatencyTracker(sequence)
+        benchmark.latency_tracker = tracker
+        benchmark.gpu_monitor = _FakeGpuMonitor()
+        monkeypatch.setattr(live_streams_benchmark_module, "time", _AdvancingTime())
+        assert benchmark._run_probe_stability_check(
+            "test", 1, 1, 5, 2, 10, ["stream-1"],
+            {"unstable_window_size": 5, "max_windows_per_level": 10},
+        ) is False
+        assert tracker.is_stable_calls == expected_checks
+        assert (benchmark._search_inconclusive_count is not None) == inconclusive
+
+
+def test_refinement_stops_without_claiming_inconclusive_probe_as_ceiling():
+    class InconclusiveProbe(_ProbeOnlyLiveStreamsBenchmark):
+        def _run_probe_stability_check(self, *args, **kwargs):
+            self.probed_counts.append(kwargs["stream_count"])
+            self._search_inconclusive_count = kwargs["stream_count"]
+            return False
+
+    with _fast_probe_sleep():
+        benchmark = InconclusiveProbe(stable_through=100)
+        low, _, ceiling = benchmark._binary_search_max_streams(
+            low=38, high=40, active_stream_ids=[f"existing-{i}" for i in range(38)],
+            active_futures=[], executor=_ImmediateExecutor(),
+            video_config={"rtsp_url": "rtsp://example.test/live"}, chunk_size=10,
+            benchmark_config={"api_params": {}}, model_name="test-model",
+            stability_check_interval=1, required_stable_windows=5,
+            required_unstable_windows=2, latency_threshold=10, probe_cooldown=0,
+        )
+    assert low == 38
+    assert ceiling is None
+    assert benchmark.probed_counts == [39]
+
+
 def test_live_stream_latency_defaults_to_ntp_timestamp(monkeypatch):
     class FixedDatetime(datetime):
         @classmethod
@@ -1352,6 +1618,17 @@ def test_live_stream_latency_can_use_processing_latency_for_diagnostics():
 
     assert latency == 1.25
     assert source == "processing_latency_s"
+
+
+def test_fixed_load_ntp_latency_does_not_fall_back_to_processing():
+    benchmark = LiveStreamsBenchmark("http://localhost:0", output_base_dir="/tmp")
+    result = {"chunk_responses": [{"processing_latency_s": 1.25}]}
+    assert benchmark._extract_live_stream_latency_seconds(result) == (
+        1.25, "processing_latency_s"
+    )
+    assert benchmark._extract_live_stream_latency_seconds(
+        result, strict_source=True
+    )[0] is None
 
 
 def test_live_stream_latency_uses_chunk_latency_when_processing_latency_missing():

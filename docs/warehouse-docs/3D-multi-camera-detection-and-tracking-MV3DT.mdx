@@ -6,11 +6,11 @@ position: 3
 The **Real Time Video Intelligence CV Microservice** leverages [NVIDIA DeepStream SDK](https://developer.nvidia.com/deepstream-sdk) to generate metadata for each stream that downstream microservices can use to generate spatial metrics and alerts.
 
 The microservice features `metropolis-perception-app`, a DeepStream pipeline that builds on the built-in [deepstream-test5 app](https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_ref_app_test5.html) in the DeepStream SDK.
-This perception app provides a complete application that takes streaming video inputs, decodes the incoming streams, performs inference & tracking, and sends the metadata to other microservices using the defined [Protobuf schema](/vss/system-components/middleware/nvschema/protobuf-schema).
+This perception app provides a complete application that takes streaming video inputs, decodes the incoming streams, performs inference & tracking, and sends the metadata to other microservices using the defined [Protobuf schema](/system-components/middleware/nv-schema/protobuf-schema).
 
 The application features a modular architecture that pipelines the same RT-DETR detector used by the 2D single-camera profile with [Multi-View 3D Tracking (MV3DT)](https://docs.nvidia.com/metropolis/deepstream/9.0/text/DS_MV3DT.html), a distributed real-time multi-view multi-target 3D tracking framework introduced in DeepStream 8.0.
 
-RT-DETR generates 2D bounding boxes for warehouse-relevant classes such as people, humanoid robots, autonomous mobile robots, and warehouse equipment. Refer to the [TAO RT-DETR Finetuning](/vss/system-components/models/rt-detr-2d-warehouse-detection) page for more details on the model architecture and training process.
+RT-DETR generates 2D bounding boxes for warehouse-relevant classes such as people, humanoid robots, autonomous mobile robots, and warehouse equipment. Refer to the [TAO RT-DETR Finetuning](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/model-finetuning/rt-detr) page for more details on the model architecture and training process.
 
 MV3DT is implemented as an additional module in the `NvMultiObjectTracker` low-level tracker library. Each camera performs object detection and Single-View 3D Tracking (SV3DT) with an optional pose estimation model, producing global 3D measurements from 2D image coordinates using its camera projection matrix and 3D object models. Cameras with overlapping fields of view (FOVs) collaborate over an MQTT message broker to:
 
@@ -20,13 +20,15 @@ MV3DT is implemented as an additional module in the `NvMultiObjectTracker` low-l
 
 Tracking outputs include 3D foot location, visibility, velocity, class labels, and globally consistent instance IDs, enabling sophisticated multi-camera fusion and analytics capabilities.
 
-For detailed information on all components, APIs, and customization options, refer to the [Object Detection and Tracking](/vss/system-components/vision-microservices/object-detection-and-tracking).
+Warehouse MV3DT also enables **appearance-based re-association**. The tracker extracts [CLIP-ReID](https://github.com/Syliz517/CLIP-ReID) features and streams them over kafka. These are saved by `reid-embed` microservice in it's gallery. Tracker queries the `reid-embed` gallery to re-associate **Person** tracks that geometry and MQTT handoff would otherwise lose e.g. when there are camera coverage gaps or when a person is occluded for a long time.
+
+For detailed information on all components, APIs, and customization options, refer to the [Object Detection and Tracking](/system-components/vision-microservices/object-detection-and-tracking).
 To deploy the standalone MV3DT stack from natural-language prompts, see the
-[MV3DT Agent Skills walkthrough](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv3dt-vision-ai-profile#agent-skills-walkthrough).
+[MV3DT Agent Skills walkthrough](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv-3-dt-vision-ai-profile#agent-skills-walkthrough).
 
 The diagram below shows the perception pipeline used in the microservice:
 
-![Metropolis Perception App Architecture with MV3DT](/assets/images/ds_mv3dt_pipeline.png)
+![Metropolis Perception App Architecture with MV3DT](../assets/images/ds_mv3dt_pipeline.png)
 
 <Note>
 **Expected behavior: transient ID mismatches across cameras.**
@@ -45,12 +47,11 @@ For docker compose deployment, the `vss-rtvi-cv-mv3dt` service in `deploy/docker
 volumes:
   - $VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/deepstream/configs/:/opt/nvidia/deepstream/deepstream/sources/apps/sample_apps/metropolis_perception_app/configs/
   - $VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/calibration/sample-data/$SAMPLE_VIDEO_DATASET/camInfo/:/tmp/camInfo/
-  - $VSS_DATA_DIR/models/mtmc/:/opt/storage/
-  - $VSS_DATA_DIR/models/mv3dt/BodyPose3DNet/:/opt/storage/BodyPose3DNet/
+  - $VSS_DATA_DIR/models/:/opt/storage/
   - $VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/deepstream/init-scripts/ds-start-mv3dt.sh:/opt/nvidia/deepstream/deepstream/sources/apps/sample_apps/metropolis_perception_app/ds-start-mv3dt.sh
 ```
 
-The `$VSS_DATA_DIR/models/mtmc/` host directory is mounted at `/opt/storage/`, which persists ONNX models and TensorRT engine files across container restarts. DeepStream pipeline configs (`ds-main-config-mv3dt.txt`, `ds-pgie-config.yml`, `ds-mv3dt-tracker-config.yml`, and related files) live on the host under `$VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/deepstream/configs/` and appear in the container under `metropolis_perception_app/configs/`. Per-camera `camInfo/<sensor_id>.yml` files live under `$VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/calibration/sample-data/$SAMPLE_VIDEO_DATASET/camInfo/` on the host and appear in the container at `/tmp/camInfo/`.
+The `$VSS_DATA_DIR/models/` host directory is mounted at `/opt/storage/`, which persists ONNX models and TensorRT engine files across container restarts. Inside that tree, RT-DETR sits at `/opt/storage/` (`rtdetr_warehouse_*.onnx`), pose at `/opt/storage/BodyPose3DNet/`, and CLIP-ReID at `/opt/storage/reid/` (`reid_model.onnx` and its engine). DeepStream pipeline configs (`ds-main-config-mv3dt.txt`, `ds-pgie-config.yml`, `ds-mv3dt-tracker-config.yml`, and related files) live on the host under `$VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/deepstream/configs/` and appear in the container under `metropolis_perception_app/configs/`. Per-camera `camInfo/<sensor_id>.yml` files live under `$VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/calibration/sample-data/$SAMPLE_VIDEO_DATASET/camInfo/` on the host and appear in the container at `/tmp/camInfo/`.
 
 ### Inference Configuration File
 
@@ -61,7 +62,7 @@ The main configuration file for RT-DETR, `ds-pgie-config.yml`, handles propertie
 | Parameter | Description | Default Value |
 | --- | --- | --- |
 | `onnx-file` | Path to the ONNX model file | `/opt/storage/rtdetr_warehouse_v1.0.2.fp16.onnx` |
-| `model-engine-file` | Path to the TensorRT engine file (stored under the `$VSS_DATA_DIR/models/mtmc/` mount at `/opt/storage/`) | `/opt/storage/rtdetr_warehouse_v1.0.2.fp16.onnx_b4_gpu0_fp16.engine` |
+| `model-engine-file` | Path to the TensorRT engine file (stored under the `$VSS_DATA_DIR/models/` mount at `/opt/storage/`) | `/opt/storage/rtdetr_warehouse_v1.0.2.fp16.onnx_b4_gpu0_fp16.engine` |
 | `labelfile-path` | Path to the object class labels file | `ds-detector-labels.txt` |
 | `gpu-id` | GPU ID to use for inference | `0` |
 | `network-mode` | Precision mode (0=FP32, 1=INT8, 2=FP16) | `2` |
@@ -92,7 +93,7 @@ The main configuration file for RT-DETR, `ds-pgie-config.yml`, handles propertie
 
 | Parameter | Description | Default Value |
 | --- | --- | --- |
-| `pre-cluster-threshold` | Detection confidence threshold | `0.5` |
+| `pre-cluster-threshold` | Detection confidence threshold | `0.25` |
 | `topk` | Maximum number of top detections to keep per class | `20` |
 | `parse-bbox-func-name` | Custom bounding box parsing function | `NvDsInferParseCustomRTDETRTAO` |
 | `custom-lib-path` | Path to custom parsing library | `/opt/nvidia/deepstream/deepstream/lib/libnvds_infercustomparser.so` |
@@ -138,7 +139,7 @@ RT-DETR performs detection per frame, and the `NvMultiObjectTracker` low-level l
 
 **Low-Level Tracker Configuration (ds-mv3dt-tracker-config.yml)**
 
-The MV3DT tracker configuration extends the standard 2D `NvMultiObjectTracker` configuration with two Single-View 3D Tracking (SV3DT) sections, `ObjectModelProjection` and `PoseEstimator`, and two Multi-View 3D Tracking (MV3DT) sections, `MultiViewAssociator` and `Communicator`. The file is organized as follows:
+The MV3DT tracker configuration extends the standard 2D `NvMultiObjectTracker` configuration with two Single-View 3D Tracking (SV3DT) sections, `ObjectModelProjection` and `PoseEstimator`; two Multi-View 3D Tracking (MV3DT) sections, `MultiViewAssociator` and `Communicator`; and two appearance ReID sections, `ReID` and `ReIDService`. The file is organized as follows:
 
 - `BaseConfig`: Top-level tracker settings shared across all modules.
 - `TargetManagement`: Settings for target lifecycle management.
@@ -148,6 +149,8 @@ The MV3DT tracker configuration extends the standard 2D `NvMultiObjectTracker` c
 - `VisualTracker`: Settings for visual feature extraction used when the detector misses or partially captures a target.
 - `ObjectModelProjection`: Settings for SV3DT back-projection of 2D bounding boxes into the world ground plane using each camera's calibration matrix and 3D object model.
 - `PoseEstimator`: Settings for the optional pose-estimation network that refines the SV3DT 3D foot location from body keypoints.
+- `ReID`: Settings for the CLIP-ReID model that extracts appearance features from tracked objects.
+- `ReIDService`: Settings for the HTTP client that queries the external appearance gallery to re-associate tracks that geometry and MQTT handoff lose.
 - `MultiViewAssociator`: Settings for MV3DT cross-camera ID propagation and multi-view measurement fusion.
 - `Communicator`: Settings for the MQTT-based transport module that lets each camera share and receive tracklets with its vision neighbors.
 
@@ -183,7 +186,7 @@ On container startup, the microservice writes the runtime pub/sub config to `/tm
 - **Template provided.** If a `pub_sub_info_config.yml` exists in the mounted configs directory, the start script uses it as-is and only rewrites the broker host and port to `MQTT_HOST:MQTT_PORT`. The pub/sub graph defined in the template is preserved.
 - **No template.** If no template is provided, the start script auto-derives a fully-connected graph (every camera subscribes to every other camera) from the camInfo files mounted under `/tmp/camInfo`, using `MQTT_HOST:MQTT_PORT` as the broker endpoint.
 
-For custom datasets, refer to [3D Multi Camera Detection and Tracking (MV3DT)](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3d-multi-camera-detection-and-tracking-mv3dt#update-publish-subscribe-configuration) for steps to generate a template, including a utility script that builds a vision-neighbor graph from camera calibration.
+For custom datasets, refer to [3D Multi Camera Detection and Tracking (MV3DT)](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3-d-multi-camera-detection-and-tracking-mv-3-dt#update-publish-subscribe-configuration) for steps to generate a template, including a utility script that builds a vision-neighbor graph from camera calibration.
 </Note>
 
 ### MQTT Protocol Adaptor Configuration File
@@ -224,7 +227,7 @@ modelInfo:
   # ... other classes ...
 ```
 
-For custom datasets, refer to [Update Camera Information Configuration](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3d-multi-camera-detection-and-tracking-mv3dt#update-camera-information-configuration) for steps to update per-camera `camInfo/<sensor_id>.yml` files from a `calibration.json`.
+For custom datasets, refer to [Update Camera Information Configuration](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3-d-multi-camera-detection-and-tracking-mv-3-dt#update-camera-information-configuration) for steps to update per-camera `camInfo/<sensor_id>.yml` files from a `calibration.json`.
 
 ### Labels File
 
@@ -260,7 +263,7 @@ This section covers common configuration changes that users may need to make whe
 
 ### Modifying the Number of Input Streams
 
-When updating the number of input streams/cameras, you must update the batch size settings in the configuration files to ensure consistency. To swap in a different set of cameras (calibration matrices and vision-neighbor graph), refer to [Running on a Custom Dataset](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3d-multi-camera-detection-and-tracking-mv3dt#running-on-a-custom-dataset).
+When updating the number of input streams/cameras, you must update the batch size settings in the configuration files to ensure consistency. To swap in a different set of cameras (calibration matrices and vision-neighbor graph), refer to [Running on a Custom Dataset](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3-d-multi-camera-detection-and-tracking-mv-3-dt#running-on-a-custom-dataset).
 
 The related deepstream configuration files can be found in the following directory for docker compose deployment: `deploy/docker/industry-profiles/warehouse-operations/warehouse-mv3dt-app/deepstream/configs/`
 
@@ -361,7 +364,7 @@ Place the generated `pub_sub_info_config.yml` under `$VSS_APPS_DIR/industry-prof
 
 ### Integrating a New RT-DETR Model
 
-The MV3DT pipeline reuses the same RT-DETR detector as the 2D single-camera profile, so model swapping follows the same workflow as for the [2D pipeline](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/2d-single-camera-detection-and-tracking-rt-detr). This is useful when you fine-tune RT-DETR on a custom dataset via TAO Toolkit.
+The MV3DT pipeline reuses the same RT-DETR detector as the 2D single-camera profile, so model swapping follows the same workflow as for the [2D pipeline](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/2-d-single-camera-detection-and-tracking-rt-detr). This is useful when you fine-tune RT-DETR on a custom dataset via TAO Toolkit.
 
 #### Model Compatibility Requirements
 
@@ -374,9 +377,9 @@ Ensure your new model meets these requirements:
 
 #### Update RT-DETR Configuration
 
-1. Place your new model file and label file in the appropriate directories on the host. The container accesses them through the volume mounts shown in [Docker Compose Volume Mounts](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3d-multi-camera-detection-and-tracking-mv3dt#docker-compose-volume-mounts):
+1. Place your new model file and label file in the appropriate directories on the host. The container accesses them through the volume mounts shown in [Docker Compose Volume Mounts](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/microservice-configuration/perception/3-d-multi-camera-detection-and-tracking-mv-3-dt#docker-compose-volume-mounts):
 
-- Place your new ONNX model (for example, `your_new_rtdetr_model.onnx`) in `$VSS_DATA_DIR/models/mtmc/` on the host.
+- Place your new ONNX model (for example, `your_new_rtdetr_model.onnx`) in `$VSS_DATA_DIR/models/` on the host.
 - Place your new labels file (for example, `your_new_labels.txt`) in `$VSS_APPS_DIR/industry-profiles/warehouse-operations/warehouse-mv3dt-app/deepstream/configs/` on the host.
 
 2. Update the `ds-pgie-config.yml` accordingly:
@@ -389,7 +392,7 @@ property:
   num-detected-classes: 7  # Update this based on your model/classes
 ```
 
-The Perception microservice automatically builds the TensorRT engine for the new model on first run. Engine files persist under `$VSS_DATA_DIR/models/mtmc/` (mounted at `/opt/storage/` in the container).
+The Perception microservice automatically builds the TensorRT engine for the new model on first run. Engine files persist under `$VSS_DATA_DIR/models/` (mounted at `/opt/storage/` in the container).
 
 Your labels file must list labels in the same order your model was trained with.
 
@@ -401,7 +404,7 @@ property:
   infer-dims: 3;640;640  # Update C;H;W based on your model's input size
 ```
 
-4. Adjust per-class detection thresholds if needed:
+4. Adjust per-class detection thresholds if needed (example):
 
 ```yaml
 # Update ds-pgie-config.yml
@@ -416,4 +419,4 @@ class-attrs-1:
 # ... one block per class as needed ...
 ```
 
-After making these changes, restart the Perception microservice for the changes to take effect. For detailed instructions on fine-tuning RT-DETR models via TAO Toolkit, refer to the [TAO RT-DETR Finetuning](/vss/system-components/models/rt-detr-2d-warehouse-detection) page.
+After making these changes, restart the Perception microservice for the changes to take effect. For detailed instructions on fine-tuning RT-DETR models via TAO Toolkit, refer to the [TAO RT-DETR Finetuning](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/model-finetuning/rt-detr) page.

@@ -22,7 +22,7 @@
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Values.statefulSetName | quote }}
+  name: {{ include "vss-rtvi-cv.statefulSetName" . | quote }}
   labels:
     app.kubernetes.io/name: vss-rtvi-cv
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -49,7 +49,7 @@ spec:
       initContainers:
         {{- if $engineCacheEnabled }}
         - name: prepare-engine-cache
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -64,7 +64,7 @@ spec:
         {{- end }}
         {{- if $waitForKafka }}
         - name: wait-for-kafka
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -109,6 +109,14 @@ spec:
               value: {{ .Values.env.DS_MODE_FLAG | default "1" | quote }}
             - name: DS_MESSAGE_RATE
               value: {{ .Values.env.DS_MESSAGE_RATE | default "1" | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- if .Values.downloadModelsFromNgc }}
             - name: NGC_CLI_API_KEY
               valueFrom:
@@ -217,7 +225,7 @@ spec:
       {{- end }}
       initContainers:
         - name: wait-for-kafka
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -310,6 +318,14 @@ spec:
               value: "otlp"
             - name: MDX_KAFKA_BOOTSTRAP_SERVERS
               value: {{ include "vss-rtvi-cv.kafkaBootstrap" . | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- if .Values.downloadModelsFromNgc }}
             - name: NGC_CLI_API_KEY
               valueFrom:

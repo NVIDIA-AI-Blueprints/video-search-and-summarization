@@ -53,6 +53,7 @@ import sys
 import types
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 
 from openai import APITimeoutError, APIConnectionError, InternalServerError
@@ -305,13 +306,13 @@ class TestVLMAPIErrorsSetVlmApi:
 
         def _make_exc():
             if exc_cls is APITimeoutError:
-                return APITimeoutError(request=Mock())
+                return APITimeoutError(request=httpx.Request("POST", "http://vlm.test"))
             if exc_cls is APIConnectionError:
-                return APIConnectionError(request=Mock())
+                return APIConnectionError(request=httpx.Request("POST", "http://vlm.test"))
             if exc_cls is InternalServerError:
                 return InternalServerError(
                     message="boom",
-                    response=Mock(status_code=500),
+                    response=httpx.Response(500, request=httpx.Request("POST", "http://vlm.test")),
                     body=None,
                 )
             raise AssertionError("unreachable")
@@ -502,7 +503,7 @@ class TestMode3DownloadFailureSetsMediaDownload:
         # (and its APITimeoutError) is actually reached.
         handler.downloader.validate_url = Mock(return_value=(True, None))
         handler.vlm_client.analyze_multiple_image_urls = Mock(
-            side_effect=APITimeoutError(request=Mock())
+            side_effect=APITimeoutError(request=httpx.Request("POST", "http://vlm.test"))
         )
         msg = _mode3_msg()
 

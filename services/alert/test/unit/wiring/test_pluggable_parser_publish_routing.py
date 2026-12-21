@@ -35,6 +35,7 @@ import threading
 import types
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -455,7 +456,7 @@ class TestVLMFailureSkipsPluggableParser:
         stub = _make_enhancer()
         stub._pluggable_parser = parser
         stub.vlm_client.analyze_local_video = Mock(
-            side_effect=APITimeoutError(request=Mock())
+            side_effect=APITimeoutError(request=httpx.Request("POST", "http://vlm.test"))
         )
 
         excinfo = self._expect_vlm_error_to_propagate(
@@ -475,7 +476,7 @@ class TestVLMFailureSkipsPluggableParser:
         stub = _make_enhancer()
         stub._pluggable_parser = parser
         stub.vlm_client.analyze_local_video = Mock(
-            side_effect=APIConnectionError(request=Mock())
+            side_effect=APIConnectionError(request=httpx.Request("POST", "http://vlm.test"))
         )
 
         excinfo = self._expect_vlm_error_to_propagate(
@@ -492,9 +493,7 @@ class TestVLMFailureSkipsPluggableParser:
         stub = _make_enhancer()
         stub._pluggable_parser = parser
 
-        resp = Mock()
-        resp.status_code = 500
-        resp.request = Mock()
+        resp = httpx.Response(500, request=httpx.Request("POST", "http://vlm.test"))
         stub.vlm_client.analyze_local_video = Mock(
             side_effect=InternalServerError("boom", response=resp, body=None)
         )

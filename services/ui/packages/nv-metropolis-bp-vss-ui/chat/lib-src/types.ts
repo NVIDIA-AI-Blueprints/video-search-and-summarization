@@ -107,7 +107,7 @@ export interface ChatEndpointConfig {
   /** Merged into the request body (the UI's custom agent params). */
   extraParams?: Record<string, string | number | boolean>;
   headers?: Record<string, string>;
-  /** Base VST API URL for chunked video upload; enables the upload button when set. */
+  /** Base VIOS API URL for chunked video upload; enables the upload button when set. */
   uploadUrlBase?: string;
 }
 
@@ -243,6 +243,8 @@ export interface ChatPanelProps {
   onChatVideoUploadComplete?: (payload: ChatVideoUploadCompletePayload) => void;
   /** Notified whenever a turn starts or ends. */
   onBusyChange?: (busy: boolean) => void;
+  /** Notified when a turn fails because the backend rejected the credentials. */
+  onAuthFailure?: () => void;
   /** Receives conversation controls so an external sidebar can render them. */
   onControlsReady?: (handlers: ChatSidebarControlHandlers) => void;
 

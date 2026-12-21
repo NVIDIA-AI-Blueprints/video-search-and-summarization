@@ -1,4 +1,20 @@
 #!/bin/bash
+
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 # Test script for deploy/docker/scripts/dev-profile.sh
 # Uses --dry-run for positive cases so no docker compose is started.
 #
@@ -1204,10 +1220,24 @@ fi
 
 if ! jq -e '
   (.downloads | length) == 2
-  and any(.downloads[]; .artifact == "model" and .model == "nvstaging/tao/sparse4d_rn50:deployable_v3.0" and .org == "nvstaging" and .sourcePath == "sparse4d_warehouse_v3.0_r50.onnx" and .destPath == "sparse4d/sparse4d_warehouse_v3.0.onnx")
-  and any(.downloads[]; .artifact == "anchor" and .model == "nvstaging/tao/sparse4d_rn50:deployable_v3.0" and .org == "nvstaging" and .sourcePath == "_ov_kmeans900_v3.0_r50.npy" and .destPath == "sparse4d/_ov_kmeans900_v3.0_r50.npy")
+  and any(.downloads[]; .artifact == "model" and .model == "nvidia/tao/sparse4d_rn50:deployable_v3.0" and .org == "nvidia" and .sourcePath == "sparse4d_warehouse_v3.0_r50.onnx" and .destPath == "sparse4d/sparse4d_warehouse_v3.0.onnx")
+  and any(.downloads[]; .artifact == "anchor" and .model == "nvidia/tao/sparse4d_rn50:deployable_v3.0" and .org == "nvidia" and .sourcePath == "_ov_kmeans900_v3.0_r50.npy" and .destPath == "sparse4d/_ov_kmeans900_v3.0_r50.npy")
 ' "${_warehouse_3d_manifest}" >/dev/null; then
   echo "FAIL: warehouse 3D manifest should download Sparse4D model and anchor artifacts to the flattened model root"
+  ((_warehouse_model_config_failed++)) || true
+fi
+
+_warehouse_blueprint_config="${_warehouse_root}/blueprint-configurator/blueprint_config.yml"
+if ! grep -q 'sparse4d_model: .*"nvidia/tao/sparse4d_rn50:deployable_v2.3" if .*else "nvidia/tao/sparse4d_rn50:deployable_v3.0"' "${_warehouse_blueprint_config}" \
+  || grep -q 'nvstaging/tao/sparse4d_rn50' "${_warehouse_blueprint_config}"; then
+  echo "FAIL: warehouse blueprint configurator should resolve Sparse4D v2.3 and v3.0 from the nvidia org"
+  ((_warehouse_model_config_failed++)) || true
+fi
+
+_helm_3d_values="${REPO_ROOT}/deploy/helm/industry-profiles/warehouse-operations/warehouse-3d-app/values.yaml"
+if [[ "$(grep -c 'model: nvidia/tao/sparse4d_rn50:deployable_v2.3$' "${_helm_3d_values}")" != "2" ]] \
+  || grep -q 'nvstaging/tao/sparse4d_rn50' "${_helm_3d_values}"; then
+  echo "FAIL: warehouse 3D Helm values should download Sparse4D v2.3 model and anchor from the nvidia org"
   ((_warehouse_model_config_failed++)) || true
 fi
 
@@ -2541,6 +2571,43 @@ LLM_ENDPOINT_URL=http://127.0.0.1:9999 VLM_ENDPOINT_URL=http://127.0.0.1:9998 ru
  -i 127.0.0.1 -H OTHER -m real-time --use-remote-llm --llm x --use-remote-vlm --vlm y -d -- \
   "PERCEPTION_DOCKERFILE_PREFIX" "" "VLM_AS_VERIFIER_CONFIG_FILE_PREFIX" ""
 
+# Behavior Analytics config resolved from the compose mount + generated PERCEPTION_DOCKERFILE_PREFIX.
+# Edge hardware selects the longer incident expiration window in verification mode.
+_alerts_dir="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts"
+check_alerts_ba_expiration() {
+  local name="${1}" hw="${2}" expected_prefix="${3}" expected="${4}"
+  local gen_env prefix cfg actual
+  run_dry_run_up_and_check_generated_env "${name} (generated.env)" "alerts" \
+    -i 127.0.0.1 -H "${hw}" -m verification -d -- \
+    "PERCEPTION_DOCKERFILE_PREFIX" "${expected_prefix}"
+  gen_env="$(generated_env_path alerts)"
+  prefix="$(grep -E '^PERCEPTION_DOCKERFILE_PREFIX=' "${gen_env}" | cut -d= -f2- | tr -d "'\"")"
+  # The mount must be keyed on the prefix, not hardcoded.
+  if ! grep -Fq 'configs/${PERCEPTION_DOCKERFILE_PREFIX:-}vss-behavior-analytics-config.json:/resources/vss-behavior-analytics-config.json' "${_alerts_dir}/compose.yml"; then
+    echo "FAIL: ${name}: compose.yml BA mount is not keyed on PERCEPTION_DOCKERFILE_PREFIX"
+    ((TESTS_FAILED++)) || true
+    return
+  fi
+  cfg="${_alerts_dir}/vss-behavior-analytics/configs/${prefix}vss-behavior-analytics-config.json"
+  actual="$(jq -r '.app[] | select(.name=="fovCountViolationIncidentExpirationWindow") | .value' "${cfg}" 2>/dev/null || true)"
+  if [[ "${actual}" == "${expected}" ]]; then
+    echo "PASS: ${name}: ${cfg##*/} expiration window = ${expected}"
+    ((TESTS_PASSED++)) || true
+  else
+    echo "FAIL: ${name}: ${cfg##*/} expiration window '${actual}', expected '${expected}'"
+    ((TESTS_FAILED++)) || true
+  fi
+}
+
+if command -v jq >/dev/null 2>&1; then
+  check_alerts_ba_expiration "alerts BA config non-edge OTHER" OTHER "" "0.5"
+  for _edge_hw in DGX-SPARK IGX-THOR AGX-THOR; do
+    check_alerts_ba_expiration "alerts BA config edge ${_edge_hw}" "${_edge_hw}" "EDGE-" "2"
+  done
+else
+  echo "SKIP: alerts BA expiration checks (jq not found)"
+fi
+
 # --- Remote with explicit model name via --llm/--vlm (no API call) ---
 LLM_ENDPOINT_URL=http://127.0.0.1:9999 VLM_ENDPOINT_URL=http://127.0.0.1:9998 run_dry_run_up_and_check_generated_env "generated.env LLM_NAME from --llm when remote" "base" \
  -i 127.0.0.1 --use-remote-llm --llm my-remote-llm --use-remote-vlm --vlm my-remote-vlm -d -- \
@@ -2705,6 +2772,12 @@ elif [[ ${exit_code} -ne 0 ]]; then
   ((TESTS_FAILED++)) || true
 elif ! grep -q "\[DRY-RUN\] docker compose -p vss down -v --remove-orphans" "${out_file}"; then
   echo "FAIL: down dry-run (stdout missing '[DRY-RUN] docker compose -p vss down -v --remove-orphans')"
+  ((TESTS_FAILED++)) || true
+elif ! grep -q "\[WARNING\] Full reset: named volumes and the configured VSS_DATA_DIR will be deleted" "${out_file}"; then
+  echo "FAIL: down dry-run (stdout missing destructive reset warning)"
+  ((TESTS_FAILED++)) || true
+elif ! grep -q "docker compose -p vss down --remove-orphans" "${out_file}"; then
+  echo "FAIL: down dry-run (stdout missing data-preserving alternative)"
   ((TESTS_FAILED++)) || true
 elif ! grep -q "State down completed" "${out_file}"; then
   echo "FAIL: down dry-run (stdout missing 'State down completed')"

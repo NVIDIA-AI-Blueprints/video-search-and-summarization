@@ -16,8 +16,11 @@ See below files for the licenses:
 - deploy/docker/scripts/LICENSE-3rd-party-dev-profile.txt
 - deploy/docker/services/infra/3rdParty_Licenses
 - deploy/LICENSE-3rd-party.txt
+- libs/analytics/spatialai-data-utils/NOTICE
+- libs/analytics/spatialai-data-utils/release/NOTICE
 - libs/analytics/spatialai-data-utils/3rdParty_Licenses.md
 - tools/message-broker-consumers/3rdParty_Licenses.md
+- tools/auto-calibration/server/third_party_notice.md
 - tools/sdg-postprocessing/3rdParty_Licenses.md
 - tools/logstash-plugins/input/redis-stream/THIRD_PARTY_LICENSES.md
 - deploy/helm/services/monitoring/3rdParty_Licenses.md
@@ -29,3 +32,9 @@ See below files for the licenses:
 - services/video-summarization/LICENSE.3rdparty
 - services/vios/LICENSE.3rdparty
 - services/vios/ui/vios-ui/oss-licenses.txt
+- deploy/docker/NOTICE.md
+- services/rtvi/rt-cv/NOTICE.txt
+- libs/analytics/spatialai-data-utils/release/3rdParty_Licenses.md
+- services/vios/include/3rdparty/pqxx/COPYING
+- services/vios/include/3rdparty/postgresql/COPYRIGHT
+- services/vios/include/3rdparty/prometheus/LICENSE
