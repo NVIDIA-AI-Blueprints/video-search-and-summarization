@@ -495,6 +495,27 @@ def test_rt_vlm_is_discovered_from_the_same_origin(tmp_path, monkeypatch) -> Non
     assert recorded.services["rt_vlm"].models == ["cosmos-reason"]
 
 
+def test_llm_is_discovered_from_the_same_origin(tmp_path, monkeypatch) -> None:
+    """The in-deployment LLM is probed and described on ``/llm/v1/models``."""
+    from vss_cli import configure as configure_mod
+
+    monkeypatch.setenv(config_mod.CONFIG_HOME_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        configure_mod,
+        "_probe",
+        lambda _base, path, _t: (path == "/llm/v1/models", "HTTP 200"),
+    )
+    monkeypatch.setattr(configure_mod, "_describe", lambda *_a, **_k: ["nvidia/nemotron-3.5-lightning-30b-a3b"])
+
+    result = CliRunner().invoke(configure_mod.configure, ["--base-url", "http://h:7777"])
+    assert result.exit_code == 0, result.output
+
+    recorded = config_mod.load()
+    assert recorded.services.keys() == {"llm"}
+    assert recorded.endpoint("llm") == "http://h:7777/llm"
+    assert recorded.services["llm"].models == ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+
+
 def test_search_critic_is_optional_when_vlm_is_not_deployed() -> None:
     from vss_cli.search.group import _critic_from
 
