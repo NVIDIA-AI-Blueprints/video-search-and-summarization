@@ -679,26 +679,21 @@ LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
   up -p search -i 127.0.0.1 -H IGX-THOR --use-remote-llm --llm x --use-remote-vlm --vlm y -d
 
 # --- Search on single-GPU edge hardware ---
-# The VLM is always remote; the LLM defaults to remote but may be kept on the board.
+# The VLM is always remote. The stock search profile runs no LLM, so it needs no
+# LLM endpoint; a remote LLM is still accepted when one is named.
 for _edge_hw in DGX-SPARK AGX-THOR; do
   LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
     run_dry_run_test "${_edge_hw} allows search with remote LLM and remote VLM" \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-llm --llm x --use-remote-vlm --vlm y -d
-  run_negative_test "${_edge_hw} search requires LLM_ENDPOINT_URL and VLM_ENDPOINT_URL" 1 \
-    up -p search -i 127.0.0.1 -H "${_edge_hw}" -d
   VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
-    run_negative_test "${_edge_hw} search rejects a local LLM" 1 \
-    up -p search -i 127.0.0.1 -H "${_edge_hw}" --llm nvidia/NVIDIA-Nemotron-Nano-9B-v2-FP8 --use-remote-vlm --vlm y -d
+    run_dry_run_test "${_edge_hw} search needs no LLM endpoint" \
+    up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-vlm --vlm y -d
+  EXPECTED_ERROR="uses a remote VLM: set VLM_ENDPOINT_URL" \
+    run_negative_test "${_edge_hw} search requires VLM_ENDPOINT_URL" 1 \
+    up -p search -i 127.0.0.1 -H "${_edge_hw}" -d
   LLM_ENDPOINT_URL=http://127.0.0.1:8000 \
     run_negative_test "${_edge_hw} search rejects a local VLM" 1 \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-llm --llm x --vlm nvidia/cosmos3-reasoner-fp8 -d
-done
-# No LLM is hostable on these boards, including one that ships a -shared.env for
-# them: two vLLM engines cannot share the single GPU with the perception pipeline.
-for _edge_hw in DGX-SPARK AGX-THOR; do
-  VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
-    run_negative_test "${_edge_hw} search rejects a local LLM even with board tuning" 1 \
-    up -p search -i 127.0.0.1 -H "${_edge_hw}" --llm nvidia/NVIDIA-Nemotron-Nano-9B-v2-FP8 --use-remote-vlm --vlm y -d
 done
 # These boards drop the RT-VLM proxy and point the agent straight at the endpoint,
 # collapsing every GPU placement onto the board's single device.
@@ -781,9 +776,14 @@ run_negative_test "invalid VLM model name" 1 up -p base --vlm invalid-vlm
 run_negative_test "llm-device-id must not be in RESERVED_DEVICE_IDS" 1 up -p alerts -i 127.0.0.1 -m verification --llm-device-id 0 --vlm-device-id 1
 run_negative_test "vlm-device-id must not be in RESERVED_DEVICE_IDS" 1 up -p alerts -i 127.0.0.1 -m verification --llm-device-id 1 --vlm-device-id 0
 
-# L40S forbids a local_shared LLM (no hw-L40S-shared.env). Search RT-VLM may share GPU 0 with RT-CV.
-run_negative_test "L40S rejects local_shared LLM" 1 up -p search -i 127.0.0.1 -H L40S -d
-run_negative_test "L40S rejects LLM and VLM on the same GPU" 1 up -p base -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
+# L40S forbids a local_shared LLM (no hw-L40S-shared.env), and the LLM and VLM
+# cannot share a GPU. Only lvs starts an LLM; base and search have none to place.
+EXPECTED_ERROR="the device ID for the LLM cannot be shared" \
+  run_negative_test "L40S rejects local_shared LLM" 1 up -p lvs -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
+EXPECTED_ERROR="the LLM and VLM cannot share the same GPU" \
+  run_negative_test "L40S rejects LLM and VLM on the same GPU" 1 up -p lvs -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
+run_dry_run_test "L40S search needs no LLM placement" up -p search -i 127.0.0.1 -H L40S -d
+run_dry_run_test "L40S base ignores LLM device IDs" up -p base -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
 
 # Edge hardware: device IDs fixed to 0; profile defaults used for mode when no base URL override
 run_dry_run_test "edge (DGX-SPARK) local_shared+local_shared uses device ID 0" up -p alerts -i 127.0.0.1 -m verification -H DGX-SPARK -d
@@ -938,12 +938,13 @@ else
 fi
 
 # --- Negative: remote API failure (unreachable URL, no --llm override) ---
-LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 run_negative_test "remote LLM API failure when /v1/models unreachable" 1 up -p base -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d
+# lvs is the profile that starts an LLM, so it is the one that looks the model up.
+LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 run_negative_test "remote LLM API failure when /v1/models unreachable" 1 up -p lvs -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d
 # Assert the error message (run_negative_test already checks [ERROR]; ensure it's the API message)
 out_api="$(mktemp)"
 err_api="$(mktemp)"
 cd "${REPO_ROOT}"
-LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d > "${out_api}" 2> "${err_api}" || true
+LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p lvs -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d > "${out_api}" 2> "${err_api}" || true
 if grep -q "Could not get LLM model name" "${out_api}" || grep -q "Could not get LLM model name" "${err_api}"; then
   echo "PASS: remote API failure message mentions LLM model name"
   ((TESTS_PASSED++)) || true
@@ -952,6 +953,9 @@ else
   ((TESTS_FAILED++)) || true
 fi
 rm -f "${out_api}" "${err_api}"
+# A profile that starts no LLM never looks up the LLM endpoint's model, so an
+# unreachable LLM endpoint does not fail base.
+LLM_ENDPOINT_URL=http://127.0.0.1:1 run_dry_run_test "base skips the LLM /v1/models lookup" up -p base -i 127.0.0.1 --use-remote-llm -d
 
 # --- Positive: dry-run up (no docker compose started) ---
 # Use -i 127.0.0.1 to avoid ip route lookup (faster, no network)
