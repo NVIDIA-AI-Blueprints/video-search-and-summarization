@@ -36,29 +36,28 @@ warehouse and MV3DT startup scripts remain separate.
 
 ## GPU Requirements
 
-The stack requests GPUs (`nvidia.com/gpu: 1` each) for the workloads listed below. The exact total depends on whether you serve the LLM and VLM locally (Option A) or from remote endpoints (Option B).
+The stack requests GPUs (`nvidia.com/gpu: 1` each) for the workloads listed below. The profile runs no LLM by default (`nims.nemotron35.enabled: false`), so the total depends only on whether the VLM loads locally (Option A) or is proxied to a remote endpoint (Option B).
 
-### With Local NIMs (Option A)
+### With a Local VLM (Option A)
 
-The critic agent is available by default and controlled per request with `use_critic`. Its VLM (`rtvi.vss-rtvi-vlm`) is enabled by default. Setting `rtvi.vss-rtvi-vlm.enabled=false` saves one GPU but also disables `video_understanding`.
+`vss search` verifies hits with its VLM critic whenever the deployment exposes RT-VLM; `--critic-eval-count` caps how many hits it checks. That VLM (`rtvi.vss-rtvi-vlm`) is enabled by default. Setting `rtvi.vss-rtvi-vlm.enabled=false` saves one GPU but also disables `video_understanding`.
 
 | Workload | GPU | Notes |
 |----------|-----|-------|
 | `vss-rtvi-cv` | 1 | |
 | `vss-rtvi-embed` (Cosmos Embed) | 1 | |
 | `vss-vios-streamprocessing` | 1 | |
-| `nemotron-3.5-lightning-30b-a3b` (NIM) | 1 | |
 | `vss-rtvi-vlm` (Cosmos3 checkpoint) | 1 | VLM used by the critic and `video_understanding` — enabled by default |
-| **Total** | **5** | **4** if the VLM is disabled (`rtvi.vss-rtvi-vlm.enabled=false`) |
+| **Total** | **4** | **3** if the VLM is disabled (`rtvi.vss-rtvi-vlm.enabled=false`) |
 
-These counts include the Nemotron NIM, which is now off by default (`nims.nemotron35.enabled: false`).
+Enabling the Nemotron LLM NIM (`nims.nemotron35.enabled=true`) adds one GPU.
 
 > **Note:** The VLM (used by the critic and `video_understanding`) is served in-pod by
 > `rtvi.vss-rtvi-vlm` (not the standalone `nvidia-cosmos3-reasoner` NIM, which is disabled by
 > default). It requests **1 full GPU** (`nvidia.com/gpu: "1"`), scheduled on any free GPU. To use
 > the standalone NIM instead, set `nims.cosmos3.enabled=true` and `rtvi.vss-rtvi-vlm.enabled=false`.
 
-### With Remote LLM and VLM Endpoints (Option B)
+### With a Remote VLM Endpoint (Option B)
 
 | Workload | GPU | Notes |
 |----------|-----|-------|
@@ -98,7 +97,7 @@ nims:
   - [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.10/getting-started.html) **v25.10.1** on the cluster. Platform support: [platform support](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.10/platform-support.html).
   - **Driver (x86 Ubuntu 24.04)** — pin **595.58.03** via GPU Operator driver settings.
 
-- **NVIDIA NIM Operator** (required only for [Option A: Local NIMs](#option-a-deploy-with-local-nims))
+- **NVIDIA NIM Operator** (required only when you enable a NIM, such as `nims.nemotron35.enabled=true`; the default chart renders no `NIMService`)
   - Required when `nims` subcharts are enabled (`NIMCache` / `NIMService`).
   - Install **after** the GPU Operator. See [NVIDIA NIM Operator](https://docs.nvidia.com/nim-operator/3.1.0/install.html) **3.1.0**.
   - Install the NIM Operator:
@@ -145,7 +144,7 @@ export STORAGE_CLASS='<Storage Class Name>'
 export GPU_NAME='H100'  # One of: H100, GB300, L40S, RTXPRO4500BW, RTXPRO6000BW, OTHER
 ```
 
-> **Critic behavior** is controlled per request with `use_critic` and defaults to enabled. RT-VLM remains available for both critic verification and `video_understanding`.
+> **Critic behavior:** `vss search` runs the VLM critic whenever RT-VLM is reachable; `--critic-eval-count` caps how many hits it verifies. RT-VLM remains available for both critic verification and `video_understanding`.
 
 ## Step 1: Volume provisioner (bare metal, optional)
 
@@ -186,7 +185,7 @@ helm upgrade --install haproxy-kubernetes-ingress haproxytech/kubernetes-ingress
   --set controller.daemonset.hostPorts.https=443
 ```
 
-> **In-cluster RTVI affinity (optional).** Only needed when you deploy the Search profile with `global.rtviInternalIngress.enabled=true` (default `false`). That path routes vss-agent → rtvi-cv / rtvi-embed through the controller's **ClusterIP Service** at `haproxy-kubernetes-ingress.haproxy-controller:80`, matching the host-less rule the main Ingress renders for `/rtvi-cv` and `/rtvi-embed`; the stick-table affinity annotations sit on those two Services (`rtvi.vss-rtvi-cv.streamAffinity`). Stick tables are per controller replica (no peers sync), so keep the RTVI path on a single controller replica for global affinity. To enable it, append `--set controller.service.type=ClusterIP` to the install command above. If you only need external traffic, leave it off.
+> **In-cluster RTVI affinity (optional).** Only needed when you deploy the Search profile with `global.rtviInternalIngress.enabled=true` (default `false`). That path routes in-cluster callers to rtvi-cv / rtvi-embed through the controller's **ClusterIP Service** at `haproxy-kubernetes-ingress.haproxy-controller:80`, matching the host-less rule the main Ingress renders for `/rtvi-cv` and `/rtvi-embed`; the stick-table affinity annotations sit on those two Services (`rtvi.vss-rtvi-cv.streamAffinity`). Stick tables are per controller replica (no peers sync), so keep the RTVI path on a single controller replica for global affinity. To enable it, append `--set controller.service.type=ClusterIP` to the install command above. If you only need external traffic, leave it off.
 
 Verify the controller is running:
 
@@ -205,7 +204,7 @@ The `global.rtviInternalIngress.controllerService` default (`haproxy-kubernetes-
 
 ## Step 3: Deploy the Search Profile
 
-**Note:** The Helm install can take several minutes while dependent services start; wait for workloads to become Ready before using the UI. Use **`global.ngcApiKey`** (and **`nims.global.ngcApiKey`** for [Option A](#option-a-deploy-with-local-nims)) as in the examples below—Helm creates the needed NGC and registry secrets from those values.
+**Note:** The Helm install can take several minutes while dependent services start; wait for workloads to become Ready before using the UI. Use **`global.ngcApiKey`** (and **`nims.global.ngcApiKey`** when you enable a NIM) as in the examples below—Helm creates the needed NGC and registry secrets from those values.
 
 ```bash
 # The URL alone checks out the default branch. Pin the release you intend.
@@ -253,14 +252,12 @@ a **`nodeSelector`** on the GPU workloads for the intended hardware. The RT-VLM 
 This override applies only when RT-VLM loads a model locally. For an external
 VLM, configure the memory budget at that model's serving deployment.
 
-### Option A: Deploy with Local NIMs
+### Option A: Deploy with a Local VLM
 
 **This is the default and recommended way to deploy the Search profile.** Everything the critic
 and `video_understanding` need runs on the cluster, so no external endpoint is required.
 
-Runs the LLM NIM on-cluster via the NIM Operator, with the VLM served by `rtvi.vss-rtvi-vlm`. Requires additional GPUs for Nemotron and the VLM. See [GPU Requirements](#with-local-nims-option-a).
-
-**Prerequisite:** Install the [NVIDIA NIM Operator](#prerequisites) before deploying.
+Serves the VLM in-pod from `rtvi.vss-rtvi-vlm`, with no LLM NIM. See [GPU Requirements](#with-a-local-vlm-option-a).
 
 The VLM pod is gated by **`rtvi.vss-rtvi-vlm.enabled`**, which defaults to `true`. Disabling this pod removes VLM support for both critic verification and `video_understanding`.
 
@@ -293,22 +290,22 @@ helm upgrade --install vss-search ./dev-profile-search \
 
 See [Access via NodePort](#access-via-nodeport) for endpoint URLs.
 
-### Option B: Remote LLM with a user-provided VLM endpoint
+### Option B: User-provided VLM endpoint
 
-Serves the LLM and the VLM from outside the cluster, so neither needs a local GPU for inference.
+Serves the VLM from outside the cluster, so it needs no local GPU for inference.
 `vss-rtvi-cv` and RTVI Embed still run on local GPUs, and `vss-rtvi-vlm` is still deployed — in this
 mode it is an OpenAI-compatible proxy that forwards VLM calls to the remote endpoint rather than
-loading a local checkpoint. See [GPU Requirements](#with-remote-llm-and-vlm-endpoints-option-b).
+loading a local checkpoint. See [GPU Requirements](#with-a-remote-vlm-endpoint-option-b).
 
-The LLM and the evaluation judge can use the hosted `nvidia/nemotron-3.5-lightning-30b-a3b`
+The evaluation judge of the benchmark skills can use the hosted `nvidia/nemotron-3.5-lightning-30b-a3b`
 on `https://integrate.api.nvidia.com` ([catalog entry](https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b)),
 matching the in-cluster default. If that hosted endpoint is ever retired, pick a current model
-from the [API catalog](https://build.nvidia.com) or point `llmBaseUrl` at your own LLM.
+from the [API catalog](https://build.nvidia.com) or point the judge at your own LLM.
 **The VLM must be an endpoint you provide**: the Cosmos3 VLM
 (`nvidia/cosmos3-nano-reasoner`) has no working hosted endpoint on `https://integrate.api.nvidia.com`,
 so critic verification and `video_understanding` fail if you leave the VLM pointed there. Supply your
 own OpenAI-compatible VLM — a self-hosted NIM, a shared service in another namespace, or any other
-OpenAI-compatible API — or use [Option A](#option-a-deploy-with-local-nims) instead.
+OpenAI-compatible API — or use [Option A](#option-a-deploy-with-a-local-vlm) instead.
 
 Set **`nims.enabled=false`** so this chart does not deploy in-cluster NIM workloads. The VLM is
 reached through the RT-VLM proxy:
@@ -391,9 +388,9 @@ requests retain `x-stream-id` affinity. Explicit per-service
 
 ### Critic Verification
 
-The critic agent performs VLM-based verification of search results and is available by default. Set the request-level `use_critic` option to enable or skip verification for each search; it defaults to `true`.
+The `vss search` critic performs VLM-based verification of search results whenever the deployment exposes RT-VLM. `--critic-eval-count` caps how many hits it verifies; hits beyond the cap carry no `critic_result`.
 
-Its VLM is served in-pod by **`rtvi.vss-rtvi-vlm`** (Cosmos3 checkpoint) in [Option A](#option-a-deploy-with-local-nims), or proxied by the same service to a user-provided remote endpoint in [Option B](#option-b-remote-llm-with-a-user-provided-vlm-endpoint). The same service supports `video_understanding`, so it is not exclusive to the critic. Setting `rtvi.vss-rtvi-vlm.enabled=false` removes both capabilities and should only be used when neither is needed.
+Its VLM is served in-pod by **`rtvi.vss-rtvi-vlm`** (Cosmos3 checkpoint) in [Option A](#option-a-deploy-with-a-local-vlm), or proxied by the same service to a user-provided remote endpoint in [Option B](#option-b-user-provided-vlm-endpoint). The same service supports `video_understanding`, so it is not exclusive to the critic. Setting `rtvi.vss-rtvi-vlm.enabled=false` removes both capabilities and should only be used when neither is needed.
 
 ## Verify Deployment
 
@@ -406,7 +403,7 @@ kubectl get pods,pvc,nimservice -n <NAMESPACE>
 kubectl logs -n <NAMESPACE> -f deployment/vss-rtvi-embed
 ```
 
-With `global.useReleaseNamePrefix=true`, prefix those Deployment names with `<RELEASE_NAME>-`. Wait until PVCs are `Bound` and, for Option A, the Nemotron `NIMService` is ready. Embed model load can take several minutes.
+With `global.useReleaseNamePrefix=true`, prefix those Deployment names with `<RELEASE_NAME>-`. Wait until PVCs are `Bound` and, if you enabled the Nemotron NIM, its `NIMService` is ready. Embed model load can take several minutes.
 
 Then exercise the product, not only the resource list:
 
@@ -516,7 +513,7 @@ Upload video files through the VSS UI **Video Management** tab:
 
 ## Ingress Configuration
 
-The chart creates a Kubernetes Ingress resource when `vssIngress.enabled=true`. All HTTP services use ClusterIP and are routed through the Ingress controller. Its mounts come from the [canonical route table](../../services/common/README.md), shared with the other developer profiles and with the Docker edge, so `/rtvi-vlm`, `/elasticsearch` and the rest resolve the same way on any VSS deployment. `/llm` is also mounted whenever the in-cluster Nemotron NIM is enabled ([Option A](#option-a-deploy-with-local-nims)); it is omitted entirely with `nims.enabled=false`. RTSP (NVStreamer) is not routed through HTTP Ingress; by default it is not exposed as a separate NodePort service.
+The chart creates a Kubernetes Ingress resource when `vssIngress.enabled=true`. All HTTP services use ClusterIP and are routed through the Ingress controller. Its mounts come from the [canonical route table](../../services/common/README.md), shared with the other developer profiles and with the Docker edge, so `/rtvi-vlm`, `/elasticsearch` and the rest resolve the same way on any VSS deployment. `/llm` is also mounted whenever the in-cluster Nemotron NIM is enabled (`nims.nemotron35.enabled=true`, off by default); it is omitted entirely with `nims.enabled=false`. RTSP (NVStreamer) is not routed through HTTP Ingress; by default it is not exposed as a separate NodePort service.
 
 `ingress:` is the former name of the `vssIngress:` block. Keys still read from it: `enabled`, `className`, `hosts.*`, `annotations`, `tls`. Its removed `cliRoutes.*` keys are ignored — Elasticsearch and the RTVI mounts are no longer toggled. Set one block or the other, not both.
 

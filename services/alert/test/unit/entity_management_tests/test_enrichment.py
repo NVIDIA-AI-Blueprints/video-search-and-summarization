@@ -17,6 +17,7 @@
 
 import asyncio
 import json
+import httpx
 import pytest
 from unittest.mock import Mock, MagicMock, AsyncMock, patch
 from typing import Dict, Any
@@ -215,7 +216,7 @@ class TestEnrichmentProcessor:
         from openai import APIConnectionError
         
         mock_vlm = Mock()
-        mock_vlm.analyze_video_url.side_effect = APIConnectionError(request=Mock())
+        mock_vlm.analyze_video_url.side_effect = APIConnectionError(request=httpx.Request("POST", "http://vlm.test"))
         
         processor = EnrichmentProcessor(
             vlm_client=mock_vlm,
@@ -240,7 +241,7 @@ class TestEnrichmentProcessor:
         from openai import APITimeoutError
         
         mock_vlm = Mock()
-        mock_vlm.analyze_video_url.side_effect = APITimeoutError(request=Mock())
+        mock_vlm.analyze_video_url.side_effect = APITimeoutError(request=httpx.Request("POST", "http://vlm.test"))
         
         processor = EnrichmentProcessor(
             vlm_client=mock_vlm,
@@ -267,7 +268,7 @@ class TestEnrichmentProcessor:
         mock_vlm = Mock()
         mock_vlm.analyze_video_url.side_effect = InternalServerError(
             message="Internal error",
-            response=Mock(),
+            response=httpx.Response(500, request=httpx.Request("POST", "http://vlm.test")),
             body=None,
         )
         
@@ -460,7 +461,7 @@ class TestEnrichmentProcessor:
 
         mock_vlm = self.create_mock_vlm_client("unused")
         mock_async_vlm = Mock()
-        mock_async_vlm.analyze_video_url = AsyncMock(side_effect=APITimeoutError(request=Mock()))
+        mock_async_vlm.analyze_video_url = AsyncMock(side_effect=APITimeoutError(request=httpx.Request("POST", "http://vlm.test")))
 
         processor = EnrichmentProcessor(
             vlm_client=mock_vlm,

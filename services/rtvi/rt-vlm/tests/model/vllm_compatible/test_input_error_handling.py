@@ -883,6 +883,42 @@ def test_vllm_compilation_config_is_opt_in(monkeypatch, value):
     assert vllm_compatible_model._get_vllm_compilation_config("") is None
 
 
+@pytest.mark.test_in_ci
+def test_engine_keeps_encoder_override_with_cudagraph_config(monkeypatch, tmp_path):
+    class EngineArgsCaptured(Exception):
+        pass
+
+    captured = {}
+
+    class EngineArgs:
+        def __init__(self, compilation_config=None, **kwargs):
+            captured.update(kwargs, compilation_config=compilation_config)
+            raise EngineArgsCaptured
+
+    for name in (
+        "RTVI_STREAMING_VLM_ENABLED", "VIA_EVS_SESSION", "VLLM_ENFORCE_EAGER",
+        "RTVI_VLLM_ENFORCE_EAGER", "RTVI_VLLM_CUDAGRAPH_MODE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VLLM_CUDAGRAPH_MODE", "PIECEWISE")
+    monkeypatch.setenv("VLLM_COMPILE_MM_ENCODER", "true")
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=object))
+    monkeypatch.setitem(
+        sys.modules, "vllm.engine.arg_utils", SimpleNamespace(AsyncEngineArgs=EngineArgs)
+    )
+    monkeypatch.setitem(
+        sys.modules, "vllm.engine.async_llm_engine", SimpleNamespace(AsyncLLMEngine=object)
+    )
+    model = VllmCompatible.__new__(VllmCompatible)
+    model.model_path = str(tmp_path)
+    model._max_batch_size = 1
+    with pytest.raises(EngineArgsCaptured):
+        model._initialize_model()
+    assert captured["compilation_config"] == {
+        "mode": "VLLM_COMPILE", "cudagraph_mode": "PIECEWISE", "compile_mm_encoder": True,
+    }
+
+
 def test_vllm_compilation_config_defaults_edge_to_compiled_execution(monkeypatch):
     monkeypatch.delenv("VLLM_CUDAGRAPH_MODE", raising=False)
     monkeypatch.delenv("RTVI_VLLM_CUDAGRAPH_MODE", raising=False)
@@ -1898,7 +1934,20 @@ def test_vllm_sampling_kwargs_enforces_json_schema(monkeypatch):
     assert kwargs["structured_outputs"].json == schema
 
 
-def test_vllm_engine_config_enforces_strict_compact_structured_output():
+def test_vllm_engine_config_enforces_strict_compact_structured_output(monkeypatch):
+    class _StructuredOutputsConfig:
+        def __init__(self, backend, disable_fallback, disable_any_whitespace):
+            self.backend = backend
+            self.disable_fallback = disable_fallback
+            self.disable_any_whitespace = disable_any_whitespace
+
+    import vllm.config
+
+    monkeypatch.setattr(
+        vllm.config,
+        "StructuredOutputsConfig",
+        _StructuredOutputsConfig,
+    )
     kwargs = {}
 
     vllm_compatible_model._configure_structured_outputs(kwargs, {"structured_outputs_config"})
@@ -1906,6 +1955,31 @@ def test_vllm_engine_config_enforces_strict_compact_structured_output():
     config = kwargs["structured_outputs_config"]
     assert config.backend == "xgrammar"
     assert config.disable_fallback is True
+    assert config.disable_any_whitespace is True
+
+
+def test_vllm_engine_config_omits_removed_fallback_option(monkeypatch):
+    class _StructuredOutputsConfig:
+        def __init__(self, backend, disable_any_whitespace):
+            self.backend = backend
+            self.disable_any_whitespace = disable_any_whitespace
+
+    import vllm.config
+
+    monkeypatch.setattr(
+        vllm.config,
+        "StructuredOutputsConfig",
+        _StructuredOutputsConfig,
+    )
+    kwargs = {}
+
+    vllm_compatible_model._configure_structured_outputs(
+        kwargs,
+        {"structured_outputs_config"},
+    )
+
+    config = kwargs["structured_outputs_config"]
+    assert config.backend == "xgrammar"
     assert config.disable_any_whitespace is True
 
 

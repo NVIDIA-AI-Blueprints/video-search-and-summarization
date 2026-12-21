@@ -422,7 +422,6 @@ class SingleFileBenchmark(BenchmarkBase):
             "id": video_id,
             "model": model_name,
             "chunk_duration": chunk_size,
-            "max_tokens": params["max_tokens"],
             "events": params["events"],
             "scenario": params["scenario"],
         }
@@ -438,6 +437,8 @@ class SingleFileBenchmark(BenchmarkBase):
             request_data["num_frames_per_chunk"] = params["num_frames_per_chunk"]
         if "temperature" in params:
             request_data["temperature"] = params["temperature"]
+        if "max_tokens" in params:
+            request_data["max_tokens"] = params["max_tokens"]
         if "min_tokens" in params:
             request_data["min_tokens"] = params["min_tokens"]
         if "ignore_eos" in params:
@@ -484,7 +485,7 @@ class SingleFileBenchmark(BenchmarkBase):
                 "model": model_name,
                 "chunk-duration": chunk_size,
                 "temperature": summarize_params.get("temperature", 0),
-                "max_tokens": summarize_params["max_tokens"],
+                "max_tokens": summarize_params.get("max_tokens"),
                 "min_tokens": summarize_params.get("min_tokens"),
                 "ignore_eos": summarize_params.get("ignore_eos"),
                 "vlm_input_width": summarize_params.get("vlm_input_width", 0),

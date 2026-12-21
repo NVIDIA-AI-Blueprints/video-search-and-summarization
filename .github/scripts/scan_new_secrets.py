@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,22 @@ from detect_changed_images import resolve_diff_base  # noqa: E402
 # Analytics fixtures hold 40-hex object ids that the hex entropy plugin flags.
 EXCLUDE_LINES = r'^\s*"Id": "[0-9a-f]{40}",?$'
 NOT_SCANNED_MODES = {"120000", "160000"}  # symlink, submodule
+
+STREAMING_PATCH_MANIFEST = (
+    "services/rtvi/rt-vlm/docker/rtvi_vlm/patches/dlalgo_streaming/manifest.json"
+)
+STREAMING_PATCH_PROVENANCE = re.compile(
+    r'\s*(?:"(?:source_base_commit|source_commit)": "([0-9a-f]{40})"'
+    r'|"(?:patch_sha256|evs_merged_patch_sha256)": "([0-9a-f]{64})"),?\s*'
+)
+
+
+def is_streaming_patch_provenance(filename: str, line: str, secret: str) -> bool:
+    """Allow only the specific commit or checksum value on a provenance line."""
+    if filename != STREAMING_PATCH_MANIFEST:
+        return False
+    match = STREAMING_PATCH_PROVENANCE.fullmatch(line)
+    return match is not None and secret in match.groups()
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -104,14 +121,19 @@ def scan_new_secrets(repo: Path, base: str) -> int:
 
         # -P keeps the scanned tree off sys.path: a changed file named like a
         # module (copy.py, json.py) would otherwise shadow it and crash the hook.
+        filters = [
+            "--no-verify",
+            "--exclude-lines",
+            EXCLUDE_LINES,
+            "--filter",
+            f"file://{Path(__file__).resolve()}::is_streaming_patch_provenance",
+        ]
         hook = [
             sys.executable,
             "-P",
             "-m",
             "detect_secrets.pre_commit_hook",
-            "--no-verify",
-            "--exclude-lines",
-            EXCLUDE_LINES,
+            *filters,
         ]
         if base_files:
             baseline = Path(tmp) / "baseline.json"
@@ -124,9 +146,7 @@ def scan_new_secrets(repo: Path, base: str) -> int:
                         "detect_secrets",
                         "scan",
                         "--slim",
-                        "--no-verify",
-                        "--exclude-lines",
-                        EXCLUDE_LINES,
+                        *filters,
                         *base_files,
                     ],
                     cwd=base_dir,
