@@ -286,9 +286,8 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
         )
 
         env = _parse_env_file(ROOT / "deploy/docker/services/openshell/openshell.env")
-        snippet = _bash_block(
-            ROOT / "docs/openshell.mdx", "## Rotating Keys, Models, or Endpoints"
-        )
+        rotation_heading = "## Optional: Rotating Keys, Models, or Endpoints"
+        snippet = _bash_block(ROOT / "docs/openshell.mdx", rotation_heading)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             (tmp_path / "deploy/docker/services/openshell").mkdir(parents=True)
@@ -374,9 +373,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             # fails. Following the pre-reload instruction in docs/openshell.mdx (setting
             # HARNESS_BASE_URL in harness.env before reload) ensures Step 4's
             # `openshell sandbox create` receives the intended non-default URL.
-            rotation_section = docs_text.split(
-                "## Rotating Keys, Models, or Endpoints", 1
-            )[1]
+            rotation_section = docs_text.split(rotation_heading, 1)[1]
             pre_reload_text = rotation_section.split("```bash", 1)[0]
             self.assertIn(
                 "already stopped",
