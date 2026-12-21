@@ -275,7 +275,30 @@ RUN_ID=$(curl -fsS -X POST "$ORIGIN/api/agent/runs" \
 curl -fsS -H 'Host: localhost' "$ORIGIN/api/agent/runs/$RUN_ID/events"
 ```
 
-## Rotating Keys, Models, or Endpoints
+## Teardown and State Lifecycle
+
+- **Gateway sibling lifecycle**: Sandboxes are sibling containers that Compose never sees. `docker compose down` stops the supervisor and the workload exits, and the next `up` restores both from the gateway's database. Only `openshell sandbox delete` removes sandbox containers and their volumes.
+- **Back up `openshell-data`**: Treat the `openshell-data` volume as durable state, not cache — it holds `gateway.db`, the JWT signing key, and the key-encryption key that seals provider credentials. `dev-profile.sh down` and `docker compose down -v` remove it, so delete sandboxes first.
+- **Where state lives**: CLI gateway registrations live in `~/.config/openshell`; per-sandbox runtime state lives under `/sandbox` inside the workload (`.hermes/.env` with `API_SERVER_KEY`, and `.vss/config.json`).
+- **One gateway per host**: Run one Compose project and one `openshell` profile per gateway so two builds on the same host do not compete for `127.0.0.1:8080`.
+
+Delete sandboxes via `openshell` **before** running `dev-profile.sh down` or `docker compose down -v`:
+
+```bash
+set -a; . deploy/docker/services/openshell/openshell.env; set +a
+export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
+set -a; [ ! -f harness.env ] || . ./harness.env; set +a
+GW=$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep {print $(NF-4)}')
+openshell forward stop 8642 hermes ${GW:+-g "$GW"} 2>/dev/null || true
+openshell sandbox delete hermes ${GW:+-g "$GW"}
+# Uncomment only if no other sandboxes share this gateway (check: openshell sandbox list):
+# openshell provider delete "$HARNESS_PROVIDER" ${GW:+-g "$GW"}
+# [ -z "$GW" ] || openshell gateway remove "$GW"
+# docker compose --env-file deploy/docker/services/openshell/openshell.env \
+#   -f deploy/docker/services/openshell/compose.yml --profile openshell stop
+```
+
+## Optional: Rotating Keys, Models, or Endpoints
 
 Pick the single change you are making — key rotation updates the running provider in place, whereas model and endpoint changes recreate the sandbox (the gateway, image, and existing providers survive both):
 
@@ -360,37 +383,3 @@ set -a; [ ! -f harness.env ] || . ./harness.env; set +a
 - **CLI/gateway version mismatch**: Protobuf decode errors against a healthy gateway mean the CLI and gateway releases differ (especially if `~/.local/bin` still holds NemoClaw's `0.0.116`). Check `which openshell`, `openshell --version`, and `OPENSHELL_TAG` in `openshell.env`.
 - **UI `/api/agent/connection` reports `connected` but chat runs fail**: On `responses`, `/api/agent/connection` does not dial Hermes. `run.failed` surfaces `backend_unreachable` for a stopped or missing forward (check `openshell forward list` — forwards do not survive host reboots or sandbox recreation), `backend_http_error` for an HTTP rejection such as a mismatched `AGENT_BACKEND_TOKEN` (verify against `/sandbox/.hermes/.env`), and `backend_timeout` for a hung backend.
 - **Upstream OpenShell issues**: For prover `unsupported` errors, see [Policy Prover](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/policies/prover); for `gateway.toml` schema v2 migration errors, see [Gateway Configuration](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/gateways/configuration); for restart phases and `Ctrl-P Ctrl-Q` detach from `sandbox connect`, see [Sandboxes](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/sandboxes/overview).
-
-## Teardown and State Lifecycle
-
-- **Gateway sibling lifecycle**: Sandboxes are sibling containers that Compose never sees. `docker compose down` stops the supervisor and the workload exits, and the next `up` restores both from the gateway's database. Only `openshell sandbox delete` removes sandbox containers and their volumes.
-- **Back up `openshell-data`**: Treat the `openshell-data` volume as durable state, not cache — it holds `gateway.db`, the JWT signing key, and the key-encryption key that seals provider credentials. `dev-profile.sh down` and `docker compose down -v` remove it, so delete sandboxes first.
-- **Where state lives**: CLI gateway registrations live in `~/.config/openshell`; per-sandbox runtime state lives under `/sandbox` inside the workload (`.hermes/.env` with `API_SERVER_KEY`, and `.vss/config.json`).
-- **One gateway per host**: Run one Compose project and one `openshell` profile per gateway so two builds on the same host do not compete for `127.0.0.1:8080`.
-
-Delete sandboxes via `openshell` **before** running `dev-profile.sh down` or `docker compose down -v`:
-
-```bash
-set -a; . deploy/docker/services/openshell/openshell.env; set +a
-export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
-set -a; [ ! -f harness.env ] || . ./harness.env; set +a
-GW=$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep {print $(NF-4)}')
-openshell forward stop 8642 hermes ${GW:+-g "$GW"} 2>/dev/null || true
-openshell sandbox delete hermes ${GW:+-g "$GW"}
-# Uncomment only if no other sandboxes share this gateway (check: openshell sandbox list):
-# openshell provider delete "$HARNESS_PROVIDER" ${GW:+-g "$GW"}
-# [ -z "$GW" ] || openshell gateway remove "$GW"
-# docker compose --env-file deploy/docker/services/openshell/openshell.env \
-#   -f deploy/docker/services/openshell/compose.yml --profile openshell stop
-```
-
-## Adding a Second Harness
-
-OpenShell has no built-in harness concept, so adding a second harness is a parallel set of per-harness files under its own top-level directory `.<name>/`:
-
-- **`.<name>/Dockerfile`**: Builds the harness image with its configuration and baked policy at `/etc/openshell/policy.yaml`.
-- **`.<name>/policy.yaml` and `.<name>/boundary.yaml`**: Candidate and ceiling pair whose `binaries` name the harness's real interpreter path (for example `/usr/local/bin/node` for a Node harness) and whose `process` matches the image's non-root UID/GID.
-- **Provider profile**: A profile under `services/openshell/providers/` whose `binaries` name that same interpreter (the shipped profiles list `/usr/bin/python3.13`).
-- **`openshell sandbox create`**: Points `--from`, `--policy`, `--expose`, and the trailing serve command at the new harness.
-
-Two harness properties decide whether integration remains purely data: **how its HTTP API authenticates** (a static bearer the UI adapter can send, like Hermes's `API_SERVER_KEY`, vs. interactive pairing) and **how it configures its model** (standard OpenAI-compatible base URL + key vs. a custom provider type).
