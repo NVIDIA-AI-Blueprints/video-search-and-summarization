@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 {{- if .Values.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -42,7 +45,7 @@ spec:
       # streams, or the camera events are acked and never redelivered.
       initContainers:
         - name: wait-for-workloads
-          image: {{ $wait.image | default "docker.io/library/busybox:1.37.0" | quote }}
+          image: {{ $wait.image | default "docker.io/library/busybox:1.38.0" | quote }}
           command:
             - sh
             - -c

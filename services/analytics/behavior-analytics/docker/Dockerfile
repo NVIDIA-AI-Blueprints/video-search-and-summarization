@@ -17,7 +17,7 @@ ARG PYTHON_VERSION=3.13
 # manylinux CPython tag for the OpenCV build; must track PYTHON_VERSION
 # (e.g. 3.13 -> cp313-cp313, 3.14 -> cp314-cp314).
 ARG PYBIN_TAG=cp313-cp313
-ARG DISTROLESS_TAG=${PYTHON_VERSION}-v4.1.5
+ARG DISTROLESS_TAG=${PYTHON_VERSION}-v4.1.6
 ARG DISTROLESS_IMG=nvcr.io/nvidia/distroless/python
 
 ###################################################
@@ -47,7 +47,11 @@ ENV PYBIN=/opt/python/${PYBIN_TAG}/bin \
 RUN $PYBIN/pip install --no-cache-dir --upgrade pip auditwheel
 RUN git clone --depth 1 --branch ${OPENCV_PYTHON_TAG} --recursive --shallow-submodules \
         https://github.com/opencv/opencv-python.git /src
-RUN cd /src && $PYBIN/pip wheel . --no-deps --no-cache-dir -w /raw
+# OpenCV 4.13 calls skbuild.cmaker.CMaker, removed in scikit-build 1.0.
+# Constrain pip's isolated build environment, not just the outer interpreter.
+RUN printf '%s\n' 'scikit-build==0.18.1' > /tmp/opencv-build-constraints.txt
+RUN cd /src && PIP_BUILD_CONSTRAINT=/tmp/opencv-build-constraints.txt \
+    $PYBIN/pip wheel . --no-deps --no-cache-dir -w /raw
 RUN $PYBIN/auditwheel repair -w /opencv-wheels /raw/*.whl
 # Fail the build if any FFmpeg/GStreamer lib slipped into the repaired wheel.
 RUN $PYBIN/python - <<'PY'

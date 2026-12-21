@@ -82,10 +82,28 @@ class ParameterContractTests(unittest.TestCase):
                 "deploy_nemo_relay.ipynb",
                 "deploy_nemoclaw.ipynb",
                 "deploy_vss_orchestrator.ipynb",
+                "deploy_vss_switchyard.ipynb",
             ],
         )
         for name in runner.NOTEBOOK_PARAMETERS:
             self.assertTrue((SCRIPTS_DIR / name).is_file(), name)
+
+    def test_every_parameter_is_bound_above_the_injection_point(self) -> None:
+        # The injected default reads the notebook's own name, so a parameter
+        # none of the cells above the marker bind raises NameError there.
+        for name, parameters in runner.NOTEBOOK_PARAMETERS.items():
+            path = SCRIPTS_DIR / name
+            notebook = json.loads(path.read_text(encoding="utf-8"))
+            bound: set[str] = set()
+            for cell in notebook["cells"]:
+                if cell.get("cell_type") != "code":
+                    continue
+                source = "".join(cell["source"])
+                above = source.split(runner.DERIVED_SETTINGS_MARKER)[0]
+                bound |= notebook_names(above)[1]
+                if above != source:
+                    break
+            self.assertEqual(sorted(set(parameters) - bound), [], name)
 
     def test_repo_root_resolves_to_the_checkout(self) -> None:
         self.assertEqual(runner.repo_root(), SCRIPTS_DIR.parents[2])
@@ -503,6 +521,15 @@ class NemoClawNotebookContractTests(unittest.TestCase):
     def test_the_settings_cell_defaults_the_adapter_flag_off(self) -> None:
         namespace, _ = self._run_settings_cell({})
         self.assertIs(namespace["VSS_AGENT_ADAPTER_ENABLED"], False)
+
+    def test_eval_proxy_key_overrides_unauthenticated_nim_placeholder(self) -> None:
+        namespace, _ = self._run_settings_cell(
+            {
+                "COMPATIBLE_API_KEY": "EMPTY",
+                "SKILL_EVAL_LOCAL_NIM_API_KEY": "per-leg-proxy-key",
+            }
+        )
+        self.assertEqual(namespace["COMPATIBLE_API_KEY"], "per-leg-proxy-key")
 
     def test_the_shell_can_turn_the_adapter_flag_on(self) -> None:
         # The harness documentation tells operators to export this before running the

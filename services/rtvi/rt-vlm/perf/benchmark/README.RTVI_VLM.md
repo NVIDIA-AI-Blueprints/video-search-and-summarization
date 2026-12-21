@@ -4,18 +4,33 @@ Performance benchmarking framework for RTVI VLM services.
 
 ---
 
-## Quick Start (BCD benchmarks)
+## Quick Start (BCD 3.3)
+
+Use the [platform/model/artifact table](PERF_GUIDE.RTVI_VLM.md#bcd-33-model-selection)
+and [BCD 3.3 quick start](PERF_GUIDE.RTVI_VLM.md#bcd-33-quick-start).
+L40S uses **CR3 Nano FP8**; RTX Pro 4500 and Thor/Spark use **CR3 Nano NVFP4**;
+H100 uses **CR3 Super FP8**; RTX Pro 6000 and B200 use **CR3 Super NVFP4**;
+Orin uses **CR3 Edge BF16**. The table links exact NGC versions and the pinned
+Hugging Face Edge revision. These are model selections, not runtime validation.
+
+Set `BENCHMARK_CONFIG` to the matching `rtvi_vlm_bcd_3_3_*_config.yaml` before
+setup and use the same config for the benchmark. Its `global.model_preset` selects
+the model; unset `VLM_MODEL_PRESET`, `VLM_MODEL_TO_USE`, and `MODEL_PATH` in your
+shell to avoid conflicting overrides. CR2 examples are for legacy runs only.
+
+## Legacy BCD 3.2 / custom benchmark workflow
 
 > **Recommended:** Use `perf/setup_perf_env.sh` (see
 > [PERF_GUIDE.RTVI_VLM.md](PERF_GUIDE.RTVI_VLM.md)) which automates all
-> steps below end-to-end — VST download, nvstreamer/VST startup, `.env.perf`
+> steps below end-to-end — repository VST staging, nvstreamer/VST startup, `.env.perf`
 > generation, RTVI VLM deployment, Python venv creation, and RTSP URL
 > injection.
 
 ### Step 1 — Run the environment setup script
 
-The script downloads VST + benchmark videos, starts nvstreamer/VST, creates a
-Python venv, and injects the live RTSP URL into the benchmark config. It reads
+The script stages repository VST/NVStreamer deployment files, prepares benchmark
+videos from NGC or local sources, starts nvstreamer/VST, creates a Python venv,
+and injects the live RTSP URL into the benchmark config. It reads
 the service-root `.env` and existing `docker/.env.perf` as defaults
 before validation, including `export KEY=value` lines. `.env.perf` can override
 `.env`; exported shell variables override both files.
@@ -24,28 +39,28 @@ and `VLLM_DISABLE_MM_PREPROCESSOR_CACHE=true` unless those keys are explicitly
 exported in the shell for a non-standard experiment.
 
 ```bash
-export ARTIFACTORY_USER=<your-username>  # required when VST must download
-export ARTIFACTORY_TOKEN=<your-api-token>
-
 # Optional overrides (defaults shown):
 # export REDIS_PORT=6379          # change if 6379 is already in use
-# export VST_LOCAL_PACKAGE=perf/vst_package.tar.gz
+# export VST_LOCAL_PACKAGE=perf/vst_package.tar.gz  # explicit local tarball override
 # export VST_IMAGE_TAG=3.2.0
 # export PERF_VIDEOS_DIR=~/rtvi-perf/vst_package/videos
 # export VLM_MODEL_PRESET=cr3-nano-reasoner-fp8
-# export VLM_MODEL_PRESET=cr3-nano-reasoner-nvfp4  # Blackwell platforms
-# export VLM_MODEL_PRESET=cosmos3-edge-bf16        # AGX Orin BCD 3.3 candidate
+# export VLM_MODEL_PRESET=cr3-nano-reasoner-nvfp4  # RTX Pro 4500 / Thor / Spark
+# export VLM_MODEL_PRESET=cr3-super-reasoner-fp8   # H100
+# export VLM_MODEL_PRESET=cr3-super-reasoner-nvfp4 # RTX Pro 6000 / B200
+# export VLM_MODEL_PRESET=cosmos3-edge-bf16        # AGX Orin
 # export MODEL_PATH=ngc:nim/nvidia/cosmos-reason2-8b:0303-fp8-dynamic-kv8
 
 bash perf/setup_perf_env.sh
 ```
 
-If `perf/vst_package.tar.gz` exists, the setup script uses that checked-in
-package instead of downloading VST from Artifactory. Set `VST_LOCAL_PACKAGE` to
-point at a different local tarball. Artifactory credentials are only required
-when the VST package must be downloaded.
+By default, setup stages the repository deployment files without Artifactory
+credentials. Set `VST_LOCAL_PACKAGE` explicitly to use a local VST tarball;
+setup does not automatically select cached tarballs. NGC CLI, media entitlement,
+and registry/model access prerequisites are documented in
+[PERF_GUIDE.RTVI_VLM.md](PERF_GUIDE.RTVI_VLM.md#bcd-33-quick-start).
 
-By default, the setup script patches the extracted VST package to use
+The setup script configures the staged deployment or explicit local package to use
 `nvcr.io/nvidia/vss-core` images tagged `3.2.0` for
 `vss-vios-streamprocessing`, `vss-vios-sensor`, `vss-vios-ingress`, and
 `vss-vios-nvstreamer`. Override
@@ -100,13 +115,16 @@ $BENCH --scenario file_burst_1_token_2k
 
 ### Changing the model
 
-Set `VLM_MODEL_PRESET` or `MODEL_PATH` before running `perf/setup_perf_env.sh`.
+For a custom config without `global.model_preset`, set `VLM_MODEL_PRESET` or
+`MODEL_PATH` before running `perf/setup_perf_env.sh`. For BCD 3.3, select the
+platform YAML instead; it rejects model overrides.
 The script writes the resolved model settings into
 `docker/.env.perf` and restarts the RTVI service with that
 model.
 
 ```bash
-# Choose one preset or explicit MODEL_PATH.
+# Choose one preset. Clear explicit exports, which take precedence over presets.
+unset VLM_MODEL_TO_USE MODEL_PATH
 
 # CR3 Nano Reasoner FP8:
 export VLM_MODEL_PRESET=cr3-nano-reasoner-fp8
@@ -114,18 +132,23 @@ export VLM_MODEL_PRESET=cr3-nano-reasoner-fp8
 # export VLM_MODEL_TO_USE=cosmos-reason3
 # export MODEL_PATH=ngc:nim/nvidia/cosmos3-nano-reasoner:modelopt-fp8-final_format_fix
 
-# CR3 Nano Reasoner NVFP4 for Blackwell platforms:
+# CR3 Nano Reasoner NVFP4 for RTX Pro 4500 / Thor / Spark:
 # export VLM_MODEL_PRESET=cr3-nano-reasoner-nvfp4
 # Equivalent explicit values:
 # export VLM_MODEL_TO_USE=cosmos-reason3
 # export MODEL_PATH=ngc:nim/nvidia/cosmos3-nano-reasoner:modelopt-nvfp4-full-quantize-final_format_fix
 
-# Cosmos3-Edge BF16 for AGX Orin BCD 3.3 (requires an RTVI image with Edge support):
+# CR3 Super Reasoner FP8 for H100:
+# export VLM_MODEL_PRESET=cr3-super-reasoner-fp8
+# CR3 Super Reasoner NVFP4 for RTX Pro 6000 / B200:
+# export VLM_MODEL_PRESET=cr3-super-reasoner-nvfp4
+
+# Cosmos3-Edge BF16 for AGX Orin (requires an RTVI image with Edge support):
 # export VLM_MODEL_PRESET=cosmos3-edge-bf16
 # The preset selects vllm-compatible and pins the Hugging Face model commit.
 
-# Default BCD setup model:
-export MODEL_PATH=ngc:nim/nvidia/cosmos-reason2-8b:0303-fp8-static-kv8
+# Legacy CR2 only (not BCD 3.3); use explicit paths instead of a CR3 preset:
+# export MODEL_PATH=ngc:nim/nvidia/cosmos-reason2-8b:0303-fp8-static-kv8
 
 # CR2 FP8 dynamic KV8:
 # export MODEL_PATH=ngc:nim/nvidia/cosmos-reason2-8b:0303-fp8-dynamic-kv8
@@ -163,8 +186,9 @@ Create `docker/.env.perf`:
 BACKEND_PORT=8010
 NVIDIA_VISIBLE_DEVICES=0                   # GPU index(es)
 NGC_API_KEY=nvapi-XXXXXX
-VLM_MODEL_TO_USE=cosmos-reason2
-MODEL_PATH=ngc:nim/nvidia/cosmos-reason2-8b:0303-fp8-static-kv8
+# L40S example; use the platform/model table for other GPUs.
+VLM_MODEL_TO_USE=cosmos-reason3
+MODEL_PATH=ngc:nim/nvidia/cosmos3-nano-reasoner:modelopt-fp8-final_format_fix
 # Optional image override; defaults to GHCR develop-latest
 # RTVI_IMAGE=ghcr.io/nvidia-ai-blueprints/vss/vss-rt-vlm:develop-latest
 # DGX Spark is detected automatically and defaults to develop-latest-sbsa.
@@ -433,6 +457,49 @@ file_burst_test:
       prompt: "Describe the condition of the bridge infrastructure."
 ```
 
+#### Advisory Live-Stream Estimate
+
+For a file fixture representing exactly one live chunk, opt in per video:
+
+```yaml
+file_duration_seconds: 10
+live_chunk_duration_seconds: 10
+chunk_sizes: [0]  # Entire file in one request; [10] also works for this fixture.
+concurrency_levels: [1, 16, 32, 64, 128]
+steady_state_duration_seconds: 300
+target_latency_seconds: 0  # Optional: disable extra file-concurrency probes.
+```
+
+The declared file duration must match the actual fixture and live chunk duration;
+both must be positive and equal. Multi-chunk files and embedding benchmarks are
+not eligible. No duration is inferred from filenames. Existing configurations
+remain unchanged unless `live_chunk_duration_seconds` is supplied.
+
+Within each iteration, select the highest measured requests/s among sustained
+concurrency levels with completed files, zero failed files, and request p95 no
+greater than the live chunk duration. One-shot tests are excluded. Compute:
+
+- Estimated live streams: `floor(requests_per_second * live_chunk_duration_seconds)`.
+- Suggested initial count: `max(1, estimated_live_streams - 5)`.
+- Suggested increment: one stream per passing live-validation count.
+
+For example, 7.7 files/s at p95 8.25 seconds yields an estimate of 77 streams
+for a 10-second cadence, with a suggested starting count of 72. JSON iteration
+results contain `live_stream_estimate`; Excel reports add `Live_Stream_Estimates`
+with per-iteration values and the selected source metrics. If no level is eligible,
+the result is explicitly `unavailable`, not a zero-capacity claim. Estimates
+remain visible even if another concurrency level in the same iteration failed.
+
+**These are search seeds, not validated maximum live-stream capacities or proof
+of saturation.** Keep model, GPU, sampled frames, token budgets, prompts, sampling,
+and chunk overlap identical between file and live tests (this formula assumes
+non-overlapping chunks). Preuploaded-file throughput excludes upload; RTSP decode,
+transport, scheduling, and live timestamp latency may differ. Repeated iterations
+are reported separately, not pooled into a best-of-runs capacity. Nothing changes
+the live benchmark configuration automatically: validate candidate counts with
+full fresh-stream coverage, latency and continuity/drop guardrails before claiming
+capacity. Actual media duration is caller-declared, not probed by the benchmark.
+
 ### 3. Max Live Streams Mode (`max_live_streams`)
 
 This mode determines the maximum number of concurrent live streams the system can sustain without performance degradation or dropped chunks. The benchmark starts with a configured number of initial streams and gradually adds more streams while continuously monitoring caption generation latencies via streaming SSE responses from the configured VLM API (`/generate_captions` or `/chat/completions`). When the P95 latency exceeds the configured threshold, fresh stream coverage is too low, or chunk IDs skip, the system detects degradation and enters a stability verification phase where it systematically reduces streams to find the stable operating point. For RTVI VLM, latency tracking uses `media_info.end_timestamp` (last frame NTP timestamp) to caption SSE receive time by default.
@@ -552,6 +619,7 @@ The YAML configuration file has two main sections:
 - `generate_captions_params`: Parameters for `/v1/generate_captions` API (temperature, max_tokens, enable_audio, etc.)
 - `prompt`: Default prompt for caption generation
 - `require_no_dropped_chunks`: Optional max-live-streams stability requirement; default `true`. Any chunk-ID gap in a stability window marks that window unstable.
+- Explicit top-level or per-chunk SSE errors during validation always invalidate the current max-live load/probe, even when chunk IDs are contiguous or `require_no_dropped_chunks` is disabled. Failed responses do not supply latency or freshness samples. The error stays latched for that load/probe; JSON results and the Excel summary report `total_response_errors` across all tested loads, including overloaded search points. Fixed-load plateaus report `response_errors` and are invalid if nonzero.
 - `latency_measurement_source`: Optional latency source; default `ntp_timestamp` for BCD. Set `processing_latency` only for server-processing diagnostics.
 - `binary_search_linear_extension`: Optional max-live-streams Phase 2 refinement toggle. When enabled, the benchmark probes upward one stream at a time after binary search; if the cap stays stable, `phase2_unstable_ceiling` is reported as `null`.
 

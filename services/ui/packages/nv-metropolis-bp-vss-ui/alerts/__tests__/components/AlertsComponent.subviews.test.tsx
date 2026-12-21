@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AlertsComponent } from '../../lib-src/AlertsComponent';
 
 jest.mock('@nvidia/foundations-react-core', () => {
@@ -25,12 +25,13 @@ jest.mock('@nvidia/foundations-react-core', () => {
         ),
       ),
     ),
-    Switch: React.forwardRef(({ checked, onCheckedChange, ...rest }: any, ref: any) =>
+    Switch: React.forwardRef(({ checked, onCheckedChange, slotLabel, labelSide: _labelSide, ...rest }: any, ref: any) =>
       React.createElement('input', {
         ...rest,
         ref,
         type: 'checkbox',
         checked,
+        'aria-label': slotLabel,
         onChange: (e: any) => onCheckedChange?.(e.target.checked),
       }),
     ),
@@ -48,6 +49,7 @@ jest.mock('@nvidia/foundations-react-core', () => {
 });
 
 jest.mock('common', () => ({
+  ...jest.requireActual('common'),
   VideoModal: jest.fn(() => null),
   useVideoModal: jest.fn(() => ({
     videoModal: { isOpen: false, videoUrl: '', title: '' },
@@ -121,7 +123,9 @@ jest.mock('../../lib-src/components/CreateAlertRulesView', () => ({
     onActiveKindChange,
     enableRealtimeAlerts,
     enableCvAlertsVerification,
+    refreshVersion,
   }: {
+    refreshVersion?: number;
     activeKind: string;
     onActiveKindChange: (kind: string) => void;
     enableRealtimeAlerts: boolean;
@@ -130,6 +134,7 @@ jest.mock('../../lib-src/components/CreateAlertRulesView', () => ({
     <div
       data-testid="create-alert-rules-view-stub"
       data-kind={activeKind}
+      data-refresh-version={refreshVersion}
       data-realtime-enabled={String(enableRealtimeAlerts)}
       data-cv-enabled={String(enableCvAlertsVerification)}
     >
@@ -166,6 +171,28 @@ describe('AlertsComponent sub-views', () => {
     installSessionStorageMock();
   });
 
+  it('refreshes mounted rule editors on chat completion and tab activation', () => {
+    sessionStorage.setItem('alertsTabView', JSON.stringify('create'));
+    let notify: (event: { type: 'answerComplete' | 'messageSubmitted' }) => void;
+    const register = jest.fn((handler) => { notify = handler; });
+    const props = {
+      theme: 'light',
+      isActive: false,
+      registerSidebarChatEventSubscriber: register,
+      alertsData: { systemStatus: 'active', alertsApiUrl: 'http://bridge.example/api/v1' },
+    };
+    const { rerender } = render(<AlertsComponent {...props} />);
+    const editor = screen.getByTestId('create-alert-rules-view-stub');
+    expect(editor).toHaveAttribute('data-refresh-version', '0');
+    act(() => notify({ type: 'messageSubmitted' }));
+    expect(editor).toHaveAttribute('data-refresh-version', '0');
+    act(() => notify({ type: 'answerComplete' }));
+    expect(editor).toHaveAttribute('data-refresh-version', '1');
+    rerender(<AlertsComponent {...props} isActive />);
+    expect(editor).toHaveAttribute('data-refresh-version', '2');
+    expect(screen.getByTestId('create-alert-rules-view-stub')).toBe(editor);
+  });
+
   it('does not mount Manage Alerts until the user opens that sub-view', () => {
     sessionStorage.setItem('alertsTabView', JSON.stringify('view'));
 
@@ -176,7 +203,7 @@ describe('AlertsComponent sub-views', () => {
         alertsData={{
           systemStatus: 'active',
           apiUrl: 'http://alerts.example',
-          vstApiUrl: 'http://vst.example',
+          viosApiUrl: 'http://vios.example',
           alertsApiUrl: 'http://bridge.example/api/v1',
         }}
       />,
@@ -195,7 +222,7 @@ describe('AlertsComponent sub-views', () => {
         alertsData={{
           systemStatus: 'active',
           apiUrl: 'http://alerts.example',
-          vstApiUrl: 'http://vst.example',
+          viosApiUrl: 'http://vios.example',
           alertsApiUrl: 'http://bridge.example/api/v1',
         }}
       />,
@@ -217,7 +244,7 @@ describe('AlertsComponent sub-views', () => {
         alertsData={{
           systemStatus: 'active',
           apiUrl: 'http://alerts.example',
-          vstApiUrl: 'http://vst.example',
+          viosApiUrl: 'http://vios.example',
           alertsApiUrl: 'http://bridge.example/api/v1',
         }}
       />,
@@ -266,6 +293,138 @@ describe('AlertsComponent sub-views', () => {
       'data-realtime-enabled',
       'false',
     );
+  });
+
+  it('opens Manage Alerts when chat reports a successful rule mutation', async () => {
+    sessionStorage.setItem('alertsTabView', JSON.stringify('view'));
+    let answerHandler: ((answer: string) => boolean | void) | undefined;
+    const registerChatAnswerHandler = jest.fn((handler) => {
+      answerHandler = handler;
+      return jest.fn();
+    });
+
+    render(
+      <AlertsComponent
+        theme="light"
+        isActive
+        registerChatAnswerHandler={registerChatAnswerHandler}
+        alertsData={{
+          systemStatus: 'active',
+          apiUrl: 'http://alerts.example',
+          viosApiUrl: 'http://vios.example',
+          alertsApiUrl: 'http://bridge.example/api/v1',
+        }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(sessionStorage.setItem).toHaveBeenCalledWith(
+        'alertsTabView',
+        JSON.stringify('view'),
+      ),
+    );
+    expect(screen.queryByTestId('create-alert-rules-view-stub')).not.toBeInTheDocument();
+
+    act(() => {
+      const handled = answerHandler?.(
+        'Real-time VLM alert successfully started for sensor warehouse_sample.\nAlert Rule ID: f190b51f-e8b7-40c9-9b6e-739f461ba925',
+      );
+      expect(handled).toBe(true);
+    });
+
+    const editor = screen.getByTestId('create-alert-rules-view-stub');
+    expect(editor).toHaveAttribute('data-kind', 'real-time');
+    expect(document.getElementById('alerts-panel-create')).toHaveStyle({ display: 'flex' });
+  });
+
+  it('keeps View Alerts when chat delivers an incident artifact', async () => {
+    sessionStorage.setItem('alertsTabView', JSON.stringify('view'));
+    let answerHandler: ((answer: string) => boolean | void) | undefined;
+    const registerChatAnswerHandler = jest.fn((handler) => {
+      answerHandler = handler;
+      return jest.fn();
+    });
+
+    render(
+      <AlertsComponent
+        theme="light"
+        isActive
+        registerChatAnswerHandler={registerChatAnswerHandler}
+        alertsData={{
+          systemStatus: 'active',
+          apiUrl: 'http://alerts.example',
+          viosApiUrl: 'http://vios.example',
+          alertsApiUrl: 'http://bridge.example/api/v1',
+        }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(sessionStorage.setItem).toHaveBeenCalledWith(
+        'alertsTabView',
+        JSON.stringify('view'),
+      ),
+    );
+
+    act(() => {
+      const handled = answerHandler?.(
+        '<vss-ui-artifact>{"version":"1.0","kind":"vss.alert.incidents","payload":{"incidents":[]}}</vss-ui-artifact>',
+      );
+      expect(handled).toBe(true);
+    });
+
+    expect(screen.queryByTestId('create-alert-rules-view-stub')).not.toBeInTheDocument();
+    expect(document.getElementById('alerts-panel-view')).toHaveStyle({ display: 'flex' });
+  });
+
+  it('returns to View Alerts when an incident answer follows a rule mutation', async () => {
+    sessionStorage.setItem('alertsTabView', JSON.stringify('view'));
+    let answerHandler: ((answer: string) => boolean | void) | undefined;
+    const registerChatAnswerHandler = jest.fn((handler) => {
+      answerHandler = handler;
+      return jest.fn();
+    });
+
+    render(
+      <AlertsComponent
+        theme="light"
+        isActive
+        registerChatAnswerHandler={registerChatAnswerHandler}
+        alertsData={{
+          systemStatus: 'active',
+          apiUrl: 'http://alerts.example',
+          viosApiUrl: 'http://vios.example',
+          alertsApiUrl: 'http://bridge.example/api/v1',
+        }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(sessionStorage.setItem).toHaveBeenCalledWith(
+        'alertsTabView',
+        JSON.stringify('view'),
+      ),
+    );
+
+    act(() => {
+      expect(
+        answerHandler?.(
+          'Real-time VLM alert successfully started for sensor warehouse_sample.\nAlert Rule ID: f190b51f-e8b7-40c9-9b6e-739f461ba925',
+        ),
+      ).toBe(true);
+    });
+    expect(document.getElementById('alerts-panel-create')).toHaveStyle({ display: 'flex' });
+
+    act(() => {
+      expect(
+        answerHandler?.(
+          '<vss-ui-artifact>{"version":"1.0","kind":"vss.alert.incidents","payload":{"incidents":[]}}</vss-ui-artifact>',
+        ),
+      ).toBe(true);
+    });
+
+    expect(document.getElementById('alerts-panel-create')).toHaveStyle({ display: 'none' });
+    expect(document.getElementById('alerts-panel-view')).toHaveStyle({ display: 'flex' });
   });
 
   it('does not mount Manage Alerts when both rule kinds are disabled', () => {

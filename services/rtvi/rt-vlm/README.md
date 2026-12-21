@@ -50,6 +50,10 @@ The RTVI VLM Microservice has been validated and tested on the following NVIDIA 
 
 ## Quick Start
 
+For persistent in-process visual-context inference, see
+[Native StreamingVLM](STREAMING_VLM.md). This opt-in backend is separate from
+ordinary chunking and SSE text output.
+
 Clone the blueprint repository and use the deployment assets shipped with the RT-VLM service.
 
 ### Docker Compose Deployment
@@ -791,6 +795,18 @@ RTVI VLM supports two frame selection modes for sampling frames from video chunk
 
 
 ### EVS (Efficient Video Sampling)
+
+EVS++ session deletion rejects new operations and waits for active clip encoding,
+merging, and generation before releasing cached embeddings. Concurrent deletes
+share cleanup; cancelling a delete caller does not cancel it. Active or closing
+sessions are excluded from TTL expiry, and failed cache release can be retried.
+
+The lifecycle regression tests exercise the native modules shipped in the RT-VLM
+image. Run from this service's `tests/` directory inside that image:
+
+```bash
+PYTHONPATH=../src:.. python3 -m pytest -q model/vllm_compatible/test_evs_session_lifecycle.py
+```
 
 EVS prunes redundant video tokens at the vLLM engine level to reduce computation while retaining caption accuracy. This significantly speeds up inference for video-heavy workloads.
 

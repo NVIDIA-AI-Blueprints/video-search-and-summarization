@@ -35,6 +35,8 @@ service:
 # default; profiles whose agent runs long operations (search, LVS) raise it.
 ingressTimeoutServer: ""
 profile: base
+# Enable with search_prompt_policy.SearchPromptWorker and its ConfigMap module.
+searchPromptPolicy: false
 # Structured NAT interactions are enabled by default; set false to disable.
 # Keep the matching UI NEXT_PUBLIC_* HITL flags aligned in the same release.
 hitlEnabled: true
@@ -125,7 +127,7 @@ waitForDependencies:
   enabled: false
   image:
     repository: docker.io/library/busybox
-    tag: "1.37.0"
+    tag: "1.38.0"
     pullPolicy: IfNotPresent
   kafkaHost: ""
   kafkaPort: "9092"
@@ -179,7 +181,7 @@ env:
 - name: VSS_ES_PORT
   value: ''
 - name: VST_BASE_URL
-  value: '{{- $g := .Values.global | default dict }}{{- $eh := index $g "externalHost" | default "" | toString | trim }}{{- $es := index $g "externalScheme" | default "http" }}{{- $ep := index $g "externalPort" | default "" | toString | trim }}{{- $globalBase := ternary (ternary (printf "%s://%s:%s" $es $eh $ep) (printf "%s://%s" $es $eh) (ne $ep "")) "" (ne $eh "") }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $vstHttp := ternary (printf "http://%s-vss-vios-ingress:30888" .Release.Name) "http://vss-vios-ingress:30888" $pfx }}{{ coalesce .Values.vstBaseUrl .Values.vstExternalUrl $globalBase $vstHttp }}'
+  value: '{{- $g := .Values.global | default dict }}{{- $eh := index $g "externalHost" | default "" | toString | trim }}{{- $es := index $g "externalScheme" | default "http" }}{{- $ep := index $g "vstExternalPort" | default (index $g "externalPort") | default "" | toString | trim }}{{- $globalBase := ternary (ternary (printf "%s://%s:%s" $es $eh $ep) (printf "%s://%s" $es $eh) (ne $ep "")) "" (ne $eh "") }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $vstHttp := ternary (printf "http://%s-vss-vios-ingress:30888" .Release.Name) "http://vss-vios-ingress:30888" $pfx }}{{ coalesce .Values.vstBaseUrl .Values.vstExternalUrl $globalBase $vstHttp }}'
 - name: VIDEO_ANALYSIS_MCP_URL
   value: '{{- if (trim (.Values.videoAnalysisMcpUrl | default "")) }}{{ trim .Values.videoAnalysisMcpUrl }}{{- else }}{{- $g := .Values.global | default dict }}{{- $pfx := default false (coalesce .Values.useReleaseNamePrefix ((index $g "useReleaseNamePrefix") | default false)) }}{{- $host := ternary (printf "%s-vss-va-mcp" .Release.Name) "vss-va-mcp" $pfx }}{{- printf "http://%s:9901" $host -}}{{- end }}'
 - name: RTVI_VLM_BASE_URL
@@ -187,7 +189,7 @@ env:
 - name: NVIDIA_API_KEY
   value: ''
 - name: OPENAI_API_KEY
-  value: ''
+  value: 'NOAPIKEYSET'
 # Patent-encumbered media codecs (H.264/H.265) are NOT bundled in the image for
 # licensing reasons. Defaults to 'true': opencv-python-headless is installed from
 # PyPI at container startup so video decoding works out of the box. Set to 'false'

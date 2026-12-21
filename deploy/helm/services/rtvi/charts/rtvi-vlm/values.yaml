@@ -60,7 +60,7 @@ waitForKafka:
   enabled: true
   image:
     repository: docker.io/confluentinc/cp-kafka
-    tag: "8.3.0"
+    tag: "8.4.0"
   imagePullPolicy: IfNotPresent
   timeoutSeconds: 1200
   topics:
@@ -176,6 +176,8 @@ env:
     value: "INFO"
   - name: LOG_LEVEL
     value: "INFO"
+  - name: RTVI_FILE_DECODER_GC_INTERVAL
+    value: "10"
   - name: ENABLE_OTEL_MONITORING
     value: "false"
   - name: ENABLE_REDIS_ERROR_MESSAGES
@@ -235,6 +237,12 @@ env:
   # input width, and input height with 20, 860, and 467 respectively.
   - name: VLM_DEFAULT_NUM_FRAMES_PER_SECOND_OR_FIXED_FRAMES_CHUNK
     value: "1"
+  # Maximum frames per inference chunk; envOverrides can raise the existing cap.
+  - name: RTVI_VLLM_MM_PROCESSOR_VIDEO_NUM_FRAMES
+    value: "256"
+  # Integrated engine context (input + output tokens); preserve the runtime default.
+  - name: VLM_MAX_MODEL_LEN
+    value: "32768"
   - name: VLM_INPUT_WIDTH
     value: ""
   - name: VLM_INPUT_HEIGHT

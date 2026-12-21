@@ -105,7 +105,7 @@ Match the user's intent to a skill. Start here before opening any individual `SK
 | Port or integrate a custom VLM into RT-VLM | [`rtvi-byom-porting`](deployment/rtvi-byom-porting/SKILL.md) |
 | Benchmark RT-VLM stream capacity, correctness, latency, or throughput | [`rtvi-vlm-perf-testing`](benchmarking/rtvi-vlm-perf-testing/SKILL.md) |
 | Generate semantic video embeddings as a standalone service | [`vss-deploy-video-embedding`](deployment/vss-deploy-video-embedding/SKILL.md) |
-| Calibrate a multi-camera dataset (often a prerequisite for 3D) | [`vss-generate-video-calibration`](tools/vss-generate-video-calibration/SKILL.md) |
+| Calibrate or tune a multi-camera dataset (often a prerequisite for 3D) | [`vss-generate-video-calibration`](tools/vss-generate-video-calibration/SKILL.md) |
 | Deploy behavior analytics on its own | [`vss-setup-behavior-analytics`](deployment/vss-setup-behavior-analytics/SKILL.md) |
 | Deploy the video-analytics REST API on its own | [`vss-setup-video-analytics-api`](deployment/vss-setup-video-analytics-api/SKILL.md) |
 | Benchmark VLM video Q&A accuracy and latency (`vss vlm`) | [`vss-benchmark-vlm-qa`](benchmarking/vss-benchmark-vlm-qa/SKILL.md) |
@@ -158,7 +158,7 @@ repository organisation only and never appears in the installed path or in the
 
 | Skill | Layer | Description |
 |---|---|---|
-| [vss-search-archive](operations/vss-search-archive/SKILL.md) | 3 | Search video archives with natural language using multi-embedding fusion (Cosmos-Embed1) plus CV attribute matching; also ingests files/RTSP for search. |
+| [vss-search-archive](operations/vss-search-archive/SKILL.md) | 3 | Search video archives with natural language using multi-embedding fusion (Cosmos-Embed1) plus CV attribute matching; hands file/RTSP source registration to `vss-manage-video-io-storage`. |
 | [vss-summarize-video](operations/vss-summarize-video/SKILL.md) | 3 | Summarize a recorded video via chunking, dense captioning, and aggregation using the Long Video Summarization (LVS) microservice (HITL-gated, VLM fallback). |
 | [vss-ask-video](operations/vss-ask-video/SKILL.md) | 3 | Route video questions through hot conversation context, agent Markdown memory, structured VSS memory, bounded memory introspection, or a direct `vss vlm run` for an explicitly scoped fresh inspection. |
 | [vss-generate-video-report](operations/vss-generate-video-report/SKILL.md) | 3 | Produce a formatted markdown report through one of three backends — per-clip VLM, delegating to `vss-summarize-video` when LVS is ready or the clip is 120 seconds or longer (Mode A), incident-range via `vss-query-analytics` (Mode B), or SOP compliance via the SOP tools (Mode C). Never via the VSS agent's `/generate`. |
@@ -171,7 +171,7 @@ repository organisation only and never appears in the installed path or in the
 
 | Skill | Layer | Description |
 |---|---|---|
-| [vss-generate-video-calibration](tools/vss-generate-video-calibration/SKILL.md) | middleware | Run AutoMagicCalib (AMC) camera calibration on local MP4s, RTSP streams, or the bundled sample dataset; deploy the `vss-auto-calibration` microservice when needed. Usually reached automatically as a prerequisite of 3D tracking. |
+| [vss-generate-video-calibration](tools/vss-generate-video-calibration/SKILL.md) | middleware | Run or tune AutoMagicCalib (AMC) camera calibration on local MP4s, RTSP streams, or the bundled sample dataset; deploy the `vss-auto-calibration` microservice when needed. Usually reached automatically as a prerequisite of 3D tracking. |
 
 ### `benchmarking/` — measure a deployment
 

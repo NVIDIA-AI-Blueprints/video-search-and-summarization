@@ -34,10 +34,15 @@ Two behaviours differ from the original build-only alias mover:
    an ``upstream_digest`` instead — their content does not come from repo
    source) have nothing repo-side to compare and pass the gate unverified.
 
+Retag inputs use the recorded immutable digest whenever available. Unchanged
+entries without one resolve their source-tree tag once per invocation and use
+that digest for every alias.
+
 The gate fails **closed**: a mismatch raises rather than publishing a tag that
 would misrepresent provenance. An incomplete tag set is visible and recoverable;
 a wrong one is neither.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -73,16 +78,10 @@ class AliasUpdate:
 
 
 def _retaggable(image: dict) -> bool:
-    """True when the entry carries enough evidence to retag it in GHCR.
+    """Select GHCR entries, including unchanged images without a digest.
 
-    Selection is on evidence, not strategy: a ``ghcr.io/`` repository plus
-    *some* resolvable source reference. A digest is preferred, but a tag alone
-    is enough — ``imagetools create`` resolves either.
-
-    Entries with a null digest are the normal case on a no-change commit: every
-    image comes back ``reuse-pinned`` at ``develop-latest`` with no digest,
-    because nothing was built to produce one. Excluding those is what left the
-    tag set with a hole at exactly the commits where build avoidance worked.
+    Recorded digests are used directly. Digestless entries resolve a source-tree
+    tag once before publication, preserving coverage on no-change commits.
     """
     repository = str(image.get("image") or "")
     return repository.startswith("ghcr.io/") and bool(image.get("tag"))
@@ -109,26 +108,23 @@ def alias_plan(
         name = str(image.get("name") or "")
         if not tag:
             raise ValueError(f"{name}: incomplete immutable coordinate")
-        # tree-<sha> is the only source. It is content-addressed, so it is by
-        # definition the image built from this commit's source for this
-        # component -- immutable, branch-independent, and identical to what a
-        # fresh build would produce. Every build publishes it alongside the
-        # candidate tag (#1385), so a changed image always has one: the reuse
-        # path fails open to a rebuild, which republishes it.
-        #
-        # No fallback. develop-latest is a moving alias on one branch, right
-        # only by accident; the recorded digest is redundant with the content
-        # tag when both exist. A missing content tag means an unchanged image
-        # whose tree predates the content-tag mechanism -- rare, self-healing
-        # on its next source change, and better surfaced as a failed run than
-        # papered over with a reference that may not describe this commit.
-        content_tag = (tree_sources or {}).get(name)
-        if not content_tag:
-            raise ValueError(
-                f"{name}: no content tag for this commit's source tree; "
-                "cannot retag without an immutable source"
-            )
-        source = f"{repository}:{content_tag}"
+        # A source-tree tag can be republished by a concurrent build with a
+        # different manifest digest (for example, provenance differs). Preserve
+        # the exact image recorded by this run instead of resolving that tag.
+        if digest:
+            if not DIGEST_RE.fullmatch(digest):
+                raise ValueError(f"{name}: malformed release-set digest {digest!r}")
+            source = f"{repository}@{digest}"
+        else:
+            # Unchanged entries may not have a recorded digest. Resolve their
+            # source-tree tag once in advance(), then publish by digest too.
+            content_tag = (tree_sources or {}).get(name)
+            if not content_tag:
+                raise ValueError(
+                    f"{name}: no content tag for this commit's source tree; "
+                    "cannot retag without an immutable source"
+                )
+            source = f"{repository}:{content_tag}"
         target_tag = f"{alias}{image.get('tag_suffix') or ''}"
         if not ALIAS_RE.fullmatch(target_tag):
             raise ValueError(f"{name}: invalid variant alias {target_tag!r}")
@@ -165,14 +161,9 @@ def tree_sources(
 ) -> dict[str, str]:
     """``{image name: tree-<tree_sha>}`` for entries built from repo source.
 
-    The content tag is the *correct* source for an image that was not rebuilt at
-    this commit: it is content-addressed, so ``tree-<sha>`` is by definition the
-    image built from this commit's source for that component. Every build
-    publishes it alongside the candidate tag.
-
-    This is strictly better than falling back to ``develop-latest``, which is a
-    moving alias on a single branch -- right only by accident when nothing
-    changed, and wrong outright on a PR branch whose base has been overtaken.
+    Used only when an entry has no recorded digest. Each tag is resolved to a
+    digest before publishing any alias; builds may republish a source-tree tag
+    with different provenance. Never fall back to a moving branch alias.
     """
     sources: dict[str, str] = {}
     for image in release_set.get("images", []):
@@ -263,32 +254,37 @@ def created_digest(metadata_file: Path) -> str:
     return digest
 
 
-def advance(update: AliasUpdate, runner: Runner = command_runner) -> None:
-    if update.digest:
-        # Verify the SOURCE (content tag) before creating the alias so that we
-        # compare a stable, already-published manifest rather than the newly
-        # created target.  GHCR's eventual consistency means that inspecting a
-        # tag immediately after writing it can still return the old manifest,
-        # which produces a spurious mismatch.  The content tag was published by
-        # the build job and is stable; if its digest matches the release-set the
-        # alias will be correct by construction -- imagetools create copies the
-        # manifest pointer exactly.
+def advance(
+    update: AliasUpdate,
+    runner: Runner = command_runner,
+    resolved_sources: dict[str, str] | None = None,
+) -> None:
+    # Reuse a digest lookup across aliases so a concurrent tag publication
+    # cannot make this invocation publish two different images for one entry.
+    resolved_sources = resolved_sources if resolved_sources is not None else {}
+    source = resolved_sources.get(update.source, update.source)
+    if not update.digest and update.source not in resolved_sources:
         observed = runner(
             [
                 "docker",
                 "buildx",
                 "imagetools",
                 "inspect",
-                update.source,
+                source,
                 "--format",
                 "{{json .Manifest}}",
             ]
         )
-        source_digest = str(json.loads(observed).get("digest") or "")
-        if source_digest != update.digest:
+        digest = str(json.loads(observed).get("digest") or "")
+        if not DIGEST_RE.fullmatch(digest):
             raise RuntimeError(
-                f"{update.name}: content tag digest {source_digest!r} != release-set {update.digest!r}"
+                f"{update.name}: source tag resolved to invalid digest {digest!r}"
             )
+        # Pin the lookup before the write: a concurrent publisher must not
+        # change which manifest is used between inspect and create.
+        repository = source.rsplit(":", 1)[0]
+        source = f"{repository}@{digest}"
+        resolved_sources[update.source] = source
 
     # The created digest comes from the buildx metadata file, never from
     # inspecting the fresh target tag: GHCR reads are eventually consistent
@@ -306,15 +302,13 @@ def advance(update: AliasUpdate, runner: Runner = command_runner) -> None:
                 str(metadata_file),
                 "--tag",
                 update.target,
-                update.source,
+                source,
             ]
         )
         digest = created_digest(metadata_file)
 
-    # No comparison against the release-set digest here: when the source is a
-    # single-platform manifest, imagetools create wraps it in a fresh index,
-    # so the created digest legitimately differs from the source manifest
-    # digest. Correctness is asserted before the write, on the stable source.
+    # A single-platform manifest may be wrapped in a new index by create.
+    # Report its actual digest; the input was pinned before the write.
     print(f"[ghcr-alias] {update.name}: {update.target} -> {digest}")
 
 
@@ -348,11 +342,12 @@ def main() -> int:
     for name, tag in sorted(content.items()):
         print(f"[ghcr-alias] {name}: content source {tag}")
 
+    resolved_sources: dict[str, str] = {}
     for alias in aliases:
         for update in alias_plan(release_set, alias, content):
             print(f"[ghcr-alias] {update.source} -> {update.target}")
             if not args.dry_run:
-                advance(update)
+                advance(update, resolved_sources=resolved_sources)
     return 0
 
 

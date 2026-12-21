@@ -60,7 +60,7 @@ These Release Notes describe the key features, software enhancements and improve
   where it is until you move it under `alert_agent.event_filters`, and
   `VSS_BASE_URL`, `vss_agent`, and `vss_params` are ignored rather than
   rejected. The settings are listed one by one under Upgrading from 3.2.x in
-  the [Alerts Microservice](/vss/system-components/analytics-microservices/alerts-microservice)
+  the [Alerts Microservice](/system-components/analytics-microservices/alerts-microservice)
   guide.
 </Tab>
 <Tab title="Warehouse Operations">
@@ -86,12 +86,13 @@ These Release Notes describe the key features, software enhancements and improve
     - Added `behaviorEmitOnce` to emit a final behavior when a track ends, with per-sensor event-time handling, behavior holdback, and shutdown flushing. Real-time emission remains the default, and `isComplete` identifies completed behaviors.
     - Added configurable ROI ENTRY / EXIT detection based on bounding-box overlap.
 
+  - Auto Calibration: Added support for image-mode calibration
   - Video IO & Storage (VIOS): Added DASH live-stream playback as an alternative to WebRTC.
   - MV3DT: Integrated ReID embeddings with Kafka and Elasticsearch ingestion support.
 
 - Models - Core AI models for perception and analytics:
 
-  - [Sparse4D - 3D Warehouse Models v2.3 and v3.0](/vss/system-components/models/sparse4d-3d-multi-camera) - Updated models for synthetic and real-world Warehouse datasets, respectively. `DATASET_TYPE` selects the matching model, anchor, labels, and TensorRT engine configuration.
+  - [Sparse4D - 3D Warehouse Models v2.3 and v3.0](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/model-finetuning/sparse-4-d) - Updated models for synthetic and real-world Warehouse datasets, respectively. `DATASET_TYPE` selects the matching model, anchor, labels, and TensorRT engine configuration.
   - Perception models are now downloaded from the NGC TAO registry during deployment instead of being bundled in the Warehouse app-data archive.
 
 #### Improvements
@@ -139,9 +140,66 @@ These Release Notes describe the key features, software enhancements and improve
   - Fixed incorrect 3D bounding-box overlays caused by projecting boxes behind the camera.
   - Fixed missing overlays in downloaded recordings when Elasticsearch throttles metadata requests.
 
-See [Warehouse Known Limitations](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/operations-monitoring-troubleshooting-faq-known-limitations/known-limitations) for current warehouse profile constraints and workarounds.
+See [Warehouse Known Limitations](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/operations-monitoring-troubleshooting-faq-known-limitations/known-limitations) for current warehouse profile constraints and workarounds.
 </Tab>
 </Tabs>
+
+### Known Issues and Limitations
+
+- **Video Management does not refresh after adding an RTSP stream through
+  chat:** In the Search profile, a stream added through the VSS UI chat
+  sidebar may not appear in Video Management until the browser tab is
+  refreshed. Workaround: after the agent confirms that the stream was added,
+  refresh the browser tab to update the stream list.
+- **RTSP searches return no results for queries without visual
+  attributes:** In the Search profile, in-stack VSS Agent query
+  decomposition applies a 2025-01-01 time window to queries that describe
+  an action or event but no visual attributes such as clothing or color,
+  for example `show person climbing ladder`. The window excludes the
+  stream's recordings, so the search returns no results even when matching
+  footage exists. Queries that include visual descriptors and searches
+  over uploaded videos are unaffected, as are the `vss` CLI and the
+  `vss-search-archive` skill.
+- **Attribute-only searches scoped to an uploaded video return no
+  results:** In the Search profile, the VSS Agent returns no results when a
+  query describes visual attributes but no action and names an uploaded video
+  as the video source, such as
+  `show person with green jacket in video source warehouse_sample`. Queries
+  without a video source, fusion searches that combine an action with visual
+  attributes, and searches over RTSP streams are unaffected, as are the `vss`
+  CLI and the `vss-search-archive` skill. Workaround: omit the video source
+  from the query.
+- **Human-in-the-Loop (HITL) dialog content is clipped when zoomed in:**
+  The in-stack VSS Agent's HITL dialog may not resize to fit the available
+  viewport when browser zoom is increased, leaving content clipped or
+  truncated. Suggested workaround: reduce browser zoom until the full dialog
+  is visible.
+- **Empty structured-event results during file summarization:** CA-RAG may
+  fail to parse RT-VLM output that does not match the expected event schema,
+  leaving empty event results even when captions are generated and stored
+  and the summarize API reports success.
+- **Live RTSP caption gaps under overload:** When RT-VLM inference cannot
+  keep up with incoming video chunks, including at high stream concurrency,
+  the bounded decoder-to-VLM queues drop decoded chunks to limit queued-frame
+  memory growth. Affected chunks may produce empty captions while the live
+  HTTP/SSE request remains active; logs report
+  `Live decoder backlog exceeded the bounded decoder-to-VLM transport`.
+  Separately, the GPU-memory admission guard may reject new live-stream
+  requests with HTTP 503 `ServerBusy` when free GPU memory falls below its
+  configured threshold. Reduce concurrent streams or the inference workload
+  to match the platform's sustainable throughput; increasing queue capacity
+  does not resolve sustained overload.
+- **Live RTSP backend OOM on Jetson AGX Orin:** Prolonged concurrent live
+  captioning with Cosmos Reason 3 Edge has also encountered a backend
+  out-of-memory termination during burst requests, followed by HTTP 503
+  `ServiceUnavailable`. Bounded decoder queues do not cap total service
+  memory or guarantee protection against backend OOM. Reduce concurrency
+  and restart the service if the backend has terminated.
+- **Memory pressure under concurrent summarization on DGX Spark and Jetson
+  Thor:** RT-VLM memory usage with Cosmos Reason 3 Super NVFP4 varies with
+  request concurrency. Concurrent file-summarization workloads may exceed
+  available system memory, causing stalls, RT-VLM service termination, and
+  HTTP 503 errors.
 
 ## VSS 3.2.1
 
@@ -165,8 +223,8 @@ documents the developer profiles.
 ### Key Features and Enhancements
 
 - **Source code released** for all microservices and agent workflows on GitHub.
-- **Agent Skills** ([Agent Skills](/vss/vision-agent/agent-skills)) (*Early Access*) are now available for agent-driven deployment
-  and operations with support for [multiple agent harnesses](/vss/vision-agent/agent-harnesses). Skills are provided for:
+- **Agent Skills** ([Agent Skills](/vision-agent/agent-skills)) (*Early Access*) are now available for agent-driven deployment
+  and operations with support for [multiple agent harnesses](/vision-agent/agent-harnesses). Skills are provided for:
 
   - Profile deployment.
   - Agent workflow use cases such as video summarization, search, and report generation.
@@ -178,9 +236,9 @@ documents the developer profiles.
 - Added a Real-time Computer Vision 3D (RT-CV-3D) microservice with support for **MV3DT-based 3D multi-camera detection and tracking**, and integrated it into a new Warehouse Blueprint application.
 - Added the **Automatic Calibration** microservice for automated camera position and orientation calibration.
 - **NemoClaw + VSS** (*Early Access*): The `deploy_nemoclaw_vss.ipynb` notebook for deploying and
-  operating VSS from the [NemoClaw](/vss/vision-agent/agent-harnesses/nemoclaw) / OpenClaw chat UI, bundled with the
-  VSS OpenClaw plugin, VSS [Agent Skills](/vss/vision-agent/agent-skills), a VSS policy preset, and
-  the host-side [VSS Orchestrator MCP server](/vss/vision-agent/agent-harnesses/nemoclaw/vss-orchestrator-mcp).
+  operating VSS from the [NemoClaw](/vision-agent/agent-harnesses/nemo-claw) / OpenClaw chat UI, bundled with the
+  VSS OpenClaw plugin, VSS [Agent Skills](/vision-agent/agent-skills), a VSS policy preset, and
+  the host-side [VSS Orchestrator MCP server](/vision-agent/agent-harnesses/nemo-claw/vss-orchestrator-mcp).
 
 ### Agent Workflows
 
@@ -302,10 +360,10 @@ documents the developer profiles.
 - Added top-view image visualization on Thor and Spark platforms, and improved 3D bounding-box visualization by using individual camera timestamps when present.
 - Models - Core AI models for perception and analytics:
 
-  - [RT-DETR - 2D Warehouse Model v1.0.2](/vss/system-components/models/rt-detr-2d-warehouse-detection) - Model for 2D Single-Camera Object Detection.
-  - [Sparse4D - 3D Warehouse Model v2.2](/vss/system-components/models/sparse4d-3d-multi-camera) - Model for 3D Multi-Camera Object Detection and Tracking.
+  - [RT-DETR - 2D Warehouse Model v1.0.2](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/model-finetuning/rt-detr) - Model for 2D Single-Camera Object Detection.
+  - [Sparse4D - 3D Warehouse Model v2.2](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/model-finetuning/sparse-4-d) - Model for 3D Multi-Camera Object Detection and Tracking.
 
-See [Warehouse Known Limitations](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/operations-monitoring-troubleshooting-faq-known-limitations/known-limitations) for current warehouse profile constraints and workarounds.
+See [Warehouse Known Limitations](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/operations-monitoring-troubleshooting-faq-known-limitations/known-limitations) for current warehouse profile constraints and workarounds.
 </Tab>
 </Tabs>
 
@@ -637,7 +695,7 @@ single tag serves `linux/amd64` (x86_64) and `linux/arm64`
 * Added RTSP stream recording and injection using VIOS for input.
 * Added support for global tripwires and ROIs for the 3D use case, including Global ROIs and TWs under the Parameters tab.
 
-* Updated the AMC pipeline to use Model Runner for lens distortion estimation and video rectification.
+* Updated the Auto Calibration pipeline to use Model Runner for lens distortion estimation and video rectification.
 * Integrated Model Runner to improve focal length estimation using models.
 * Added VGGT auto frame selection.
 * Added image coordinate calibration file export. Users can download ROIs and TWs in pixel format under the Parameters tab by clicking `Export image-mode JSON`.
@@ -655,7 +713,7 @@ single tag serves `linux/amd64` (x86_64) and `linux/arm64`
   (BEV) outputs across cameras with overlapping fields of view. It
   ships as two container images, `vss-rt-cv` (Perception) and
   `vss-rt-cv-mv3dt-bev-fusion` (BEV Fusion). See
-  [Object Detection and Tracking](/vss/system-components/vision-microservices/object-detection-and-tracking).
+  [Object Detection and Tracking](/system-components/vision-microservices/object-detection-and-tracking).
 * **Shared RTVI-CV REST API surface** — built on the same RTVI-CV
   codebase as the RT-CV microservice, the Perception microservice
   exposes the same core REST API for stream management (dynamic
@@ -664,11 +722,11 @@ single tag serves `linux/amd64` (x86_64) and `linux/arm64`
   monitoring.
 * **Docker Compose deployment** — RT-CV-3D is released with a
   Docker Compose deployment and its source code, deployed through
-  the [Warehouse Blueprint MV3DT profile](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv3dt-vision-ai-profile).
+  the [Warehouse Blueprint MV3DT profile](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv-3-dt-vision-ai-profile).
 * **Agent Skills added** — new VSS Agent Skills let a coding agent
   deploy and operate the RT-CV-3D perception and tracking stack
   end to end, and generate the camera calibration it needs. See the
-  [Agent Skills walkthrough](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv3dt-vision-ai-profile#agent-skills-walkthrough).
+  [Agent Skills walkthrough](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv-3-dt-vision-ai-profile#agent-skills-walkthrough).
 
 * [RT-DETR](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/tao/models/rtdetr_2d_warehouse?version=deployable_rn50_v1.0.2):
   Real-Time Detection Transformer object detection model optimized
@@ -678,7 +736,7 @@ single tag serves `linux/amd64` (x86_64) and `linux/arm64`
 
 * Standalone launch of the RT-CV-3D microservice is not yet
   supported. Deploy RT-CV-3D through the Warehouse Blueprint MV3DT
-  profile or the [Agent Skills](/vss/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv3dt-vision-ai-profile#agent-skills-walkthrough).
+  profile or the [Agent Skills](/vision-agent/agent-workflows/industry-specific-examples/warehouse-operations-blueprint/development-workflow/deployment-customization/mv-3-dt-vision-ai-profile#agent-skills-walkthrough).
   Standalone launch will be supported in a future release.
 * A Helm chart is not yet available. Helm support will be added in
   a future release.
@@ -754,13 +812,13 @@ These are the VSS 3.0.0 Release Notes. This is an early access release including
 
 - Refactored video summarization workflow into the Video Summarization microservice.
 - Introduced Video IO and Storage (VIOS) microservices, to manage video (stored and streamed), recording, and playback.
-- Introduced Behavior Analytics microservice, to setup heuristics for event creation based on computer vision metadata.
+- Introduced Behavior Analytics microservice, to set up heuristics for event creation based on computer vision metadata.
 - Introduced calibration microservices, to calibrate the camera position and orientation for 3D and multi-view applications.
 - Integrated a new API Gateway / MCP (Model Context Protocol) server to route requests to the appropriate microservices.
 
 <Card
   title="Next: VSS 2.X Release Notes"
-  href="/vss/release-notes/vss-2-x-release-notes"
+  href="/release-notes/vss-2-x-release-notes"
 >
   View release notes for VSS 2.x releases.
 </Card>

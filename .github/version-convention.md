@@ -45,6 +45,7 @@ immutable release tree disagreeing with its own tag forever, which is worse.
 |---|---|---|
 | `vX.Y.Z` | a release | maintainers, manually, **after** stamping (below) |
 | `vX.Y.ZrcN` (also `aN`, `bN`) | develop now targets X.Y.Z; annotated, on develop | maintainers, once per line, when the line starts |
+| `docs-vX.Y.Z-N` | a docs refresh of release X.Y.Z, on its release branch (`docs/README.md`) | the product team, when the refreshed docs are validated; not a version input |
 | `nightly-*`, `dev-*`, `pr*`, anything else | bookmarks for other jobs | not a version input; **invisible to every rule here** |
 
 Everything derives from `git describe --tags --match 'v[0-9]*'`: the nearest
@@ -238,12 +239,24 @@ revision — see `skills/vss-build-vision-ai/references/agent-harness.md`.
 
 ## Docs
 
-`publish-fern-docs.yml` derives `VSS_DOCS_GIT_REF` / `VSS_DOCS_IMAGE_TAG` /
-`VSS_DOCS_SBSA_IMAGE_TAG` from the release that triggered it (`v3.3.0` →
-`v3.3.0` / `3.3.0` / `3.3.0-sbsa`); a manual run may name a tag; a pre-release
-tag is refused because no image is published under it. PR previews and staging
-are develop and stay `develop` / `develop-latest`. These are checkout refs and
-registry tags, not package versions — the rc marker never appears in docs.
+The docs site carries one version per release tag plus Dev, all listed in
+`fern/docs.yml` on develop (`ref: vX.Y.Z` per release, newest first; Dev is the
+checkout). `.github/scripts/build_fern_site.py` stamps the
+`${VSS_DOCS_GIT_REF:-…}` / `${VSS_DOCS_IMAGE_TAG:-…}` /
+`${VSS_DOCS_SBSA_IMAGE_TAG:-…}` markers per version just before every Fern
+build, from git alone: a release tag `v3.3.0` renders `v3.3.0` / `3.3.0` /
+`3.3.0-sbsa`, Dev renders `develop` / `develop-latest` / `develop-latest-sbsa`,
+and a `release/X.Y.Z` preview renders the values X.Y.Z will ship. Nothing is
+stamped into the committed docs, so docs need no stamp PR. Only bare `vX.Y.Z`
+tags become docs versions; pre-releases name no published image and are
+skipped. These are checkout refs and registry tags, not package versions — the
+rc marker never appears in docs. See `docs/README.md`.
+
+Separately, a `nightly-*` tag push runs `preview-nightly-docs.yml`, producing
+a named preview with the nightly checkout as its default version. Its docs
+values are `nightly-*` / `nightly-*` / `nightly-*-sbsa`, using the image aliases
+published by the nightly pipeline. Nightlies remain outside the package-version
+rules and production docs version list.
 
 ## What is deliberately out of scope
 
@@ -261,7 +274,7 @@ registry tags, not package versions — the rc marker never appears in docs.
   the GitLab promotion, derived from commits and trees, not from the version.
 - Version-shaped image *coordinates* that stay hand-pinned because the images
   are built elsewhere: `vssAgentVersion: "3.3.0-65576357eb80"` (NGC staging
-  tag), `VSS_AUTO_CALIBRATION_TAG=3.3.0-6`, `VSS_REID_EMBED_TAG=3.3.0-26.09.2`.
+  tag), `VSS_AUTO_CALIBRATION_TAG=3.3.0-7`.
 - The NGC release image tag format assumed by the docs publish (`X.Y.Z`,
   `X.Y.Z-sbsa`) was inferred from `containers.env` conventions when this was
   written; confirm against the promotion pipeline before the first release

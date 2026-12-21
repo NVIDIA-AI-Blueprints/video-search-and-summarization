@@ -12,6 +12,8 @@ repository inventory.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -377,31 +379,60 @@ class ReuseEntriesTest(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(
-                tmp, {"a/compose.yml": AGENT_COMPOSE}, [AGENT_ENTRY, harness],
-                roots=["ghcr.io/nvidia-ai-blueprints/vss", "nvcr.io/nvstaging/vss-core"],
+                tmp,
+                {"a/compose.yml": AGENT_COMPOSE},
+                [AGENT_ENTRY, harness],
+                roots=[
+                    "ghcr.io/nvidia-ai-blueprints/vss",
+                    "nvcr.io/nvstaging/vss-core",
+                ],
             )
             inventory = rs.load_inventory(root)
             entries, problems = rs.reuse_entries(
-                root, inventory, {"vss-agent"}, tree_reader=lambda _root, _path: TREE_SHA)
+                root,
+                inventory,
+                {"vss-agent"},
+                tree_reader=lambda _root, _path: TREE_SHA,
+            )
         self.assertEqual(problems, [])
         (entry,) = entries
         self.assertEqual(entry["name"], "vss-harness-hermes")
         self.assertEqual(entry["strategy"], "reuse-pinned")
-        self.assertEqual(entry["image"], "ghcr.io/nvidia-ai-blueprints/vss/vss-harness-hermes")
+        self.assertEqual(
+            entry["image"], "ghcr.io/nvidia-ai-blueprints/vss/vss-harness-hermes"
+        )
         self.assertEqual(entry["tag"], f"tree-{TREE_SHA}")
         self.assertEqual(entry["tag_suffix"], "")
 
-    def test_an_image_that_merely_omits_compose_names_is_not_treated_as_non_compose(self):
+    def test_an_image_that_merely_omits_compose_names_is_not_treated_as_non_compose(
+        self,
+    ):
         """Omitting the key means 'my compose name is my own name'; only an
         explicit empty list opts an image out of needing a compose coordinate."""
-        omitted = {"name": "vss-thing", "strategy": "build", "ghcr_build": True,
-                   "source_path": "services/thing", "platforms": ["linux/amd64"]}
+        omitted = {
+            "name": "vss-thing",
+            "strategy": "build",
+            "ghcr_build": True,
+            "source_path": "services/thing",
+            "platforms": ["linux/amd64"],
+        }
         with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, {"a/compose.yml": AGENT_COMPOSE}, [AGENT_ENTRY, omitted],
-                             roots=["ghcr.io/nvidia-ai-blueprints/vss", "nvcr.io/nvstaging/vss-core"])
+            root = make_repo(
+                tmp,
+                {"a/compose.yml": AGENT_COMPOSE},
+                [AGENT_ENTRY, omitted],
+                roots=[
+                    "ghcr.io/nvidia-ai-blueprints/vss",
+                    "nvcr.io/nvstaging/vss-core",
+                ],
+            )
             inventory = rs.load_inventory(root)
             entries, problems = rs.reuse_entries(
-                root, inventory, {"vss-agent"}, tree_reader=lambda _root, _path: TREE_SHA)
+                root,
+                inventory,
+                {"vss-agent"},
+                tree_reader=lambda _root, _path: TREE_SHA,
+            )
         self.assertEqual(entries, [])
         self.assertEqual(len(problems), 1)
         self.assertIn("no resolvable compose coordinate", problems[0])
@@ -424,7 +455,9 @@ class ReuseEntriesTest(unittest.TestCase):
 
 
 class AssembleAndValidateTest(unittest.TestCase):
-    def assemble(self, root: Path, fragments_dir: Path | None) -> tuple[int, Path]:
+    def assemble(
+        self, root: Path, fragments_dir: Path | None, required=None
+    ) -> tuple[int, Path]:
         out = root / "release-set.json"
         args = type(
             "Args",
@@ -432,6 +465,9 @@ class AssembleAndValidateTest(unittest.TestCase):
             {
                 "repo_root": root,
                 "fragments": fragments_dir,
+                "required_build_matrix": required
+                if required is not None
+                else {"include": []},
                 "repository": "org/repo",
                 "commit": COMMIT_SHA,
                 "ref": "develop",
@@ -480,6 +516,80 @@ class AssembleAndValidateTest(unittest.TestCase):
             )  # external-pin excluded
             self.assertEqual(names["vss-agent"]["strategy"], "build")
             self.assertEqual(names["vss-configurator"]["strategy"], "reuse-pinned")
+
+    def test_required_fragment_cannot_silently_reuse_a_pinned_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_full_repo(tmp)
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error):
+                code, out = self.assemble(
+                    root,
+                    root / "missing-fragments",
+                    {"include": [{"name": "vss-agent"}]},
+                )
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+            self.assertIn(
+                "missing required build fragments: vss-agent", error.getvalue()
+            )
+
+    def test_all_selected_fragments_present_allows_unchanged_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_full_repo(tmp)
+            fragments = self.write_agent_fragment(root)
+            code, out = self.assemble(
+                root, fragments, {"include": [{"name": "vss-agent"}]}
+            )
+            self.assertEqual(code, 0)
+            entries = {x["name"]: x for x in json.loads(out.read_text())["images"]}
+            self.assertEqual(entries["vss-configurator"]["strategy"], "reuse-pinned")
+
+    def test_missing_one_of_multiple_selected_fragments_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_full_repo(tmp)
+            path = root / rs.INVENTORY_FILE
+            inventory = json.loads(path.read_text())
+            inventory["images"].append(dict(AGENT_ENTRY, name="vss-behavior-analytics"))
+            path.write_text(json.dumps(inventory))
+            fragments = self.write_agent_fragment(root)
+            code, out = self.assemble(
+                root,
+                fragments,
+                {
+                    "include": [
+                        {"name": "vss-agent"},
+                        {"name": "vss-behavior-analytics"},
+                    ]
+                },
+            )
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+
+    def test_empty_build_plan_preserves_no_change_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_full_repo(tmp)
+            code, out = self.assemble(root, None, {"include": []})
+            self.assertEqual(code, 0)
+            self.assertTrue(
+                all(
+                    x["strategy"] == "reuse-pinned"
+                    for x in json.loads(out.read_text())["images"]
+                )
+            )
+
+    def test_malformed_or_unknown_required_builds_fail_closed(self):
+        for matrix in (
+            {},
+            [],
+            {"include": ["vss-agent"]},
+            {"include": [{"name": "unknown"}]},
+            {"include": [{"name": "vss-configurator"}]},
+        ):
+            with self.subTest(matrix=matrix), tempfile.TemporaryDirectory() as tmp:
+                root = self.make_full_repo(tmp)
+                code, out = self.assemble(root, None, matrix)
+                self.assertEqual(code, 1)
+                self.assertFalse(out.exists())
 
     def test_release_set_id_is_deterministic_and_tamper_evident(self):
         with tempfile.TemporaryDirectory() as tmp:

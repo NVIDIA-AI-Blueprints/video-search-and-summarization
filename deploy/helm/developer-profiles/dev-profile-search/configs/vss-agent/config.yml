@@ -18,7 +18,7 @@ general:
   front_end:
     _type: vss_fastapi
     object_store: ${VSS_AGENT_OBJECT_STORE_TYPE}
-    runner_class: vss_agents.api.custom_fastapi_worker.CustomFastApiFrontEndWorker
+    runner_class: search_prompt_policy.SearchPromptWorker
     streaming_ingest:
       vst_internal_url: ${VST_INTERNAL_URL}
       vst_external_url: ${VST_EXTERNAL_URL}
@@ -159,14 +159,14 @@ llms:
     _type: nim
     model_name: ${LLM_NAME}
     base_url: ${LLM_BASE_URL}/v1
-    max_tokens: 4096
+    max_tokens: 32768
     temperature: 0.0
 
   openai_llm:
     _type: openai
     model_name: ${LLM_NAME}
     base_url: ${LLM_BASE_URL}/v1
-    max_tokens: 4096
+    max_tokens: 32768
     temperature: 0.0
 
   # --- VLM profiles (selected by VLM_MODEL_TYPE) ---

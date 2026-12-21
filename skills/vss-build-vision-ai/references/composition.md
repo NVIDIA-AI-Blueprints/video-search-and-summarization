@@ -108,6 +108,12 @@ variant you selected, not to the one its Foundation shipped. Owner contracts
 state which owners are singletons, what output each fixes, and which consumer
 keys track it; read them before merging configs.
 
+The dev Alerts real-time separate-streaming-NIM option reuses its checked-in
+overlay and its existing `rtvi-vlm` profile gate; its two new services do not
+introduce new profile keys. Follow
+[`profiles/alerts-streaming.md`](profiles/alerts-streaming.md) for this scoped
+configuration delta and its inference-choice intake.
+
 Service activation alone is never a Compose-definition change.
 
 ## UI configuration
@@ -217,6 +223,11 @@ For example:
   `SDR_CONTROLLER_CONFIG_PATH`, and any selected profile-specific config paths;
 - changing `HOST_IP` also requires the effective `EXTERNAL_IP`,
   `VSS_PUBLIC_HOST`, public VIOS/Agent URLs, and selected UI/API endpoints.
+- choosing Alerts `MODE=2d_vlm` requires the mode-selected Manage Alerts UI
+  flags from [`profiles/alerts.md`](profiles/alerts.md#mode-selected-manage-alerts-editors):
+  real-time alerts enabled and CV verification disabled. The Compose defaults
+  enable both editors; setting `ALERT_AGENT_ALWAYS_ON=true` alone does not
+  change them.
 
 Find the exact closure by following variable references in the selected
 Foundation's `.env` and `overrides.env`; do not assume a later primitive
@@ -241,7 +252,11 @@ include:
 ```
 
 The ordered `path` list merges the patch into the included root model before
-including it in the build. Use Docker Compose 2.20.3 or newer.
+including it in the build. For the dev Alerts separate streaming NIM, append
+`../../deploy/docker/developer-profiles/dev-profile-alerts/compose.streaming-nim.yml`
+to that same list before build-local patches. Reuse that source overlay rather
+than copying it; generate only the selected rule payload under `patches/` as
+specified in `profiles/alerts-streaming.md`. Use Docker Compose 2.20.3 or newer.
 
 Create a `.yml` patch under `patches/` only when:
 
