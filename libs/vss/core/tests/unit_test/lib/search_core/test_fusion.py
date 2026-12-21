@@ -104,6 +104,24 @@ def test_build_candidates_screenshot_prefers_attribute():
     assert candidates[0].screenshot_url == "attr_shot"
 
 
+def test_build_candidates_screenshot_uses_best_scoring_attribute():
+    attrs = [
+        _attr_result(object_id="1", behavior_score=0.4, screenshot_url="first_shot"),
+        _attr_result(object_id="2", frame_score=0.9, behavior_score=0.2, screenshot_url="best_shot"),
+    ]
+    candidates = _fusion.build_fusion_candidates([(_embed_result(), attrs)], attribute_count=2)
+    assert candidates[0].screenshot_url == "best_shot"
+
+
+def test_build_candidates_screenshot_skips_stronger_attribute_without_url():
+    attrs = [
+        _attr_result(object_id="1", behavior_score=0.9),
+        _attr_result(object_id="2", behavior_score=0.4, screenshot_url="available_shot"),
+    ]
+    candidates = _fusion.build_fusion_candidates([(_embed_result(), attrs)], attribute_count=2)
+    assert candidates[0].screenshot_url == "available_shot"
+
+
 def test_build_candidates_empty_attribute_payload():
     candidates = _fusion.build_fusion_candidates([(_embed_result(similarity=0.7), None)], attribute_count=2)
     assert candidates[0].normalised_attribute_score == 0.0
@@ -177,7 +195,7 @@ def test_weighted_rrf_union_does_not_collapse_same_provider_chunks() -> None:
     assert fused[1].similarity == pytest.approx(1.0 / 62)
 
 
-def test_fuse_ranked_union_dispatches_weighted_and_equal_rrf() -> None:
+def test_fuse_ranked_union_dispatches_weighted_and_legacy_rrf() -> None:
     shared_embed = _embed_result(video_name="shared", sensor_id="cam1")
     shared_tag = _embed_result(video_name="shared", sensor_id="cam1")
     providers = {"embed": [shared_embed], "tag": [shared_tag]}
@@ -188,15 +206,15 @@ def test_fuse_ranked_union_dispatches_weighted_and_equal_rrf() -> None:
         weights={"embed": 0.25, "tag": 0.75},
         rrf_k=60,
     )
-    equal = _fusion.fuse_ranked_union(
+    assert weighted[0].similarity == pytest.approx(1.0 / 61)
+
+    legacy = _fusion.fuse_ranked_union(
         providers,
         method="rrf",
-        weights={"embed": 0.25, "tag": 0.75},
+        weights={"embed": 0.0, "tag": 99.0},
         rrf_k=60,
     )
-
-    assert weighted[0].similarity == pytest.approx(1.0 / 61)
-    assert equal[0].similarity == pytest.approx(2.0 / 61)
+    assert legacy[0].similarity == pytest.approx(2.0 / 61)
 
 
 @pytest.mark.parametrize("method", ["bogus", "weighted_linear"])

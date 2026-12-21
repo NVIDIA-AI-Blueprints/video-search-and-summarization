@@ -30,6 +30,7 @@ import { AlertsTable } from './components/AlertsTable';
 import { AlertsSidebarControls, ALERTS_VIEW_PANEL_ID } from './components/AlertsSidebarControls';
 import { CreateAlertRulesView, triggerRealtimeAddDraft } from './components/CreateAlertRulesView';
 import { triggerVerificationAddDraft } from './components/CvAlertsVerificationTab';
+import { isSuccessfulAlertRuleMutation } from './utils/alertRuleMutation';
 
 const readSessionState = <T,>(key: string, fallback: T): T => {
   if (typeof window === 'undefined') return fallback;
@@ -88,10 +89,10 @@ const FILTERS_STORAGE_KEY = 'alertsTabActiveFilters';
 
 export const AlertsComponent: React.FC<AlertsComponentProps> = ({
   theme = 'light',
-  onThemeChange,
+  onThemeChange: _onThemeChange,
   isActive = true,
   alertsData,
-  serverRenderTime,
+  serverRenderTime: _serverRenderTime,
   renderControlsInLeftSidebar = false,
   onControlsReady,
   submitChatMessage,
@@ -210,7 +211,7 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
   });
 
   const apiUrl = alertsData?.apiUrl;
-  const vstApiUrl = alertsData?.vstApiUrl;
+  const viosApiUrl = alertsData?.viosApiUrl;
   const alertsApiUrl = alertsData?.alertsApiUrl;
   const defaultMaxResults = alertsData?.maxResults ?? 100;
   const defaultPageSize = alertsData?.pageSize ?? 20;
@@ -274,7 +275,7 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
     canLoadMore,
   } = useAlerts({
     apiUrl,
-    vstApiUrl,
+    viosApiUrl,
     vlmVerified,
     vlmVerdict,
     timeWindow,
@@ -282,13 +283,32 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
     activeFilters,
   });
 
+  const [rulesRefreshVersion, setRulesRefreshVersion] = React.useState(0);
+
   const deliverAgentAnswerRef = React.useRef<(answer: string) => boolean>(() => false);
   deliverAgentAnswerRef.current = (answer: string) => {
     const hasAlertArtifact = extractVssUiArtifacts(answer).some(
       (artifact) => artifact.kind === 'vss.alert.incidents',
     );
-    if (!hasAlertArtifact) return false;
-    refetch({ includeSensorList: true });
+    if (hasAlertArtifact) {
+      refetch({ includeSensorList: true });
+      // A prior rule mutation may have left Manage Alerts selected. Incident
+      // caller-info only selects the Alerts main tab, so switch back to View
+      // Alerts here or the incident link would show rules.
+      setAlertsView('view');
+      return true;
+    }
+    // Rule CRUD has no UI artifact (see agent adapter: do not publish
+    // alert-rule mutation). Returning true still attaches the "See all
+    // results in: Alerts Tab" caller-info link, matching Search.
+    if (!isSuccessfulAlertRuleMutation(answer)) return false;
+    if (manageAlertsEnabled) {
+      setHasOpenedManageAlerts(true);
+      setAlertsView('create');
+      if (enableRealtimeAlerts) {
+        setAlertRulesKind('real-time');
+      }
+    }
     return true;
   };
   const forwardAgentAnswer = React.useCallback(
@@ -304,7 +324,10 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
   React.useEffect(() => {
     if (!registerSidebarChatEventSubscriber) return;
     return registerSidebarChatEventSubscriber((event) => {
-      if (event.type === 'answerComplete') refetch();
+      if (event.type === 'answerComplete') {
+        refetch();
+        setRulesRefreshVersion((version) => version + 1);
+      }
     });
   }, [registerSidebarChatEventSubscriber, refetch]);
 
@@ -317,6 +340,7 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
     prevIsActiveRef.current = isActive;
 
     if (isActive && !wasActive) {
+      setRulesRefreshVersion((version) => version + 1);
       refetch({ includeSensorList: true });
     }
   }, [isActive]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -344,7 +368,7 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
       }),
     [timeWindow, vlmVerified, vlmVerdict, pageSize, activeFilters],
   );
-  const { videoModal, openVideoModalFromAlert, closeVideoModal, loadingAlertId } = useVideoModal(vstApiUrl, { sensorMap, showObjectsBbox: mediaWithObjectsBbox });
+  const { videoModal, openVideoModalFromAlert, closeVideoModal, loadingAlertId } = useVideoModal(viosApiUrl, { sensorMap, showObjectsBbox: mediaWithObjectsBbox });
 
   const handleClearAllFilters = React.useCallback(() => {
     setActiveFilters({
@@ -535,8 +559,9 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
             typeFilter={typeFilter}
             onStreamFilterChange={setStreamFilter}
             onTypeFilterChange={setTypeFilter}
+            refreshVersion={rulesRefreshVersion}
             alertsApiUrl={alertsApiUrl}
-            vstApiUrl={vstApiUrl}
+            viosApiUrl={viosApiUrl}
             enableRealtimeAlerts={enableRealtimeAlerts}
             enableCvAlertsVerification={enableCvAlertsVerification}
           />
@@ -566,7 +591,7 @@ export const AlertsComponent: React.FC<AlertsComponentProps> = ({
           alertReportPromptTemplate={alertReportPromptTemplate}
           vlmVerifiedAlertReportPromptTemplate={vlmVerifiedAlertReportPromptTemplate}
           vlmVerified={vlmVerified}
-          vstApiUrl={vstApiUrl}
+          viosApiUrl={viosApiUrl}
           sensorMap={sensorMap}
           showObjectsBbox={mediaWithObjectsBbox}
           timeFormat={timeFormat}

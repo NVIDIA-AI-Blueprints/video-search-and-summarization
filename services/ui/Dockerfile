@@ -1,3 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 ARG USER_ID=65532
 ARG GROUP_ID=65532
 ARG BUILD_TYPE=prod
@@ -6,7 +21,7 @@ ARG BUILD_TYPE=prod
 # Build the architecture-independent Next.js output once on the native build
 # host. SWC and Turbo are build-only dependencies, so their architecture does
 # not need to match the runtime image.
-FROM --platform=$BUILDPLATFORM node:22.23.2 AS builder
+FROM --platform=$BUILDPLATFORM node:22.23.3 AS builder
 ARG USER_ID
 ARG GROUP_ID
 
@@ -36,7 +51,7 @@ RUN chmod -R 755 apps/nv-metropolis-bp-vss-ui/public && \
 # Next.js traces Sharp into the standalone runtime. Resolve only that small
 # native dependency set for each target architecture while still running npm
 # natively on the build host; this avoids repeating the full UI build in QEMU.
-FROM --platform=$BUILDPLATFORM node:22.23.2 AS target-native-deps
+FROM --platform=$BUILDPLATFORM node:22.23.3 AS target-native-deps
 ARG TARGETARCH
 
 COPY services/ui/package-lock.json /tmp/package-lock.json
@@ -65,10 +80,10 @@ RUN case "${TARGETARCH}" in \
 
 
 # Conditional runner phase
-FROM nvcr.io/nvidia/distroless/node:22-v4.1.4 AS runner-prod
+FROM nvcr.io/nvidia/distroless/node:22-v4.1.6 AS runner-prod
 ARG BUILD_TYPE
 
-FROM nvcr.io/nvidia/distroless/node:22-v4.1.4-dev AS runner-dev
+FROM nvcr.io/nvidia/distroless/node:22-v4.1.6-dev AS runner-dev
 ARG BUILD_TYPE
 
 

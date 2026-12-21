@@ -77,7 +77,7 @@ spec:
         # staging Job writes a marker onto the shared models claim and we wait
         # for it, which also covers a Job that ran in an earlier release.
         - name: wait-for-reid-models
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -102,7 +102,7 @@ spec:
               mountPath: {{ .Values.models.mountPath }}
         {{- end }}
         - name: wait-for-milvus
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -112,7 +112,7 @@ spec:
               echo "Milvus is reachable."
         {{- if eq .Values.streamType "kafka" }}
         - name: wait-for-kafka
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -127,7 +127,7 @@ spec:
               echo "Kafka is ready."
         {{- else }}
         - name: wait-for-redis
-          image: docker.io/library/busybox:1.37.0
+          image: docker.io/library/busybox:1.38.0
           command:
             - sh
             - -c
@@ -138,7 +138,7 @@ spec:
         {{- end }}
       containers:
         - name: reid-embed
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "vss-reid-embed.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
             - name: REID_SERVICE_PORT
@@ -219,7 +219,7 @@ spec:
             # Read-write, matching the Docker mount, which defaults to rw
             # (MOUNT_OPTS in warehouse-mv3dt-app.yml). The service does not only
             # read SigLIP2 from here: on first start it builds a TensorRT engine
-            # and caches it next to the ONNX as siglip_v2_v1.1_fp16.engine. A
+            # and caches it next to the ONNX as siglip_v2_v2.0_fp16.engine. A
             # read-only mount fails that write with EROFS, which kills the
             # secondary embedding generator and leaves /health/ready at 503
             # forever while every other subsystem reports ok.

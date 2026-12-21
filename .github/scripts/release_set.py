@@ -26,6 +26,7 @@ assemble
     Merge fragments into a complete release set: every in-scope inventory
     image is present either from a fragment (freshly built/mirrored) or as an
     explicit ``reuse-pinned`` entry at its current committed coordinate.
+    Images selected by ``--required-build-matrix`` must have build fragments.
     Computes the immutable ``release_set_id`` and validates the result.
 
 validate
@@ -38,7 +39,6 @@ import argparse
 import hashlib
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
@@ -52,6 +52,9 @@ from check_container_tag_source import (  # noqa: E402
     discover_env_files,
     image_name,
     read_env_file,
+    source_path_label,
+    source_paths_of,
+    source_tree_sha,
     strip_quotes,
 )
 from compose_image_golden import load_containers_env, resolve_nested  # noqa: E402
@@ -84,16 +87,13 @@ def inventory_by_compose_name(inventory: dict) -> dict[str, dict]:
 
 
 def git_tree_sha(repo_root: Path, source_path: str) -> str | None:
-    """Return the current commit's tree SHA for ``source_path``."""
-    result = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", f"HEAD:{source_path}"],
-        text=True,
-        capture_output=True,
-    )
-    if result.returncode != 0:
-        return None
-    value = result.stdout.strip()
-    return value if TREE_RE.fullmatch(value) else None
+    """Return the current commit's tree SHA for ``source_path``.
+
+    ``source_path`` is one path or several joined by commas (the inventory's
+    list form as it appears in a release-set entry); the hash definition is
+    ``check_container_tag_source.source_tree_sha``, shared with every gate.
+    """
+    return source_tree_sha(repo_root, "HEAD", source_paths_of(source_path))
 
 
 def first_party_refs(repo_root: Path, inventory: dict) -> list[tuple[str, str]]:
@@ -103,9 +103,7 @@ def first_party_refs(repo_root: Path, inventory: dict) -> list[tuple[str, str]]:
     by_compose_name = inventory_by_compose_name(inventory)
     containers_env_path = repo_root / DEPLOY_DIR / "containers.env"
     base_env = (
-        load_containers_env(containers_env_path)
-        if containers_env_path.exists()
-        else {}
+        load_containers_env(containers_env_path) if containers_env_path.exists() else {}
     )
     env_variants = [base_env]
     env_variants.extend(
@@ -261,7 +259,8 @@ def build_fragment(
         "tag_suffix": entry.get("tag_suffix", ""),
         "digest": digest,
         "platforms": sorted(platforms),
-        "source_path": entry.get("source_path"),
+        "source_path": source_path_label(source_paths_of(entry.get("source_path")))
+        or None,
         "source_tree_sha": source_tree_sha,
         "upstream_digest": upstream_digest,
     }
@@ -361,13 +360,17 @@ def reuse_entries(
         #     the eval harness rather than by any compose file.
         # This is branch-neutral: a PR must never fall back to develop-latest
         # for unchanged content.
-        if not coordinates and (entry.get("tag_suffix") or _is_non_compose_ghcr_build(entry)):
+        if not coordinates and (
+            entry.get("tag_suffix") or _is_non_compose_ghcr_build(entry)
+        ):
             ghcr_roots = [
                 root.rstrip("/")
                 for root in inventory.get("first_party_registry_roots", [])
                 if root.startswith("ghcr.io/")
             ]
-            tree_sha = tree_reader(repo_root, str(entry.get("source_path") or ""))
+            tree_sha = tree_reader(
+                repo_root, source_path_label(source_paths_of(entry.get("source_path")))
+            )
             if len(ghcr_roots) == 1 and tree_sha:
                 repository = entry.get("repository", name)
                 coordinates = [
@@ -398,7 +401,10 @@ def reuse_entries(
                 "tag_suffix": entry.get("tag_suffix", ""),
                 "digest": None,
                 "platforms": sorted(entry.get("platforms", [])),
-                "source_path": entry.get("source_path"),
+                "source_path": source_path_label(
+                    source_paths_of(entry.get("source_path"))
+                )
+                or None,
                 "source_tree_sha": None,
                 "upstream_digest": None,
             }
@@ -459,8 +465,7 @@ def validate_release_set(release_set: dict, inventory: dict) -> list[str]:
             )
         if tag_suffix and tag and not tag.endswith(tag_suffix):
             problems.append(
-                f"{name}: tag {tag!r} does not end in tag_suffix "
-                f"{tag_suffix!r}"
+                f"{name}: tag {tag!r} does not end in tag_suffix {tag_suffix!r}"
             )
         digest = item.get("digest")
         if item.get("strategy") in ("build", "mirror"):
@@ -507,6 +512,31 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         for path in sorted(args.fragments.glob("**/*.json")):
             fragments.append(json.loads(path.read_text()))
     built_names = {fragment["name"] for fragment in fragments}
+
+    # The detector's matrix distinguishes an intentionally unchanged image
+    # from a selected build that failed or never uploaded its fragment.
+    matrix = args.required_build_matrix
+    if not isinstance(matrix, dict) or not isinstance(matrix.get("include"), list):
+        print(
+            "FAIL: required build matrix must contain an include list", file=sys.stderr
+        )
+        return 1
+    known = inventory_by_name(inventory)
+    required: set[str] = set()
+    for entry in matrix["include"]:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or known.get(name, {}).get("strategy") != "build":
+            print(f"FAIL: invalid required build image {name!r}", file=sys.stderr)
+            return 1
+        required.add(name)
+    built = {f["name"] for f in fragments if f.get("strategy") == "build"}
+    missing = sorted(required - built)
+    if missing:
+        print(
+            "FAIL: missing required build fragments: " + ", ".join(missing),
+            file=sys.stderr,
+        )
+        return 1
 
     reused, problems = reuse_entries(repo_root, inventory, built_names)
     if problems:
@@ -567,6 +597,32 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tree_sha(args: argparse.Namespace) -> int:
+    """Print the content hash build-dev-images.yml labels an image with.
+
+    One definition for the whole flow: the build job, the immutability guard,
+    the reuse check, the post-merge retag and the promotion gate all compare
+    against this value, so the workflow asks here instead of spelling
+    ``git rev-parse HEAD:<source_path>`` inline -- which was only right while
+    every image had exactly one source path.
+    """
+    repo_root = args.repo_root.resolve()
+    entry = inventory_by_name(load_inventory(repo_root)).get(args.name)
+    if entry is None:
+        print(f"FAIL: {args.name!r} is not an inventory image", file=sys.stderr)
+        return 1
+    paths = source_paths_of(entry.get("source_path"))
+    tree_sha = source_tree_sha(repo_root, args.commit, paths)
+    if not tree_sha:
+        print(
+            f"FAIL: {args.name}: no tree for {source_path_label(paths)!r} at {args.commit}",
+            file=sys.stderr,
+        )
+        return 1
+    print(tree_sha)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
@@ -591,6 +647,12 @@ def main() -> int:
 
     assemble = sub.add_parser("assemble", help="assemble a complete release set")
     assemble.add_argument("--fragments", type=Path, help="directory of fragment JSONs")
+    assemble.add_argument(
+        "--required-build-matrix",
+        type=json.loads,
+        default={"include": []},
+        help="detector matrix JSON; every selected image must have a build fragment",
+    )
     assemble.add_argument("--repository", required=True)
     assemble.add_argument("--commit", required=True)
     assemble.add_argument("--ref")
@@ -600,12 +662,20 @@ def main() -> int:
     validate = sub.add_parser("validate", help="validate an existing release set")
     validate.add_argument("--file", type=Path, required=True)
 
+    tree = sub.add_parser(
+        "tree-sha",
+        help="print the source tree SHA of an inventory image at a commit",
+    )
+    tree.add_argument("--name", required=True, help="inventory image name")
+    tree.add_argument("--commit", default="HEAD")
+
     args = parser.parse_args()
     return {
         "closure": cmd_closure,
         "fragment": cmd_fragment,
         "assemble": cmd_assemble,
         "validate": cmd_validate,
+        "tree-sha": cmd_tree_sha,
     }[args.command](args)
 
 

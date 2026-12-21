@@ -27,9 +27,12 @@ When `KAFKA_ENABLED=true`, the same request produces both outputs: an HTTP
 response to the caller and Kafka records for downstream message-bus consumers.
 
 **HTTP response** from `POST /v1/generate_captions`:
-- **`stream=true`** — Server-Sent Events. One SSE event per chunk containing the
-  `VlmCaptionResponse` fields (`start_time`, `end_time`, `content`, `chunk_id`
-  when supported). Terminated by `[DONE]` per OpenAI-style SSE convention.
+- **`stream=true`** — Server-Sent Events. Each caption event wraps `id`, `model`,
+  `media_info`, and `chunk_responses`. Read the `VlmCaptionResponse` fields
+  (`start_time`, `end_time`, `content`, `chunk_id`) from each entry in
+  `chunk_responses[]`, not from the top level. A final usage event may have no
+  captions; `[DONE]` terminates the stream. See the
+  [SSE example](api-surface-26.05.md#caption-response-shape).
 - **`stream=false`** (default) — single JSON object wrapping all chunks:
   ```json
   {
@@ -47,7 +50,7 @@ response to the caller and Kafka records for downstream message-bus consumers.
   and `info["incidentDetected"] = "true"|"false"`.
 - Alert-positive chunks → **also** published to **`KAFKA_INCIDENT_TOPIC`**
   with header `message_type: incident`.
-- Any upstream/VLM error → **`ERROR_MESSAGE_TOPIC`** (default `vision-llm-errors`)
+- Any upstream/VLM error → **`ERROR_MESSAGE_TOPIC`** (default `mdx-vlm-errors`)
   with header `message_type: error`.
 - **Partition key:** `<request_id>:<chunk_idx>` — all messages for one (request, chunk)
   pair land on the same partition so a consumer can join the caption and the incident.
@@ -59,10 +62,10 @@ Source-backed topic sets:
 
 | Deployment source | Caption topic | Incident topic | Error topic |
 | --- | --- | --- | --- |
-| Checked-in `deploy/docker/services/rtvi/rtvi-vlm/.env` | `mdx-vlm` | `mdx-vlm-incidents` | `vision-llm-errors` |
-| VSS alerts / real-time Helm profiles | `mdx-vlm` | `mdx-vlm-incidents` | `vision-llm-errors` |
-| LVS Helm override | `mdx-vlm-captions` | `mdx-vlm-incidents` | `vision-llm-errors` |
-| Bare copied `rtvi-vlm-docker-compose.yml` without env overrides | `vision-llm-messages` | `vision-llm-events-incidents` | `vision-llm-errors` |
+| Checked-in `deploy/docker/services/rtvi/rtvi-vlm/.env` | `mdx-vlm-captions` | `mdx-vlm-incidents` | `mdx-vlm-errors` |
+| VSS alerts / real-time Helm profiles | `mdx-vlm-captions` | `mdx-vlm-incidents` | `mdx-vlm-errors` |
+| LVS Helm override | `mdx-vlm-captions` | `mdx-vlm-incidents` | `mdx-vlm-errors` |
+| Bare copied `rtvi-vlm-docker-compose.yml` without env overrides | `mdx-vlm-captions` | `vision-llm-events-incidents` | `mdx-vlm-errors` |
 
 Always confirm the live container before validating Kafka, because these env vars
 are fixed at RT-VLM container start. In a full VSS alerts real-time profile, the
@@ -84,9 +87,9 @@ fi
 CAPTION_TOPIC="${CAPTION_TOPIC:-$(docker exec vss-rtvi-vlm printenv MESSAGE_BUS_TOPIC 2>/dev/null || true)}"
 INCIDENT_TOPIC="${INCIDENT_TOPIC:-$(docker exec vss-rtvi-vlm printenv KAFKA_INCIDENT_TOPIC 2>/dev/null || true)}"
 ERROR_TOPIC="${ERROR_TOPIC:-$(docker exec vss-rtvi-vlm printenv ERROR_MESSAGE_TOPIC 2>/dev/null || true)}"
-CAPTION_TOPIC="${CAPTION_TOPIC:-mdx-vlm}"
+CAPTION_TOPIC="${CAPTION_TOPIC:-mdx-vlm-captions}"
 INCIDENT_TOPIC="${INCIDENT_TOPIC:-mdx-vlm-incidents}"
-ERROR_TOPIC="${ERROR_TOPIC:-vision-llm-errors}"
+ERROR_TOPIC="${ERROR_TOPIC:-mdx-vlm-errors}"
 
 kafka_cli() {
   docker exec "$KAFKA_CONTAINER" sh -lc '
@@ -113,7 +116,8 @@ done
 
 ### Standalone Kafka Listener Setup
 
-The RT-VLM compose expects `kafka:29092` by default. For standalone tests, set `RTVI_VLM_KAFKA_BOOTSTRAP_SERVERS` to an address reachable from the RT-VLM container (for example `host.docker.internal:9092`), then ensure the broker advertises that same address.
+The RT-VLM compose expects `kafka:29092` by default. The deploy reference §12
+sets `RTVI_VLM_KAFKA_BOOTSTRAP_SERVERS=${HOST_IP}:9092` for this host-broker flow. For standalone tests, set `RTVI_VLM_KAFKA_BOOTSTRAP_SERVERS` to an address reachable from the RT-VLM container (for example `host.docker.internal:9092`), then ensure the broker advertises that same address.
 First choose how Kafka should be provided:
 
 - **Use existing Kafka** if a broker is already running and the user confirms it
@@ -337,9 +341,9 @@ docker exec kafka kafka-console-consumer \
 
 Typical proof of an HTTP + Kafka alert pass:
 ```text
-mdx-vlm:0:8
+mdx-vlm-captions:0:8
 mdx-vlm-incidents:0:1
-vision-llm-errors:0:0
+mdx-vlm-errors:0:0
 
 CreateTime:<ms> message_type:vision_llm <request_id>:5
 CreateTime:<ms> message_type:incident   <request_id>:5

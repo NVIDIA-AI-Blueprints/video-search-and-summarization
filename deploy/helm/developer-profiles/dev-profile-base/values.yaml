@@ -21,7 +21,6 @@
 
 profile: base
 mode: ""
-llmNameSlug: ""
 vlmNameSlug: ""
 
 # NGC: when using nvcr.io images, set ngc.createSecrets and ngc.apiKey (or use -f values-ngc-secrets.yaml).
@@ -136,6 +135,13 @@ haproxyingress:
         http: 80
         https: 443
 
+# The version this deployment reports at GET /api/v1/version, answered by the
+# HAProxy ingress for every profile. Written by .github/scripts/stamp_versions.py
+# from the nearest v* git tag in a reviewed PR, never typed (CI --check); the chart
+# `version:` is the chart's own and is not what the deployment reports.
+# See .github/version-convention.md.
+vssVersion: "3.3.0-rc0"
+
 # Optional: base-profile Ingress (ingressClassName: haproxy).
 vssIngress:
   enabled: false
@@ -244,7 +250,7 @@ agent:
       - name: NVIDIA_API_KEY
         value: ''
       - name: OPENAI_API_KEY
-        value: ''
+        value: 'NOAPIKEYSET'
       # Enterprise RAG (used by config_rag.yml when enabled). Compose parity:
       # deploy/docker/services/agent/compose.yml.
       - name: RAG_SERVER_URL
@@ -290,7 +296,7 @@ vss-agent-ui:
   # Empty URL fields: deployment uses global.external* then in-cluster defaults.
   # Base-profile NEXT_PUBLIC_* defaults (former configs/vss-agent-ui/static-env.yaml).
   agentApiUrlBase: ""
-  vstApiUrl: ""
+  viosApiUrl: ""
   chatCompletionUrl: ""
   websocketChatUrl: ""
   envOverrides:
@@ -352,7 +358,7 @@ vss-agent-ui:
       value: "true"
     - name: NEXT_PUBLIC_MAP_URL
       value: ""
-    - name: NEXT_PUBLIC_MDX_WEB_API_URL
+    - name: NEXT_PUBLIC_VIDEO_ANALYTICS_WEB_API_URL
       value: ""
     - name: NEXT_PUBLIC_RIGHT_MENU_OPEN
       value: "false"
@@ -496,14 +502,18 @@ rtvi:
       - name: KAFKA_INCIDENT_TOPIC
         value: "mdx-vlm-incidents"
       - name: ERROR_MESSAGE_TOPIC
-        value: "vision-llm-errors"
-      # Generated-output and error buses (compose defaults from rtvi-vlm-docker-compose.yml).
+        value: "mdx-vlm-errors"
+      # Generated-output and error buses: empty disables the bus (rtvi_stream_handler.py).
+      # Base has no Kafka broker; KAFKA_ENABLED=false is the legacy gate and does not
+      # stop the producer on its own, so MESSAGE_BUS/ERROR_BUS must be empty too, or
+      # RT-VLM builds a Kafka client and logs NoBrokersAvailable on every start
+      # (NVBugs 6821607). Mirrors the dev-profile-base overrides.env change.
       - name: MESSAGE_BUS
-        value: "kafka"
+        value: ""
       - name: MESSAGE_BUS_TOPIC
         value: "mdx-vlm-captions"
       - name: ERROR_BUS
-        value: "kafka"
+        value: ""
       - name: RTVI_ENABLE_CUDA_OOM_RECOVERY
         value: "true"
       - name: RTVI_LIVE_STREAM_GPU_MEMORY_GUARD
@@ -572,7 +582,9 @@ rtvi:
       - name: RTVI_RTSP_RECONNECTION_MAX_ATTEMPTS
         value: "10"
       - name: VLLM_GPU_MEMORY_UTILIZATION
-        value: ""
+        value: "0.4"
+      - name: VLLM_DISABLED_KERNELS
+        value: "FlashInferFP8ScaledMMLinearKernel"
       # GB300 uses TRITON_ATTN; an empty value preserves the default on other platforms.
       - name: VLLM_ATTENTION_BACKEND
         value: ""
@@ -580,6 +592,15 @@ rtvi:
         value: ""
       - name: VLM_DEFAULT_NUM_FRAMES_PER_SECOND_OR_FIXED_FRAMES_CHUNK
         value: "1"
+      # Maximum frames per inference chunk; envOverrides can raise the existing cap.
+      - name: RTVI_VLLM_MM_PROCESSOR_VIDEO_NUM_FRAMES
+        value: "256"
+      # Integrated engine context (input + output tokens); preserve the runtime default.
+      - name: VLM_MAX_MODEL_LEN
+        value: "32768"
+      # API cap on output tokens; preserve the runtime default.
+      - name: VLM_MAX_GENERATION_TOKENS
+        value: "16384"
       - name: VLM_INPUT_WIDTH
         value: ""
       - name: VLM_INPUT_HEIGHT

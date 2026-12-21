@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ..clients.protocols import ElasticIndex
+    from ..clients.protocols import TextEmbedder
     from ..models.common import FusionMethod
     from ..runtime import SearchRuntime
 
@@ -145,6 +146,16 @@ class _PrimitiveAdapter:
         inp = self._coerce(payload)
         out = await self._primitive.run(inp)
         return self._unwrap(out) if self._unwrap else out
+
+    @property
+    def embed_client(self) -> TextEmbedder | None:
+        """The wrapped attribute primitive's embedder, or None if unavailable (NVBug 6781021).
+
+        Fusion's embed-once precompute reads this so its precomputed vectors come
+        from the same model the attribute leg embeds with. The attribute stand-in
+        (``_AttributeSearchUnavailable``) exposes nothing, so this is ``None`` then.
+        """
+        return getattr(self._primitive, "embed_client", None)
 
 
 def _coerce_embed_payload(payload: Any) -> EmbedSearchInput:
@@ -266,10 +277,10 @@ class Search:
         behavior_index: str,
         tag: TagSearch | None = None,
         behavior_index_wildcard: str = "mdx-behavior-*",
-        fusion_method: FusionMethod = "weighted_rrf",
+        fusion_method: FusionMethod | None = None,
         w_attribute: float = 0.55,
         w_embed: float = 0.35,
-        w_tag: float = 0.45,
+        w_tag: float = 0.0,
         rrf_k: int = 60,
         rrf_w: float = 0.5,
         top_percent_filter: float | None = None,
@@ -302,12 +313,14 @@ class Search:
         # Pre-build the duck-typed config that execute_core_search reads by
         # attribute. All fields are determined at construction; no per-call
         # mutation.
+        from ..runtime import resolve_fusion_method
+
         self._config = SimpleNamespace(
             attribute_search_tool="attribute_search",
             embed_confidence_threshold=embed_confidence_threshold,
             merge_adjacent=merge_adjacent,
             default_max_results=default_max_results,
-            fusion_method=fusion_method,
+            fusion_method=resolve_fusion_method(fusion_method, w_tag),
             w_attribute=w_attribute,
             w_embed=w_embed,
             w_tag=w_tag,

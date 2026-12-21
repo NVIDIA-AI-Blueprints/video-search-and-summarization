@@ -46,15 +46,18 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv@sha256:2bb3ebca0a796a155094a27773d290c4b074572
 # sandbox cannot install it for itself at runtime — its egress policy allows no
 # NGC host. Same version prerequisites.md pins for a host install.
 ARG NGC_CLI_VERSION=4.10.0
-# Skills and the vss CLI: one pinned commit of this repo, so an eval can say
-# exactly which it measured. Must be a commit whose operation skills declare
-# `vss-requires` in their SKILL.md frontmatter (staging fails loudly otherwise)
-# and whose CLI library lives at libs/vss (the wheel build below fails loudly
-# on older layouts). Override with --build-arg VSS_REF=<sha>; bump the default
-# when the skills move.
+# Skills and the vss CLI: one ref of this repo. The default is the moving
+# `develop` branch, so a plain local build tracks the latest merged skills and
+# CLI. The GHCR image is built by build-dev-images.yml with
+# --build-arg VSS_REF=<the commit being built>, and skills/ and libs/vss are in
+# this image's source_path (container-inventory.json), so a skill or CLI change
+# rebuilds it and its tree-<sha> tag names exactly what it carries; a v* tag or
+# a sha works for a manual reproducible build. Whatever the ref, its operation
+# skills must declare `vss-requires` in their SKILL.md frontmatter (staging fails loudly otherwise) and its CLI
+# library must live at libs/vss (the wheel build below fails loudly on older
+# layouts). Keep in lockstep with ../.hermes/Dockerfile.
 ARG VSS_REPO=https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization
-# develop at tags nightly-20260922-1 / dev-26.09.4
-ARG VSS_REF=4abf68ecd10f40a74bb1978b44407990415a1ef8
+ARG VSS_REF=develop
 
 # The session values `onboard --from` rewrites. Declared before the first FROM
 # because the patcher only rewrites the first `ARG <name>=` line in the file
@@ -62,10 +65,11 @@ ARG VSS_REF=4abf68ecd10f40a74bb1978b44407990415a1ef8
 # does not descend from BASE_IMAGE because OpenShell builds through the Docker
 # Engine API, i.e. the legacy builder, where an ENV inherited from the base
 # image wins over a same-named ARG in RUN and in ENV substitution alike. The
-# base exports all five, so declaring them in the final stage reads back the
-# base image's model however faithfully onboard patched this file.
+# base exports these values, so declaring them in the final stage reads back
+# the base image's defaults however faithfully onboard patched this file.
 ARG NEMOCLAW_PRIMARY_MODEL_REF=
 ARG NEMOCLAW_MODEL=
+ARG NEMOCLAW_INFERENCE_BASE_URL=
 ARG NEMOCLAW_CONTEXT_WINDOW=
 ARG NEMOCLAW_MAX_TOKENS=
 ARG CHAT_UI_URL=
@@ -74,12 +78,14 @@ ARG CHAT_UI_URL=
 FROM ${BUILDER_IMAGE} AS onboard-args
 ARG NEMOCLAW_PRIMARY_MODEL_REF
 ARG NEMOCLAW_MODEL
+ARG NEMOCLAW_INFERENCE_BASE_URL
 ARG NEMOCLAW_CONTEXT_WINDOW
 ARG NEMOCLAW_MAX_TOKENS
 ARG CHAT_UI_URL
 RUN mkdir -p /onboard \
     && printf '%s' "$NEMOCLAW_PRIMARY_MODEL_REF" > /onboard/NEMOCLAW_PRIMARY_MODEL_REF \
     && printf '%s' "$NEMOCLAW_MODEL" > /onboard/NEMOCLAW_MODEL \
+    && printf '%s' "$NEMOCLAW_INFERENCE_BASE_URL" > /onboard/NEMOCLAW_INFERENCE_BASE_URL \
     && printf '%s' "$NEMOCLAW_CONTEXT_WINDOW" > /onboard/NEMOCLAW_CONTEXT_WINDOW \
     && printf '%s' "$NEMOCLAW_MAX_TOKENS" > /onboard/NEMOCLAW_MAX_TOKENS \
     && printf '%s' "$CHAT_UI_URL" > /onboard/CHAT_UI_URL
@@ -99,21 +105,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY --from=uv /uv /usr/local/bin/uv
 # Dev-loop override: a .vss-src/ snapshot in the build context (staged by
 # stage_vss_src.py) wins over the pinned fetch, so a local skill or CLI edit
-# reaches the image without a push. The Dockerfil[e] glob keeps this COPY
-# valid when nothing is staged — the Dockerfile itself always matches.
+# reaches the image without a push. The READM[E].md glob keeps this COPY
+# valid when nothing is staged — the README always matches.
+# Use the stable README as the fallback COPY match. Onboarding rewrites the
+# Dockerfile's model and port arguments for every sandbox; copying that file
+# here would rebuild the source, wheels and NGC CLI even when VSS is unchanged.
 # --chown=root:root: docker's COPY gives the files to root by default, kaniko
 # keeps the build context's owner. Built by the eval harness (kaniko, context
 # staged by a uid-10001 service) the directory arrived owned by 10001 while RUN
 # executes as root, and `git init` refused it: "detected dubious ownership in
 # repository at '/opt/vss-src'" (exit 128). Pinning the owner makes both
 # engines agree and keeps git's safe.directory check intact.
-COPY --chown=root:root Dockerfil[e] .vss-sr[c] /opt/vss-src/
-RUN rm -f /opt/vss-src/Dockerfile \
+COPY --chown=root:root READM[E].md .vss-sr[c] /opt/vss-src/
+RUN rm -f /opt/vss-src/README.md \
     && if [ -f /opt/vss-src/STAGED ]; then \
          echo "vss-src: pre-staged working-tree snapshot" && cat /opt/vss-src/STAGED; \
        else \
          git init -q /opt/vss-src \
-         && git -C /opt/vss-src fetch -q --depth 1 "$VSS_REPO" "$VSS_REF" \
+         && git -C /opt/vss-src remote add origin "$VSS_REPO" \
+         && git -C /opt/vss-src fetch -q --filter=tree:0 --tags origin "$VSS_REF" \
          && git -C /opt/vss-src checkout -q FETCH_HEAD; \
        fi
 # The vss CLI as wheels — only the CLI library workspace (libs/vss: the
@@ -122,7 +132,13 @@ RUN rm -f /opt/vss-src/Dockerfile \
 # a sandbox operates a deployment through the CLI, it does not run the agent.
 # Building here (where the checkout and its .git live) keeps VSS source out of
 # the runtime image: the runtime installs the wheels by name and ships no
-# checkout. hatch-vcs reads the version from .git on the pinned path; a
+# checkout. hatch-vcs versions the wheels from .git the way every VSS package
+# is versioned: `git describe --match 'v[0-9]*'` off the nearest release tag,
+# so `vss --version` in the sandbox says the same thing the agent's
+# GET /api/v1/version does for that commit. That needs the tags and the commit
+# history, which is why the fetch above is a `tree:0` partial clone (commits
+# and tags only; the one checked-out tree is fetched on demand) rather than
+# `--depth 1`, which reached no tag and produced a placeholder version. A
 # pre-staged snapshot has no .git and carries a PEP 440 pretend version in its
 # STAGED marker instead.
 RUN set -eux; \
@@ -181,7 +197,10 @@ COPY workspace/ /tmp/vss-workspace/
 RUN ./stage-assets.sh /tmp/vss-skills /tmp/vss-workspace \
     && rm -rf /tmp/vss-skills /tmp/vss-workspace \
     && cp -R skills skills-active \
-    && test "$(ls skills-active | wc -l)" = "$(ls skills | wc -l)"
+    && test "$(ls skills-active | wc -l)" = "$(ls skills | wc -l)" \
+    && mkdir /opt/vss-runtime-plugin \
+    && cp -a package.json package-lock.json openclaw.plugin.json dist node_modules \
+         skills skills-active sync_skills.py workspace /opt/vss-runtime-plugin/
 
 # ── Managed runtime + vss CLI ──────────────────────────────────────────────────
 FROM ${BASE_IMAGE} AS nemoclaw-runtime
@@ -195,6 +214,9 @@ USER root
 # before the agent started. World-writable like the openshell-community image,
 # so the harness can populate them as the sandbox user; the eval harness moves
 # files in and out with exec+tar, so they do not need to live in the workspace.
+# Keep trial directories in one layer: the managed base is close to the
+# legacy Docker builder's layer limit. Media checks use the OpenCV dependency
+# already installed with the VSS CLI below; no extra OS utility is needed.
 RUN for d in task output logs tests solution; do mkdir -p "/$d" && chmod 777 "/$d"; done
 
 # The vss CLI. nvidia-vss-cli is on no reachable index, so the vss-src stage
@@ -231,17 +253,10 @@ FROM nemoclaw-runtime AS vss-runtime
 # Re-declared here because build args are stage-scoped and this is the final stage.
 ARG NEMOCLAW_TOOL_DISCLOSURE=progressive
 ENV NEMOCLAW_TOOL_DISCLOSURE=${NEMOCLAW_TOOL_DISCLOSURE}
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox \
-    /opt/vss-plugin/package.json \
-    /opt/vss-plugin/package-lock.json \
-    /opt/vss-plugin/openclaw.plugin.json \
-    /opt/vss-plugin/
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-plugin/dist/ /opt/vss-plugin/dist/
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-plugin/node_modules/ /opt/vss-plugin/node_modules/
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-plugin/skills/ /opt/vss-plugin/skills/
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-plugin/skills-active/ /opt/vss-plugin/skills-active/
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-plugin/sync_skills.py /opt/vss-plugin/sync_skills.py
-COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-plugin/workspace/ /opt/vss-plugin/workspace/
+# Copy the same runtime assets together, leaving source and build tools in the
+# builder. One copy leaves room for NemoClaw's session configuration and
+# Docker-backed startup patches within the legacy builder's layer limit.
+COPY --from=vss-plugin-builder --chown=sandbox:sandbox /opt/vss-runtime-plugin/ /opt/vss-plugin/
 
 # Staged outside the managed extensions dir and installed (copied) into it, per
 # the NemoClaw doc. The pre-check fails the build if npm kept a private
@@ -292,6 +307,7 @@ COPY apply-onboard-config.py /usr/local/bin/vss-apply-onboard-config
 RUN chmod 755 /usr/local/bin/vss-apply-onboard-config \
     && NEMOCLAW_PRIMARY_MODEL_REF="$(cat /etc/vss-onboard-args/NEMOCLAW_PRIMARY_MODEL_REF)" \
        NEMOCLAW_MODEL="$(cat /etc/vss-onboard-args/NEMOCLAW_MODEL)" \
+       NEMOCLAW_INFERENCE_BASE_URL="$(cat /etc/vss-onboard-args/NEMOCLAW_INFERENCE_BASE_URL)" \
        NEMOCLAW_CONTEXT_WINDOW="$(cat /etc/vss-onboard-args/NEMOCLAW_CONTEXT_WINDOW)" \
        NEMOCLAW_MAX_TOKENS="$(cat /etc/vss-onboard-args/NEMOCLAW_MAX_TOKENS)" \
        CHAT_UI_URL="$(cat /etc/vss-onboard-args/CHAT_UI_URL)" \
@@ -353,6 +369,27 @@ RUN rm -f /etc/profile.d/nemoclaw-rlimits.sh \
 # with "/sandbox/.nvm/nvm.sh: No such file or directory".
 # (Kaniko does not support heredocs in RUN; the shim ships as a context file.)
 COPY --chown=sandbox:sandbox nvm-shim.sh /sandbox/.nvm/nvm.sh
+
+# ── VLM request defaults for `vss vlm run` ────────────────────────────────────
+# Runtime variables, declared empty: the CLI reads empty as unset, so the VLM
+# server's own behavior applies until a sandbox sets one (`openshell sandbox
+# create --env VSS_VLM_FPS=2`, `docker run -e …`). VSS_VLM_LOCKED=true makes
+# the values set here win and locks them against agent overrides; the default
+# false adds no lock. VSS_VLM_API_KEY (the endpoint's Bearer token) is set the
+# same way and deliberately not declared.
+# Names and meanings: libs/vss/cli/README.md ("Configure VLM requests").
+ENV VSS_VLM_BACKEND= \
+    VSS_VLM_MODEL= \
+    VSS_VLM_TIMEOUT= \
+    VSS_VLM_TEMPERATURE= \
+    VSS_VLM_MAX_TOKENS= \
+    VSS_VLM_SEED= \
+    VSS_VLM_ENABLE_REASONING= \
+    VSS_VLM_CHUNK_DURATION= \
+    VSS_VLM_FPS= \
+    VSS_VLM_MAX_FRAMES= \
+    VSS_VLM_TOTAL_PIXELS= \
+    VSS_VLM_LOCKED=false
 
 # Final USER is the non-root default OpenShell requires. WORKDIR /sandbox makes
 # /sandbox the OpenShell workspace (OpenShell derives it from the OCI WorkingDir).

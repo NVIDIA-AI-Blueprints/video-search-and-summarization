@@ -233,8 +233,14 @@ bridge→host probe in [`troubleshooting.md`](troubleshooting.md#vlm-500--fetch_
 **Detect Brev before choosing an address below — file check, not a question.**
 A Brev instance publishes an environment context file mapping each exposed port
 to its FQDN, and sets `BREV_ENV_ID` in `/etc/environment`. On a hit,
-[`brev.md`](brev.md) owns the browse address: its secure-link values are
-mandatory, and no LAN or public/elastic IP is offered as an option.
+[`brev.md`](brev.md) owns the access-mode decision. For a browser-facing deployment,
+its secure-link values are mandatory, and no LAN or public/elastic IP is offered
+as an option. For an explicitly authorized host-side Search Harbor eval,
+select [`the host-local eval branch`](brev.md#host-local-search-eval) during
+preflight when the 7777 link is not published or unreadable: keep the deployment's local
+host settings and skip the browser-only address selection below. Public links
+are not a prerequisite for that branch; local reachability and readiness still
+apply.
 
 ```bash
 BREV_CTX="${BREV_ENVIRONMENT_CONTEXT_PATH:-/etc/brev/environment-context.json}"
@@ -243,7 +249,7 @@ jq -e '.ports' "$BREV_CTX" 2>/dev/null \
   || echo "not a Brev instance"
 ```
 
-Take the browse host from that file's `fqdn` for the ingress port
+For browser-facing access, take the browse host from that file's `fqdn` for the ingress port
 ([`brev.md`](brev.md) → *Resolving a secure link*). Never assemble one from
 `BREV_ENV_ID` and a domain.
 
@@ -259,7 +265,8 @@ internal one:
 |---|---|
 | Plain LAN | same as `HOST_IP` (the LAN IP) |
 | Cloud VM (AWS/GCP/Azure) | the **public/elastic IP** — **not on the NIC** (provider NAT, so `ip route`/`ip addr` can't see it). Read from instance metadata, e.g. AWS IMDSv1: `curl -s --max-time 2 http://169.254.169.254/latest/meta-data/public-ipv4` (`--max-time` so it fails fast off-AWS; IMDSv2-only instances must first fetch an `X-aws-ec2-metadata-token`). **Prompt the user** to confirm the public IP and that the security group opens the port. |
-| Brev | the secure-link FQDN the environment context file publishes for the ingress port — resolved, not constructed (`brev.md`) |
+| Brev, browser-facing | the secure-link FQDN the environment context file publishes for the ingress port — resolved, not constructed (`brev.md`) |
+| Brev, explicitly authorized host-side Search Harbor eval without published links | retain the deployment's local host setting; follow [`the host-local eval branch`](brev.md#host-local-search-eval) |
 | Reach over a tunnel | the tunnel address (Tailscale `100.x`, cloudflared/ngrok hostname) |
 
 A private `192.168.x` / `10.x` `EXTERNAL_IP` (including a GlobalProtect VPN IP) is
@@ -373,7 +380,7 @@ If `nvidia-smi` fails, rule out [confinement](#confinement) first — inside a s
 | ARM SBSA — DGX Station GB300 | **`595.58.03`** | the DGX OS 7.6.0 driver; a newer bundled driver passes |
 | ARM SBSA — GH200 / GB200 | **`580.159.03`** | bundled in the container, not installed on the host |
 | DGX-SPARK | **`580.173.02`** | the bundled DGX OS driver |
-| Jetson AGX Orin / AGX Thor / Orin NX | **`595.78`** | JetPack 7.2 / L4T r39.2 |
+| Jetson AGX Orin / AGX Thor / Orin NX | **`595.78`** | AGX Thor: JetPack 7.2 / L4T r39.2; Orin and Orin NX: public JetPack 7.2.2 release |
 | IGX Thor T7000 / T5000 | **`580.00`** | IGX-SW / IGX OS 2.0 |
 
 After install, load the kernel modules instead of rebooting:
@@ -590,6 +597,7 @@ Single source of truth for **every** dependency the deploy assumes. Sourced from
 | OS — DGX-SPARK | DGX OS 7.5.0 | |
 | OS — IGX-THOR | IGX-SW 2.0 Production (LTS), including IGX OS 2.0 (Ubuntu 24.04) | |
 | OS — AGX-THOR | JetPack 7.2 (Jetson Linux/L4T r39.2) | |
+| OS — AGX Orin / Orin NX | public JetPack 7.2.2 release | |
 | NVIDIA Driver | per platform — [GPU Detection](#1-gpu-detection) owns the table | a minimum, not an exact pin. `595.58.03` on x86 dGPU and Kubernetes; `595.91.07` on Brev Cloud; `595.58.03` on DGX Station GB300; `595.78` on Jetson; `580.173.02` on DGX-SPARK; `580.00` on IGX Thor |
 | NVIDIA Fabric Manager | exact match to the installed driver | **only** for multi-GPU NVLink/NVSwitch hosts running local LLM (H100 SXM, H200 SXM, NVSwitch, HGX). Not a floor like the driver row — the service will not initialize the fabric on a mismatch, so it moves with whatever [GPU Detection](#1-gpu-detection) selected |
 | NVIDIA Container Toolkit | `1.17.8+` | |

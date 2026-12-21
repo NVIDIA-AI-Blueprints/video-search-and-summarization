@@ -26,6 +26,17 @@
   alias for the latter.
 - Do not add `vlm_${VLM_MODE}_${VLM_NAME_SLUG}` for an integrated RT-VLM path.
 
+## Dev Alerts real-time streaming
+
+For Docker `FOUNDATION=alerts`, `MODE=2d_vlm`, use
+[`profiles/alerts-streaming.md`](../profiles/alerts-streaming.md) for required
+inference-mode intake and the native or separate-NIM configuration branch.
+Keep chunking as the default. The separate-NIM branch reuses the checked-in
+Alerts Compose overlay; its NIM and cache initializer are peers of this owner
+activated by the existing `rtvi-vlm` profile key. Do not invent additional
+profile keys, add the ordinary `vlm_*` NIM alongside them, or apply integrated
+checkpoint/model-ID derivation to the NIM-served model name.
+
 ## Available integrated model variants
 
 These are the Cosmos Reason3 checkpoints RT-VLM can load on the integrated path.
@@ -177,7 +188,7 @@ real SSE `data:` event. A caller that issues `DELETE` without the returned
 | `VIA_EVS_SESSION`, `VLM_VIDEO_PRUNING_RATE`, `VLLM_EVS_SIMILARITY_THRESHOLD` | Enable and tune EVS++ video-session pruning. Set `VIA_EVS_SESSION=true`, choose a pruning rate greater than `0` and less than `1`, and tune the similarity threshold for the input streams. Keep all three unset to preserve the Foundation default (EVS++ disabled). |
 | `VIA_EVS_TOKEN_BUDGET`, `VIA_EVS_MAX_SESSIONS` | Optionally tune EVS++ token packing and concurrent session capacity. |
 | `RTVI_VLM_MESSAGE_BUS`, `RTVI_VLM_MESSAGE_BUS_TOPIC`, `RTVI_VLM_KAFKA_BOOTSTRAP_SERVERS` | Configure generated-message publication. Current defaults are `kafka`, `mdx-vlm-captions`, and `kafka:29092`. VSS Compose still forwards legacy `RTVI_VLM_KAFKA_ENABLED`, but RT-VLM 26.08.2 ignores `KAFKA_ENABLED`; keep it aligned with `RTVI_VLM_MESSAGE_BUS` during the transition. `RTVI_VLM_KAFKA_TOPIC` is obsolete. |
-| `RTVI_VLM_KAFKA_INCIDENT_TOPIC`, `RTVI_VLM_ERROR_BUS`, `RTVI_VLM_ERROR_MESSAGE_TOPIC` | Configure incident and error publication. RT-VLM 26.08.2 defaults to `mdx-vlm-incidents` and `mdx-vlm-errors`; current VSS Compose instead falls back to `vision-llm-events-incidents` and `vision-llm-errors`, so set the `mdx-*` names explicitly until those fallbacks are migrated. |
+| `RTVI_VLM_KAFKA_INCIDENT_TOPIC`, `RTVI_VLM_ERROR_BUS`, `RTVI_VLM_ERROR_MESSAGE_TOPIC` | Configure incident and error publication. RT-VLM 26.08.2 defaults to `mdx-vlm-incidents` and `mdx-vlm-errors`. VSS Compose still falls back to `vision-llm-events-incidents` for incidents, so set `mdx-vlm-incidents` explicitly until that fallback is migrated. The error-topic fallback is `mdx-vlm-errors`. |
 | `VLM_MODEL_SUPPORTS_AUDIO`, `VLM_TRUST_REMOTE_CODE`, `HF_TOKEN` | Enable supported audio or gated/custom HF models. |
 | `INSTALL_PROPRIETARY_CODECS`, `FORCE_SW_AV1_DECODER` | Select runtime codec behavior. |
 

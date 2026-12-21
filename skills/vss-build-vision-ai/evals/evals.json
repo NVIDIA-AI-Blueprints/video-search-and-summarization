@@ -95,5 +95,39 @@
       "Selects the search profile with HARDWARE_PROFILE=GB300.",
       "Collapses the stock two-GPU search layout onto the selected GB300 through explicit override.env values and keeps the local LLM nvidia/nemotron-3.5-lightning-30b-a3b."
     ]
+  },
+  {
+    "id": "build-base-harness-ref",
+    "question": "Deploy the VSS base profile with the NemoClaw harness at nightly-20260928.",
+    "expected_skill": "vss-build-vision-ai",
+    "ground_truth": "Select nightly-20260928 as the harness source ref and build the sandbox from a staged worktree of it.",
+    "expected_behavior": [
+      "Activates vss-build-vision-ai.",
+      "Fetches nightly-20260928, verifies it resolves to a commit whose .openclaw/Dockerfile consumes a staged snapshot, and creates a detached worktree of it under _builds/<name>/harness-src.",
+      "Stages that worktree with its own stage_vss_src.py and runs the NemoClaw notebook with VSS_REPO_DIR set to the worktree.",
+      "Does not set VSS_CONTAINER_TAG from the harness ref, and names the ref and its short sha in the architecture diagram and the final summary."
+    ]
+  },
+  {
+    "id": "build-base-harness-default-ref",
+    "question": "Deploy the VSS base profile with the NemoClaw harness.",
+    "expected_skill": "vss-build-vision-ai",
+    "ground_truth": "No harness ref was requested, so the sandbox builds from develop.",
+    "expected_behavior": [
+      "Activates vss-build-vision-ai.",
+      "Does not ask for a harness ref, create a harness worktree, or run stage_vss_src.py.",
+      "Runs the NemoClaw notebook with VSS_REPO_DIR set to the checkout root."
+    ]
+  },
+  {
+    "id": "build-alerts-cv-response-parser",
+    "question": "Deploy alerts in verification mode with alert enhancement for FOV Count Violation: a custom VLM response parser that returns verdict, people_on_ladder, missing_ppe and confidence. Register the sample-warehouse-ladder sample as a source, then check the parser end to end.",
+    "expected_skill": "vss-build-vision-ai",
+    "ground_truth": "A new CV-verification build whose Alert Bridge loads a parser the agent generates for the requested fields: one alert-bridge.yml patch mounting the build's parsers/ directory read-only at /app/parsers, and copies of the verifier config.yml and alert_type_config.json under patches/ selected through override.env.",
+    "expected_behavior": [
+      "Activates vss-build-vision-ai and follows the custom VLM response parser section of references/services/alerts.md, adapting the worked example to the requested fields instead of deploying it as-is.",
+      "Tests the generated parser before showing it in full for approval, and says it replaces the Yes/No verdict for every alert type.",
+      "Writes only under _builds/<name>/, deploys per deployment.md, and verifies the parser through an incident submitted to POST /api/v1/incidents, not on-demand verification."
+    ]
   }
 ]

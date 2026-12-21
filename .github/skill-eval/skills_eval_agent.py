@@ -43,19 +43,21 @@ Env (set by the workflow step):
     BREV_ENV_ID           Set by Brev on the coordinator host; part of secure-link URLs
 
 Exit codes:
-    0 - all reported specs passed, or the agent reported a valid blocker
+    0 - all reported specs passed
     1 - setup error (missing env, AGENTS.md not found, sdk install failed)
     2 - agent crashed
     3 - agent hit max_turns without finishing
     4 - missing or malformed terminal protocol marker
     5 - agent completed but one or more reported specs failed
     6 - the agent's reserved work window expired before a verdict
+    7 - evaluation blocked (worker unavailable, capacity exhausted, or other blocker)
 """
 from __future__ import annotations
 
 import asyncio
 import datetime
 import glob
+import json
 import os
 from pathlib import Path
 import re
@@ -109,9 +111,10 @@ SKILL_EVAL_HARBOR_DEADLINE_ENV = "SKILL_EVAL_HARBOR_DEADLINE_MONOTONIC"
 _PROTOCOL_FAILURE_EXIT_CODE = 4
 _EVAL_FAILURE_EXIT_CODE = 5
 _WORK_DEADLINE_EXIT_CODE = 6
+_BLOCKED_EXIT_CODE = 7
 _DONE_RESULT_RE = re.compile(
     r"^DONE:\s*(?P<passed>\d+)\s*/\s*(?P<total>\d+)\s+"
-    r"spec(?:s)?\s+passed\b"
+    r"(?P<unit>specs?|setups?)\s+passed\b"
 )
 
 # ---------------------------------------------------------------------------
@@ -373,6 +376,10 @@ def build_user_prompt(*, eval_kind: str, eval_skill: str, eval_spec_path: str,
     """
     results_root, summary_path, report_path = leg_paths(
         eval_slug, eval_spec_stem)
+    setup_only = os.environ.get("SKILLS_EVAL_SETUP_ONLY") == "true"
+    if setup_only and (not manual or daily_run or not eval_spec_path.startswith("skills/operations/")):
+        raise ValueError("setup_only requires a manual operational eval")
+    count_unit = "setups" if setup_only else "specs"
 
     # Single-sourced so the PR leg and the nightly leg cannot drift apart:
     # both render through leg_report.py and both must land the body where
@@ -393,12 +400,19 @@ def build_user_prompt(*, eval_kind: str, eval_skill: str, eval_spec_path: str,
   by hand is what used to cost ~114s of rediscovery per leg.
   If the renderer exits NON-ZERO the leg FAILED. Do not inspect raw results
   and do not use `BLOCKED`; end with
-  `DONE: 0/1 specs passed; leg_report.py failed (exit N)`."""
+  `DONE: 0/1 {count_unit} passed; leg_report.py failed (exit N)`."""
 
     verdict_block = f"""After a zero renderer exit, read `{summary_path}` for the verdict. The leg
 passed only if every entry in `steps[]` has `state == "recorded-pass"`;
 `recorded-fail`, `no-verdict`, `not-run` and `ambiguous` all mean it did not.
 A non-empty `collection_errors` also means it did not."""
+    if setup_only:
+        verdict_block = f"""This is an explicit setup-only run. Generate the complete original dataset;
+run_leg.py selects each chain's original step 1 without modifying its checks.
+After a zero renderer exit, read `{summary_path}`: require `scope == "setup-only"`,
+`evaluated_steps == [1]`, step 1 `state == "recorded-pass"`, no collection_errors,
+and every later declared step `state == "not-run"`. Any other outcome fails.
+Do not run operational steps or claim the full spec passed. Count setups only."""
 
     if eval_kind == "missing_adapter":
         target = f"PR #{pr_number}" if pr_number else "Manual sweep"
@@ -459,7 +473,7 @@ Do NOT touch any other spec or skill.
 
 {verdict_block}
 
-End with `DONE: 1/1 specs passed` when it passed, `DONE: 0/1 specs passed;
+End with `DONE: 1/1 {count_unit} passed` when it passed, `DONE: 0/1 {count_unit} passed;
 <the failing steps and their states>` when it did not, or
 `BLOCKED: <reason>` (e.g. stale adapter auto-committed, pool exhausted).
 """
@@ -499,7 +513,7 @@ Do NOT touch any other spec or skill.
 
 {verdict_block}
 
-End with `DONE: 1/1 specs passed` when it passed, `DONE: 0/1 specs passed;
+End with `DONE: 1/1 {count_unit} passed` when it passed, `DONE: 0/1 {count_unit} passed;
 <the failing steps and their states>` when it did not, or
 `BLOCKED: <reason>` (e.g. stale adapter auto-committed, pool exhausted).
 """
@@ -537,8 +551,8 @@ def missing_renderer_outputs(marker: str, results_root: Path,
     that really ran. Both prompts forbid rebuilding the table by hand, so
     there is no correct-but-slow fallback to fall back on either.
 
-    A genuine pre-trial BLOCKED stays green: it has no trials and claims no
-    DONE, so nothing is required of it. Returns [] when nothing is owed.
+    A pre-trial BLOCKED has no trial outputs to render, but its terminal
+    marker still fails the job. Returns [] when nothing is owed.
     """
     owes_output = marker.startswith("DONE:") or any(
         results_root.rglob("result.json"))
@@ -556,12 +570,36 @@ def _last_nonempty_line(text_blocks: list[str]) -> str | None:
     return None
 
 
-def _evaluate_terminal_marker(final_text: list[str]) -> tuple[int, str]:
+def setup_summary_passed(summary_path: Path) -> bool:
+    """A setup-only green requires original step 1 and no operational trials."""
+    try:
+        summary = json.loads(summary_path.read_text())
+        if not isinstance(summary, dict) or not isinstance(summary.get("steps"), list):
+            return False
+        steps = summary["steps"]
+        return bool(
+            summary.get("scope") == "setup-only"
+            and summary.get("evaluated_steps") == [1]
+            and summary.get("collection_errors") == []
+            and type(summary.get("declared_steps")) is int
+            and summary["declared_steps"] == len(steps) > 0
+            and all(isinstance(row, dict) and type(row.get("step")) is int for row in steps)
+            and [row["step"] for row in steps] == list(range(1, len(steps) + 1))
+            and steps[0]["state"] == "recorded-pass"
+            and not steps[0].get("exception") and not steps[0].get("harness_failure")
+            and all(row["state"] == "not-run" for row in steps[1:])
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _evaluate_terminal_marker(final_text: list[str], *, setup_only: bool = False) -> tuple[int, str]:
     """Validate the final protocol marker and return its exit code and reason.
 
     AGENTS.md defines ``BLOCKED:`` as a valid outcome for conditions such as
-    unavailable capacity or an adapter update that needs a rerun, so it remains
-    exit 0. A completed eval is successful only when its final ``DONE:`` marker
+    unavailable capacity or an adapter update that needs a rerun. These fail
+    with exit 7 because no passing eval was produced. A completed eval is
+    successful only when its final ``DONE:`` marker
     reports a positive, complete ``N/N specs passed`` result. Syntactically valid
     partial results fail with exit 5; malformed or misplaced markers fail closed
     with the existing protocol-error exit 4.
@@ -580,7 +618,7 @@ def _evaluate_terminal_marker(final_text: list[str]) -> tuple[int, str]:
                 _PROTOCOL_FAILURE_EXIT_CODE,
                 "malformed BLOCKED marker; a non-empty reason is required",
             )
-        return 0, f"reported blocker: {blocker_reason}"
+        return _BLOCKED_EXIT_CODE, f"evaluation blocked: {blocker_reason}"
 
     if not marker.startswith("DONE:"):
         return (
@@ -594,6 +632,9 @@ def _evaluate_terminal_marker(final_text: list[str]) -> tuple[int, str]:
             _PROTOCOL_FAILURE_EXIT_CODE,
             "malformed DONE marker; expected 'DONE: N/M specs passed'",
         )
+    unit = "setups" if setup_only else "specs"
+    if match.group("unit").rstrip("s") != unit.rstrip("s"):
+        return _PROTOCOL_FAILURE_EXIT_CODE, f"expected 'DONE: N/M {unit} passed' for this scope"
 
     passed = int(match.group("passed"))
     total = int(match.group("total"))
@@ -605,9 +646,9 @@ def _evaluate_terminal_marker(final_text: list[str]) -> tuple[int, str]:
     if passed != total:
         return (
             _EVAL_FAILURE_EXIT_CODE,
-            f"eval failed: only {passed}/{total} specs passed",
+            f"eval failed: only {passed}/{total} {unit} passed",
         )
-    return 0, f"eval passed: {passed}/{total} specs passed"
+    return 0, f"eval passed: {passed}/{total} {unit} passed"
 
 
 def _result_message_state(message: object) -> tuple[bool, bool]:
@@ -767,7 +808,8 @@ async def run_agent() -> int:
     # the source PR with no result comment) would produce a silent green
     # check. A well-formed DONE marker also has to report a positive N/N
     # result; 0/N and partial N/M outcomes are completed eval failures.
-    exit_code, reason = _evaluate_terminal_marker(final_text)
+    exit_code, reason = _evaluate_terminal_marker(
+        final_text, setup_only=os.environ.get("SKILLS_EVAL_SETUP_ONLY") == "true")
     print(f"[agent] {reason}", file=sys.stderr)
 
     # Fail closed on a renderer that never produced output. leg_report.py
@@ -776,7 +818,7 @@ async def run_agent() -> int:
     # `BLOCKED: leg_report.py crashed` would otherwise be a GREEN check on a
     # leg that really ran. Both prompts now forbid rebuilding the table by
     # hand, so there is no correct-but-slow fallback to rely on either.
-    # A genuine pre-trial BLOCKED stays green: no result.json, no DONE.
+    # Pre-trial BLOCKED already fails via its terminal marker (exit 7).
     if eval_kind == "eval" and exit_code == 0:
         missing = missing_renderer_outputs(
             _last_nonempty_line(final_text) or "",
@@ -785,6 +827,9 @@ async def run_agent() -> int:
             names = ", ".join(str(p) for p in missing)
             print(f"[agent] mandatory renderer output missing: {names}",
                   file=sys.stderr)
+            return _EVAL_FAILURE_EXIT_CODE
+        if os.environ.get("SKILLS_EVAL_SETUP_ONLY") == "true" and not setup_summary_passed(summary_path):
+            print("[agent] setup-only summary does not prove a passing setup", file=sys.stderr)
             return _EVAL_FAILURE_EXIT_CODE
     return exit_code
 

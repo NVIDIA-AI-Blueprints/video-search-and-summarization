@@ -18,6 +18,7 @@ import remarkMath from 'remark-math';
 
 import { ChatSteps } from './ChatSteps';
 import { getMarkdownComponents, VssUiArtifact } from './markdown/components';
+import { rehypeOpenShellMediaUrls } from './markdown/mediaUrls';
 import { fixMalformedHtml } from './markdown/streaming';
 import type { ChatFeatureFlags, ChatMessage as ChatMessageType } from './types';
 
@@ -333,7 +334,7 @@ const AssistantMessageContent: React.FC<AssistantMessageContentProps> = ({
       <div className="prose max-w-none break-words dark:prose-invert">
         <ReactMarkdown
           remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
-          rehypePlugins={[rehypeRaw] as any}
+          rehypePlugins={[rehypeRaw, [rehypeOpenShellMediaUrls, { mediaProxyUrl }]] as any}
           components={markdownComponents as any}
         >
           {content}
@@ -357,7 +358,10 @@ const AssistantMessageContent: React.FC<AssistantMessageContentProps> = ({
       </div>
 
       {message.callerInfo ? (
-        <div className="mt-2 rounded-md border border-black/10 bg-neutral-100 px-4 py-2.5 text-sm text-neutral-800 dark:border-white/10 dark:bg-transparent dark:text-neutral-200">
+        <div
+          data-testid="chat-caller-info"
+          className="mt-2 rounded-md border border-black/10 bg-neutral-100 px-4 py-2.5 text-sm text-neutral-800 dark:border-white/10 dark:bg-transparent dark:text-neutral-200"
+        >
           <div
             className="[&_ul]:mt-2 [&_ul]:list-disc [&_ul]:space-y-0.5 [&_ul]:pl-5"
             dangerouslySetInnerHTML={{ __html: safeCallerInfo }}

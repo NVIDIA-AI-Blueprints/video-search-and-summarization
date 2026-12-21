@@ -50,7 +50,7 @@ readinessProbe:
   timeoutSeconds: 3
   failureThreshold: 30
 sensorModuleEndpoint: ""
-vstIngressEndpoint: ""   # default: <Release>-vss-vios-ingress:30888/vst (host:port/path, no scheme). When global.vlmBaseUrl and global.externalHost are set, defaults to <externalHost>[:externalPort]/vst so incident URLs work for remote VLM. Override explicitly if needed.
+vstIngressEndpoint: ""   # Defaults to <externalHost>[:vstExternalPort or externalPort]/vst when externalHost is set; otherwise the in-cluster ingress.
 # Redis: used in notification_config.json message_broker.redis_server_env_var. Default "" means use Release.Name (e.g. vss-redis:6379).
 redisServerAddress: ""
 # Kafka and MQTT use notification_config.json placeholders; video metadata and cloud storage remain in vst_config.json. Empty = release-based or Compose default.
@@ -77,6 +77,7 @@ messageBrokerConsumer: ""
 messageBrokerTopicConsumer: ""
 messageBrokerMetadataTopic: ""
 videoMetadataServerUrl: ""
+maxDevicesSupported: ""
 videoMetadataIndexPattern: ""
 overlaySensorName: ""
 cloudStorageEndpoint: ""
@@ -84,6 +85,8 @@ mqttBrokerAddress: ""
 # Comma-separated static TURN URLs (username:password@host:port). Empty = STUN only,
 # so WebRTC playback fails off-network/behind NAT.
 turnServerUrl: ""
+# VST max_devices_supported. Empty = max(16, global.numSensors) when global.numSensors is set, else 100.
+maxDevicesSupported: ""
 # Absolute HTTP URLs for overlay assets (video-analytics-api). Empty = skip download.
 # When either is set, configs are seeded into a writable emptyDir so downloads can
 # write calibration.json / Top.png under /home/vst/vst_release/configs/.
@@ -93,7 +96,7 @@ floormapImageEndpoint: ""
 configSeed:
   image:
     repository: docker.io/library/busybox
-    tag: "1.36"
+    tag: "1.38.0"
     pullPolicy: IfNotPresent
 # Centralized DB: host/port from template (Release-vss-vios-postgres:5432). Password from postgres-cm unless overridden.
 # Override for external DB: centralizedDbHost, centralizedDbPort, centralizedDbPassword.
@@ -162,7 +165,17 @@ securityContext:
   fsGroup: 0
 
 # Set true to use FFmpeg software encode/decode instead of GPU hardware path.
-# Must be paired with resources: null so the pod is not scheduled requiring a GPU.
+# Pair software mode with GPU limits and requests set explicitly to 0.
+# For an override of this subchart, use the following nested YAML:
+# useSoftwarePath: true
+# resources:
+#   limits:
+#     nvidia.com/gpu: 0
+#   requests:
+#     nvidia.com/gpu: 0
+# In a Warehouse profile override, nest these settings under vios.vss-vios-streamprocessing.
+# Use explicit 0 values; null restores dependency defaults during Helm coalescing.
+# VST overlay and video wall do not work properly without GPU allocation.
 useSoftwarePath: false
 
 # Base download timeout in seconds, rendered into download_files_timeout_secs.
@@ -190,4 +203,4 @@ waitForRedis:
   timeoutSeconds: 120
   image:
     repository: busybox
-    tag: "1.37.0"
+    tag: "1.38.0"

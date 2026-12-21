@@ -606,6 +606,14 @@ function get_rtvi_vllm_gpu_memory_utilization() {
     esac
   fi
 
+  # search co-locates RT-CV (SigLIP v2.0 + RT-DETR) with RT-VLM on one L40S GPU;
+  # 0.8 (38.4 GiB) starves RT-CV and crashes the vLLM EngineCore. 0.7 (33.6 GiB)
+  # leaves ~14 GiB for RT-CV.
+  if [[ "${_profile}" == "search" && "${_hardware_profile}" == "L40S" ]]; then
+    echo "0.7"
+    return
+  fi
+
   if [[ "${_vlm_mode}" == "local_shared" ]]; then
     case "${_hardware_profile}" in
       # High-memory boards: vLLM claims gpu_memory_utilization x total_memory
@@ -688,6 +696,8 @@ function usage() {
   echo ""
   echo "Positional arguments:"
   echo "  desired-state                    up or down"
+  echo "                                   • down performs a full reset: removes named volumes and VSS_DATA_DIR"
+  echo "                                   • to preserve data, run 'docker compose -p <project> down --remove-orphans' (default project: vss)"
   echo ""
   echo "NOTE: The following are read from the environment (no CLI options):"
   echo "  • NGC_CLI_API_KEY     — required for 'up'"
@@ -1956,6 +1966,17 @@ function state_up() {
   if ([[ "${profile}" == "alerts" ]] || [[ "${profile}" == "lvs" ]] || [[ "${profile}" == "base" ]] || [[ "${profile}" == "search" ]]) && [[ "${vlm_mode}" == "remote" ]]; then
     set_env_var "VLM_PORT" "30082"
     set_env_var "RTVI_VLM_MODEL_TO_USE" "openai-compat"
+    # Stream processing builds clip URLs from VST_INGRESS_ENDPOINT and Alert Microservice
+    # hands them to the VLM, which fetches them itself. A remote VLM cannot resolve
+    # the Compose DNS name vst-ingress, so use the host-published ingress port;
+    # url_transform then maps HOST_IP to EXTERNAL_IP.
+    if [[ "${profile}" == "alerts" ]]; then
+      local _vst_ingress_endpoint="${VST_INGRESS_ENDPOINT:-}"
+      if [[ -z "${_vst_ingress_endpoint}" ]]; then
+        _vst_ingress_endpoint='${HOST_IP}:${VST_INGRESS_HOST_PORT:-30888}/vst'
+      fi
+      set_env_var "VST_INGRESS_ENDPOINT" "${_vst_ingress_endpoint}"
+    fi
     # LVS requests defer frame sampling to RT-VLM. Default remote endpoints to
     # five frames per chunk unless their profile or environment overrides it.
     if [[ "${profile}" == "lvs" ]]; then
@@ -1978,7 +1999,7 @@ function state_up() {
     set_env_var "VLM_ENV_FILE" "${vlm_env_file}"
   fi
 
-  # Alerts profile: conditionally set perception prefix for edge (DGX-SPARK, IGX-THOR, AGX-THOR)
+  # Alerts profile: select edge perception Dockerfile and Behavior Analytics config for edge (DGX-SPARK, IGX-THOR, AGX-THOR)
   if [[ "${profile}" == "alerts" ]] && contains_element "${hardware_profile}" "${edge_hardware_profiles[@]}"; then
     set_env_var "PERCEPTION_DOCKERFILE_PREFIX" "EDGE-"
   fi
@@ -2277,6 +2298,11 @@ function state_down() {
   if [[ ${#_compose_project_names[@]} -eq 0 ]]; then
     _compose_project_names=('vss')
   fi
+
+  echo "[WARNING] Full reset: named volumes and the configured VSS_DATA_DIR will be deleted."
+  for _compose_project_name in "${_compose_project_names[@]}"; do
+    echo "[WARNING] To preserve project '${_compose_project_name}', use: docker compose -p ${_compose_project_name} down --remove-orphans"
+  done
 
   for _compose_project_name in "${_compose_project_names[@]}"; do
     echo "[INFO] Bringing down docker compose project '${_compose_project_name}' (with volumes)..."

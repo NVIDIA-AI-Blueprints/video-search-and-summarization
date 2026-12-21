@@ -15,7 +15,7 @@ Additional information regarding Kafka can be found in the [Quickstart Guide](ht
 | --- | --- | --- | --- |
 | `mdx-raw` | Protobuf | `nv.Frame` | The topic where the Perception microservice sends frame metadata. |
 | `mdx-bev` | Protobuf | `nv.Frame` | The topic where the Perception microservice sends Bird's Eye View (BEV) based frame data. |
-| `mdx-behavior` | Protobuf | `nv.Behavior` | The topic used by the analytics pipeline to send behavior data. Refer to [Behavior Processing](/vss/system-components/analytics-microservices/behavior-analytics#behavior-processing) for details. |
+| `mdx-behavior` | Protobuf | `nv.Behavior` | The topic used by the analytics pipeline to send behavior data. Refer to [Behavior Processing](/system-components/analytics-microservices/behavior-analytics#behavior-processing) for details. |
 | `mdx-behavior-plus` | Protobuf | `nv.Behavior` | Used by the analytics pipeline to send enhanced behavior data, like assigning cluster details to behaviors. |
 | `mdx-alerts` | Protobuf | `nv.Behavior` | For all anomaly data sent by the analytics pipeline. |
 | `mdx-events` | Protobuf | `nv.Behavior` | Used for sending various events such as IN/OUT tripwire events and ENTRY/EXIT ROI events. |
@@ -28,7 +28,9 @@ Additional information regarding Kafka can be found in the [Quickstart Guide](ht
 | `mdx-vlm-alerts` | Protobuf | `nv.Behavior` | Used for sending Vision Language Model (VLM) verified alerts. |
 | `mdx-incidents` | Protobuf | `nv.Incident` | Used for sending incident data from the analytics pipeline. |
 | `mdx-vlm-incidents` | Protobuf | `nv.Incident` | Used for sending Vision Language Model (VLM) verified incident data. |
+| `mdx-vlm-errors` | JSON | N/A | Used by RTVI-VLM to publish error events when Kafka error reporting is enabled. |
 | `mdx-embed` | Protobuf | `nv.VisionLLM` | Used for sending embedding data for vector similarity searches. |
+| `mdx-embed-errors` | JSON | N/A | Used by RTVI-Embed to publish error events when Kafka error reporting is enabled. |
 | `mdx-embed-filtered` | Protobuf | `nv.VisionLLM` | Used for sending filtered vision embeddings to Logstash for vector similarity searches. |
 | `mdx-compressed-embeddings` | Protobuf | `nv.Frame` | Used for sending frame metadata with compressed per-object embeddings. |
 | `mdx-vlm-captions` | Protobuf | `nv.VisionLLM` | Used by the RTVI-VLM microservice to publish per-chunk raw captioning events from live streams and file summarization. Consumed by Logstash, which writes the events into Elasticsearch for downstream summarization. |

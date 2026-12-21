@@ -236,7 +236,8 @@ class SearchTuning(BaseModel):
         ge=1,
         description=(
             "Cap how many retrieved hits the VLM critic verifies. The critic is"
-            " best-effort and fail-open: hits beyond this cap stay `unverified`."
+            " best-effort and fail-open: hits beyond this cap carry a null"
+            " `critic_result` (unverified)."
             " Omit to verify every hit (bounded by --top-k). Bounds latency and"
             " remote-VLM cost on large result sets."
         ),
@@ -358,9 +359,9 @@ async def _critic_from(
     """Build the reusable critic stack when this deployment exposes one.
 
     RT-VLM is optional for archive search. Returning ``(None, None, reason)``
-    keeps retrieval available and leaves the result model's fail-open
-    ``unverified`` state untouched; ``reason`` names why verification is off so
-    the caller can surface it instead of leaving a silent wall of ``unverified``.
+    keeps retrieval available, and hits carry no ``critic_result``; ``reason``
+    names why verification is off so the caller can surface it instead of
+    leaving a silent wall of unverified hits.
     """
     rt_vlm = deployment.services.get("rt_vlm")
     if not deployment.has("vst"):
@@ -410,7 +411,7 @@ async def _critic_from(
     # map once per candidate. offset would force that redundant fetch.
     # Cap how many hits the VLM verifies; None = verify every hit (bounded by
     # --top-k). Bounding this caps latency and remote-VLM cost on large result
-    # sets; hits beyond the cap keep their model default of `unverified`.
+    # sets; hits beyond the cap carry no `critic_result`.
     return (
         CriticAgent(
             vlm_analyzer=vlm,
@@ -500,6 +501,22 @@ class SearchGroup(CommandGroup):
         # out of `tuning` (which feeds SearchRuntime) and thread it to the
         # critic instead. None = verify every hit (bounded by --top-k).
         critic_eval_count = tuning.pop("critic_eval_count", None)
+        # Auto-select the fusion method from the VLM tag leg choice. The
+        # legacy `rrf` (embed + attribute, no tag leg) is the default; opting
+        # into the VLM tag leg (--w-tag > 0) auto-selects `weighted_rrf`
+        # (the only method that fuses a tag leg). An explicit
+        # `--fusion-method rrf` with `--w-tag > 0` is a contradiction —
+        # surface it as an input error rather than silently dropping the tag leg.
+        from vss_core.search_core.errors import ConfigurationError
+        from vss_core.search_core.runtime import resolve_fusion_method
+
+        try:
+            tuning["fusion_method"] = resolve_fusion_method(
+                tuning.get("fusion_method"),
+                tuning.get("w_tag") or 0.0,
+            )
+        except ConfigurationError as error:
+            raise InvalidInput(str(error)) from error
         # The library still selects a path by `search_mode`; the CLI just no
         # longer asks the caller to name it. The sub-action is the mode.
         payload["search_mode"] = action
@@ -609,10 +626,10 @@ class SearchGroup(CommandGroup):
             finally:
                 if vlm is not None:
                     await vlm.aclose()
-            # The critic failing to build must be visible: without this the hits
-            # come back ``unverified`` with no distinction from "critic ran but
-            # the VLM could not decide". Surface the reason so the caller (and the
-            # vss-search-archive skill, which reads search_messages) can explain it.
+            # The critic failing to build must be visible: without this every hit
+            # comes back with a null ``critic_result`` and no reason. Surface the
+            # reason so the caller (and the vss-search-archive skill, which reads
+            # search_messages) can explain it.
             if critic is None and disabled_reason:
                 output = output.model_copy(
                     update={

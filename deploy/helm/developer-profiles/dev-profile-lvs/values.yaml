@@ -51,6 +51,7 @@ global:
   # Enable SDRC mode for the VIOS pods.
   vios:
     useSdrc: true
+    maxDevicesSupported: 100
     # Register direct VST camera additions with RT-VLM before caption generation.
     # Both the sensor and streamprocessing charts consume this shared config.
     notificationConfig: |-
@@ -183,7 +184,6 @@ infra:
       - name: mdx-events
       - name: mdx-incidents
       - name: mdx-vlm-incidents
-      - name: mdx-vlm
       - name: mdx-embed
       - name: mdx-embed-filtered
       - name: mdx-vlm-captions
@@ -327,7 +327,7 @@ agent:
       - name: NVIDIA_API_KEY
         value: ''
       - name: OPENAI_API_KEY
-        value: ''
+        value: 'NOAPIKEYSET'
       # Enterprise RAG defaults used by config_rag.yml when enabled.
       - name: RAG_SERVER_URL
         value: 'http://rag-server:8081/v1'
@@ -375,7 +375,7 @@ vss-agent-ui:
   enabled: true
   # NEXT_PUBLIC_* defaults aligned with dev-profile-base; LVS deltas: subtitle + dashboard tab.
   agentApiUrlBase: ""
-  vstApiUrl: ""
+  viosApiUrl: ""
   chatCompletionUrl: ""
   websocketChatUrl: ""
   dashboardKibanaBaseUrl: ""
@@ -438,7 +438,7 @@ vss-agent-ui:
       value: "true"
     - name: NEXT_PUBLIC_MAP_URL
       value: ""
-    - name: NEXT_PUBLIC_MDX_WEB_API_URL
+    - name: NEXT_PUBLIC_VIDEO_ANALYTICS_WEB_API_URL
       value: ""
     - name: NEXT_PUBLIC_RIGHT_MENU_OPEN
       value: "false"
@@ -501,6 +501,11 @@ vss-agent-ui:
 #         http: 80
 #         https: 443
 
+# The version this deployment reports at GET /api/v1/version, answered by the
+# HAProxy ingress. Stamped by .github/scripts/stamp_versions.py from the nearest
+# v* git tag, never by hand. See .github/version-convention.md.
+vssVersion: "3.3.0-rc0"
+
 # LVS profile Ingress: UI, agent, VST, LVS/RT-VLM summarization APIs; optional
 # kibana.* and phoenix.* hosts when those subcharts are enabled.
 vssIngress:
@@ -546,10 +551,12 @@ vssIngress:
   phoenixHost: ""
   kibanaPort: 5601
   phoenixPort: 6006
+  # Optional; default streamer.<global.externalHost or vssIngress.host>.
+  streamerHost: ""
 
 # RTVI umbrella: LVS always-on rtvi-vlm. By default, rtvi-vlm loads the integrated
 # Cosmos checkpoint in-pod. LVS deploys Kafka so
-# RTVI can publish mdx-vlm events while the LVS backend and vss-agent call RTVI over HTTP.
+# RTVI can publish mdx-vlm-captions events while the LVS backend and vss-agent call RTVI over HTTP.
 rtvi:
   enabled: true
   vss-rtvi-cv:
@@ -587,7 +594,7 @@ rtvi:
       - name: KAFKA_INCIDENT_TOPIC
         value: "mdx-vlm-incidents"
       - name: ERROR_MESSAGE_TOPIC
-        value: "vision-llm-errors"
+        value: "mdx-vlm-errors"
       # Generated-output and error buses (empty MESSAGE_BUS/ERROR_BUS disables that bus).
       # Enable the LVS generated-output and error buses.
       - name: MESSAGE_BUS
@@ -665,6 +672,8 @@ rtvi:
         value: "10"
       - name: VLLM_GPU_MEMORY_UTILIZATION
         value: ""
+      - name: VLLM_DISABLED_KERNELS
+        value: "FlashInferFP8ScaledMMLinearKernel"
       # GB300 uses TRITON_ATTN; an empty value preserves the default on other platforms.
       - name: VLLM_ATTENTION_BACKEND
         value: ""
@@ -674,6 +683,15 @@ rtvi:
       # chunk, input width, and input height with 20, 860, and 467 respectively.
       - name: VLM_DEFAULT_NUM_FRAMES_PER_SECOND_OR_FIXED_FRAMES_CHUNK
         value: "1"
+      # Maximum frames per inference chunk; envOverrides can raise the existing cap.
+      - name: RTVI_VLLM_MM_PROCESSOR_VIDEO_NUM_FRAMES
+        value: "256"
+      # Integrated engine context (input + output tokens); preserve the runtime default.
+      - name: VLM_MAX_MODEL_LEN
+        value: "32768"
+      # API cap on output tokens; preserve the runtime default.
+      - name: VLM_MAX_GENERATION_TOKENS
+        value: "16384"
       - name: VLM_INPUT_WIDTH
         value: ""
       - name: VLM_INPUT_HEIGHT
