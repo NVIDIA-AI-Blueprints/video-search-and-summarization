@@ -56,3 +56,65 @@ def test_any_platform_generates_zero_gpu_tasks(
     assert "brev_search" not in meta
     assert "min_vram_gb_per_gpu" not in meta
     assert meta["runtime_deploy"] is False
+
+
+def test_all_platforms_excludes_any_for_deployment_specs(tmp_path: Path) -> None:
+    spec_path = SKILL_DIR / "evals/alerts_cv_response_parser.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ADAPTER_PATH),
+            "--output-dir",
+            str(tmp_path),
+            "--skill-dir",
+            str(SKILL_DIR),
+            "--spec",
+            str(spec_path),
+            "--all-platforms",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "not in PLATFORMS table" not in result.stderr
+
+    stem_dir = tmp_path / spec_path.stem
+    assert not (stem_dir / "any").exists()
+
+    platform_dirs = sorted(p.name for p in stem_dir.iterdir() if p.is_dir())
+    assert platform_dirs == ["h100", "l40s", "rtxpro6000bw"]
+
+    task_tomls = sorted(stem_dir.glob("*/*/task.toml"))
+    assert task_tomls
+    for task_toml in task_tomls:
+        meta = tomllib.loads(task_toml.read_text(encoding="utf-8"))["metadata"]
+        assert meta["platform"] != "ANY"
+        assert meta["runtime_deploy"] is True
+        assert meta["gpu_count"] == 2
+        assert meta["gpu_type"]
+        assert meta["brev_search"]
+        assert meta["min_vram_gb_per_gpu"] > 0
+
+
+def test_explicit_any_rejected_for_deployment_specs(tmp_path: Path) -> None:
+    spec_path = SKILL_DIR / "evals/alerts_cv_response_parser.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ADAPTER_PATH),
+            "--output-dir",
+            str(tmp_path),
+            "--skill-dir",
+            str(SKILL_DIR),
+            "--spec",
+            str(spec_path),
+            "--platform",
+            "ANY",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "ANY" in result.stderr
+    assert not (tmp_path / spec_path.stem / "any").exists()

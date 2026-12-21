@@ -104,6 +104,12 @@ PLATFORMS: dict[str, dict] = {
 
 DEFAULT_PLATFORM = "RTXPRO6000BW"
 
+
+def _allows_any_platform(spec: dict) -> bool:
+    """Zero-GPU ANY tasks are only valid for non-deploying specs that declare ANY."""
+    spec_platforms = (spec.get("resources") or {}).get("platforms") or {}
+    return "ANY" in spec_platforms and not bool(spec.get("runtime_deploy", True))
+
 # Prepended to every instruction.md because the eval runner cannot answer
 # interactive deployment confirmations.
 PREAMBLE = (
@@ -228,6 +234,11 @@ def generate_task(
 ) -> None:
     """Emit one Harbor task directory per entry in spec['expects'].
     Multi-step specs produce step-N/ subdirs; single-step specs are flat."""
+    if platform == "ANY" and not _allows_any_platform(spec):
+        raise ValueError(
+            "platform 'ANY' requires runtime_deploy=false and an explicit "
+            "resources.platforms.ANY declaration in the eval spec"
+        )
     pspec = dict(PLATFORMS[platform])  # copy so we can override per-spec
     # Let the spec's resources.platforms[platform].gpu_count override the
     # adapter default — the spec is authoritative for fleet sizing.
@@ -493,7 +504,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--all-platforms", action="store_true",
-        help="Fan out across every platform in PLATFORMS",
+        help="Fan out across every eligible GPU platform (plus ANY when declared by a non-deploying spec)",
     )
     args = parser.parse_args()
 
@@ -542,12 +553,23 @@ def main() -> None:
 
     # Determine platforms from spec.resources.platforms filtered by CLI
     spec_platforms = list((spec.get("resources") or {}).get("platforms") or {})
+    allows_any = _allows_any_platform(spec)
     if args.platform:
+        if args.platform == "ANY" and not allows_any:
+            parser.error(
+                f"--platform ANY is only valid for non-deploying specs that declare "
+                f"resources.platforms.ANY ({spec_path.name} does not)"
+            )
         platforms = [args.platform]
     elif args.all_platforms:
-        platforms = list(PLATFORMS.keys())
+        platforms = [p for p in PLATFORMS if p != "ANY" or allows_any]
     elif spec_platforms:
         # Use the spec's declared platforms, filtered to known entries
+        if "ANY" in spec_platforms and not allows_any:
+            parser.error(
+                f"{spec_path.name} declares ANY but requires runtime_deploy=false "
+                f"for zero-GPU tasks"
+            )
         platforms = [p for p in spec_platforms if p in PLATFORMS]
         if not platforms:
             print(

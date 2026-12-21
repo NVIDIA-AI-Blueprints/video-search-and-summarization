@@ -283,9 +283,10 @@ Pick the single change you are making — key rotation updates the running provi
 |---|---|---|
 | **Key** (current provider) | `HARNESS_API_KEY` | `provider update` + sandbox `stop`/`start` (no recreate) |
 | **Model** (same endpoint) | `HARNESS_MODEL` | Recreate sandbox (keep current provider and endpoint) |
+| **Deployment URL** (same endpoint) | `VSS_PUBLIC_URL` | Recreate sandbox (keep current provider and endpoint) |
 | **Endpoint** (another host) | `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY` | Import/create provider if new (or `provider update` if its key changed) + recreate sandbox |
 
-When recreating the sandbox for a **model or endpoint** change, if the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, put `HARNESS_BASE_URL` into `harness.env` **before** the reload block below — otherwise the stopped sandbox lookup cannot recover the URL and `openshell sandbox create` may fall back to the wrong endpoint.
+Before **any** sandbox recreation (changing `HARNESS_MODEL`, `HARNESS_BASE_URL`/`HARNESS_PROVIDER`, or `VSS_PUBLIC_URL` alone), if the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, put `HARNESS_BASE_URL` into `harness.env` **before** running the reload block below — otherwise the stopped sandbox lookup cannot recover the URL and `openshell sandbox create` falls back to the default in `openshell.env`.
 
 Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox for its active provider and `HARNESS_BASE_URL`, and sourcing `harness.env` last so explicit overrides win):
 
