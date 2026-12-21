@@ -377,10 +377,16 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             rotation_section = docs_text.split(
                 "## Rotating Keys, Models, or Endpoints", 1
             )[1]
-            self.assertLess(
-                rotation_section.index("already stopped"),
-                rotation_section.index("```bash"),
+            pre_reload_text = rotation_section.split("```bash", 1)[0]
+            self.assertIn(
+                "already stopped",
+                pre_reload_text,
                 "stopped-sandbox HARNESS_BASE_URL guidance must appear before the reload block",
+            )
+            self.assertIn(
+                "VSS_PUBLIC_URL",
+                pre_reload_text,
+                "stopped-sandbox HARNESS_BASE_URL guidance must also cover VSS_PUBLIC_URL recreation",
             )
 
             argv_log = tmp_path / "sandbox_create_argv.txt"
@@ -426,6 +432,37 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
             self.assertIn(
                 "HARNESS_MODEL=nvidia/llama-3.3-nemotron", create_args
+            )
+
+            # Case 4: stopped sandbox recreated for a VSS_PUBLIC_URL-only change still
+            # preserves the selected inference provider and HARNESS_BASE_URL while
+            # passing the updated VSS_PUBLIC_URL.
+            (tmp_path / "harness.env").write_text(
+                "export HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1\n"
+                "export VSS_PUBLIC_URL=http://host.openshell.internal:8777\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    "bash",
+                    "--noprofile",
+                    "--norc",
+                    "-c",
+                    snippet + '\nHARNESS_IMAGE=openshell-hermes-vss:test\n' + create_cmd,
+                ],
+                cwd=tmp_path,
+                env=env_base,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            vss_url_args = argv_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("agent-inference-build", vss_url_args)
+            self.assertIn(
+                "HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1", vss_url_args
+            )
+            self.assertIn(
+                "VSS_PUBLIC_URL=http://host.openshell.internal:8777", vss_url_args
             )
 
         teardown_snippet = _bash_block(ROOT / "docs/openshell.mdx", "## Teardown")
