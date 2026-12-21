@@ -121,7 +121,7 @@ NemoClaw (`v0.0.127`) also binds host port `8080` by default. If NemoClaw's gate
 
 ### 3. Build or pull the Hermes harness image
 
-The build context is the repository checkout root (`.`), and `.hermes/policy.yaml` is baked into the image at `/etc/openshell/policy.yaml`. The tag is derived from the `vss` CLI version, so editing a Skill, the CLI, or the `vss_cli` plugin requires a rebuild.
+The build context is the repository checkout root (`.`), and `.hermes/policy.yaml` is baked into the image at `/etc/openshell/policy.yaml` as the fallback when `--policy` is omitted; Step 4's `--policy .hermes/policy.yaml` takes precedence, so a policy edit needs no rebuild. The tag is derived from the `vss` CLI version, so editing a Skill, the CLI, or the `vss_cli` plugin requires a rebuild.
 
 ```bash
 VERSION="$(cd libs/vss/cli && uvx --with hatch-vcs hatch version)"
