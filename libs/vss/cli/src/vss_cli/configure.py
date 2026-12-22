@@ -80,12 +80,14 @@ def _lvs_readiness(endpoint: str, timeout: float) -> tuple[str, str]:
     RTVI VLM is unavailable, so report it as ``not ready`` (with any JSON
     ``message`` from LVS) rather than claiming warmup, while keeping the probe
     informational so startup does not fail the check or drop the service.
+    Redirects are not followed so a 3xx login redirect cannot resolve to an
+    unrelated HTTP 200 page.
     """
     import httpx
 
     url = f"{endpoint.rstrip('/')}/v1/ready"
     try:
-        response = httpx.get(url, timeout=timeout, follow_redirects=True)
+        response = httpx.get(url, timeout=timeout, follow_redirects=False)
     except httpx.HTTPError as exc:
         return "not ready", f"{type(exc).__name__}: {exc}"
     if response.status_code == 200:
@@ -96,6 +98,20 @@ def _lvs_readiness(endpoint: str, timeout: float) -> tuple[str, str]:
         if reason:
             detail = f"{detail} ({reason})"
     return "not ready", detail
+
+
+def _lvs_readiness_row(endpoint: object, timeout: float) -> str:
+    """Format the informational ``lvs ready`` row for ``vss configure check``."""
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        detail = (
+            "invalid endpoint (expected non-empty string URL)"
+            if isinstance(endpoint, str)
+            else f"invalid endpoint (expected string URL, got {type(endpoint).__name__})"
+        )
+        return f"  {'lvs ready':<14} {'not ready':<12} {endpoint!r}  {detail}"
+    lvs_endpoint = endpoint.strip().rstrip("/")
+    state, detail = _lvs_readiness(lvs_endpoint, timeout)
+    return f"  {'lvs ready':<14} {state:<12} {lvs_endpoint}/v1/ready  {detail}"
 
 
 #: Where a deployment reports its version. Served by the agent; see
@@ -1205,9 +1221,7 @@ def check() -> None:
     # Readiness is informational. A 503 can mean startup or an unavailable
     # dependency, not a missing route, so it must not mark the check stale.
     if deployment.has("lvs"):
-        lvs_endpoint = deployment.endpoint("lvs").rstrip("/")
-        state, detail = _lvs_readiness(lvs_endpoint, _PROBE_TIMEOUT_SECONDS)
-        click.echo(f"  {'lvs ready':<14} {state:<12} {lvs_endpoint}/v1/ready  {detail}")
+        click.echo(_lvs_readiness_row(deployment.endpoint("lvs"), _PROBE_TIMEOUT_SECONDS))
     if not deployment.is_direct_vlm:
         # A bare endpoint has no agent behind it to report a version.
         version, version_detail = _deployment_version(deployment.base_url, _PROBE_TIMEOUT_SECONDS)

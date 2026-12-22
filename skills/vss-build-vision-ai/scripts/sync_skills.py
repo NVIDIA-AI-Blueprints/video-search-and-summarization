@@ -102,10 +102,10 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
     except (OSError, subprocess.TimeoutExpired) as exc:
         return Availability(configured=False, error=f"{vss_bin}: {exc}")
     out = f"{r.stdout or ''}\n{r.stderr or ''}"
-    # The CLI's exact wording for "vss configure never ran".
-    if re.search(r"no deployment configured", out, re.I):
-        return Availability(configured=False)
     if not re.search(r"^commands:", out, re.M):
+        # The CLI's exact wording for "vss configure never ran".
+        if re.search(r"no deployment configured", out, re.I):
+            return Availability(configured=False)
         first = next((line.strip() for line in out.split("\n") if line.strip()), f"exit {r.returncode}")
         return Availability(configured=False, error=first)
     available = set()

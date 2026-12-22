@@ -91,6 +91,28 @@ def test_command_availability_unconfigured():
     assert not av.configured and not av.error
 
 
+def test_command_availability_ignores_unconfigured_phrase_when_commands_table_present():
+    report = (
+        "  agent          ok           https://vss.example:31000/api  HTTP 200\n"
+        "  lvs            ok           https://vss.example:31000/lvs  HTTP 200\n"
+        "  lvs ready      not ready    https://vss.example:31000/lvs/v1/ready"
+        "  HTTP 503 (no deployment configured)\n"
+        "commands:\n"
+        "  vlm       available\n"
+        "  search    unavailable\n"
+        "  analytics available\n"
+    )
+    av = sync_skills.command_availability(
+        "vss",
+        run=lambda *_args, **_kwargs: completed(
+            stdout=report,
+            stderr="configured 2026-09-18T00:00:00+00:00 against https://vss.example:31000\n",
+        ),
+    )
+    assert av.configured and av.available == {"vlm", "analytics"}
+    assert av.base_url == "https://vss.example:31000"
+
+
 def test_command_availability_error_is_first_line():
     av = sync_skills.command_availability(
         "vss", run=lambda cmd, timeout: completed(stderr="boom: cannot reach origin", returncode=1))
@@ -187,6 +209,31 @@ def test_select_skips_alert_probe_when_no_skill_needs_it():
     plain = [s for s in specs() if "alerts" not in s.needs]
     sel = sync_skills.select(plain, run=run)
     assert "vss-ask-video" in sel.active
+
+
+def test_select_preserves_available_groups_when_lvs_503_mentions_no_deployment():
+    report = (
+        "  lvs ready      not ready    https://vss.example:31000/lvs/v1/ready"
+        "  HTTP 503 (no deployment configured)\n"
+        "commands:\n"
+        "  vlm       available\n"
+        "  search    unavailable\n"
+        "  analytics available\n"
+    )
+    plain = [s for s in specs() if "alerts" not in s.needs]
+    sel = sync_skills.select(
+        plain,
+        run=lambda *_args, **_kwargs: completed(
+            stdout=report,
+            stderr="configured 2026-09-18T00:00:00+00:00 against https://vss.example:31000\n",
+        ),
+    )
+    assert sel.active == [
+        "vss-ask-video",
+        "vss-manage-video-io-storage",
+        "vss-query-analytics",
+    ]
+    assert sel.inactive == {"vss-search-archive": "vss command group 'search' unavailable"}
 
 
 # --- application --------------------------------------------------------------
