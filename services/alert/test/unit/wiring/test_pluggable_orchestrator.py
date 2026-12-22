@@ -126,7 +126,8 @@ _recorder_stub = types.ModuleType('metrics.recorder')
 for _fn in (
     'inc_events_after_dedup', 'inc_events_dropped', 'inc_events_skipped_confirmed',
     'observe_video_length', 'observe_vlm_duration', 'observe_vst_duration',
-    'record_event_complete', 'set_per_sensor_labels', 'warm_startup_labels',
+    'record_event_complete', 'set_max_sensor_ids', 'set_per_sensor_labels',
+    'warm_startup_labels',
 ):
     setattr(_recorder_stub, _fn, Mock())
 sys.modules['metrics.recorder'] = _recorder_stub
