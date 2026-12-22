@@ -195,11 +195,6 @@ Stop on an empty `host`; never substitute a constructed one. These values also
 fill HAProxy's `known_host` allowlist, so a wrong hostname `404`s every browser
 request while `curl localhost:7777` still succeeds.
 
-On a sandbox build other than `alerts`, drop the `EXTERNAL_IP` line above and
-leave that variable to the sandbox ([`agent-harness.md`](agent-harness.md)). The
-rest is unchanged: `VSS_PUBLIC_HOST` already carries the secure link, and the
-`known_host` ACL admits it in its own right.
-
 ## Verifying the deploy is reachable externally
 
 After `docker compose up -d`:

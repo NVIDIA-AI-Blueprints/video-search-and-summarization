@@ -111,27 +111,16 @@ on every deployment (`vss vios add`; no agent gate).
 
 ### Ingress is still required
 
-Shipping `vss-haproxy-ingress` is necessary but not sufficient. HAProxy 404s
-any `Host` header outside its `known_host` allowlist, which admits only
-`VSS_PUBLIC_HOST`, `EXTERNAL_IP`, `HOST_IP`, and localhost
-([`services/ingress.md`](services/ingress.md)). The sandbox reaches the host as
-`host.openshell.internal`, so every Compose harness build 404s on its own
-origin until that name holds one of those slots. Set
-`EXTERNAL_IP=host.openshell.internal` in `_builds/<name>/override.env` before
-resolving, and comment the line. `EXTERNAL_IP` is the slot to spend: `HOST_IP`
-must stay bridge-reachable, and the URLs users follow resolve from
-`VSS_PUBLIC_HOST` (on Brev, the FQDN published by the context file, never
-`EXTERNAL_IP`, which holds `host.openshell.internal` and resolves only inside
-the sandbox). Do not ask the user — it is a mechanical consequence of deploying
-the sandbox.
-
-Not on `alerts`: `alert-bridge` rewrites clip URLs from `INTERNAL_IP` to
-`EXTERNAL_IP`, so repointing `EXTERNAL_IP` makes alert evidence unopenable.
-There the curated `haproxy.cfg` is **required** — admit
-`host.openshell.internal` per [`services/ingress.md`](services/ingress.md) and
-leave `EXTERNAL_IP` alone. Do not settle for the origin 404 on the grounds that
-alerts operate reaches Alert Bridge and VA-MCP on their host ports: it costs
-the sandbox the ingress origin every other skill resolves against.
+The sandbox reaches the build only through `vss-haproxy-ingress`, as
+`host.openshell.internal`. HAProxy 404s any `Host` header outside its
+`known_host` allowlist ([`services/ingress.md`](services/ingress.md)), and the
+shipped template admits `HOST_INTERNAL_ALIAS` — `host.openshell.internal` by
+default — in both `known_host` and `h_main`, so the sandbox's origin needs no
+override on any profile. Leave `EXTERNAL_IP` at its browser-facing value:
+`alert-bridge` rewrites clip URLs to it, and pointing it at
+`host.openshell.internal` leaves alert evidence unopenable. A curated
+`patches/haproxy.cfg` keeps both `HOST_INTERNAL_ALIAS` entries of each ACL, or
+the sandbox's origin 404s.
 
 Removal makes any Q3 path a **delta build** unless the request named
 `vss-agent`. Report GPU freed by dropping `llm_*` and, on yes, both UI chat and
