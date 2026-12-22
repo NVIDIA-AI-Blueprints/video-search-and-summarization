@@ -257,7 +257,7 @@ This section says only what a *build* changes about them.
 fresh shell invocation that runs `openshell` must source
 `deploy/docker/services/openshell/openshell.env` and prepend
 `export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"` first.
-When starting the Web UI forward (`openshell forward start -d "$HG:8642" "$SANDBOX"`),
+When starting the Web UI forward (`openshell forward start -d "$HG:8642" "$SANDBOX_NAME"`),
 run it **unpiped** (never pipe through `tee`, because `-d` holds stdout open —
 redirect to a log file if needed, never substitute `setsid` without `-d`), then
 verify with `openshell forward list` and `curl -fs "http://$HG:8642/health"`.
@@ -299,6 +299,7 @@ only through this file:
 
 ```bash
 REPO="$(git rev-parse --show-toplevel)"
+SANDBOX_NAME="${SANDBOX_NAME:-hermes}"
 printf '%s\n' "$SANDBOX_NAME" > "$REPO/_builds/<name>/sandbox"
 ```
 
