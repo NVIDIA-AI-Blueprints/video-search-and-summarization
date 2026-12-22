@@ -536,6 +536,16 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             fake_os.chmod(0o755)
 
             docker_exec_log = tmp_path / "docker_exec.log"
+            # Mimic vss-lvs's distroless image: put a minimal curl wrapper first
+            # on PATH (which ignores -o/-w and prints body) and run without relying
+            # on host curl or /bin/sh.
+            lvs_bin = tmp_path / "lvs_bin"
+            lvs_bin.mkdir()
+            lvs_curl = lvs_bin / "curl"
+            lvs_curl.write_text("#!/bin/sh\necho 'not-real-curl'\n", encoding="utf-8")
+            lvs_curl.chmod(0o755)
+            lvs_python = lvs_bin / "python3"
+            lvs_python.symlink_to(sys.executable)
             fake_docker = versioned_bin / "docker"
             fake_docker.write_text(
                 "#!/bin/sh\n"
@@ -547,7 +557,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 f'    printf "%s\\0" "$@" > "{docker_exec_log}"\n'
                 '    if [ -n "${FAKE_DOCKER_EXEC_FAIL:-}" ]; then exit "$FAKE_DOCKER_EXEC_FAIL"; fi\n'
                 "    shift 2\n"
-                '    exec "$@"\n'
+                f'    PATH="{lvs_bin}" exec "$@"\n'
                 "    ;;\n"
                 "esac\n",
                 encoding="utf-8",
@@ -880,7 +890,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     for arg in docker_exec_log.read_text(encoding="utf-8").split("\0")
                     if arg
                 ]
-                self.assertEqual(exec_argv[:2], ["exec", "vss-rtvi-vlm"])
+                self.assertEqual(exec_argv[:3], ["exec", "vss-rtvi-vlm", "python3"])
                 self.assertEqual(exec_argv[-1], clip_alias_url)
                 self.assertNotIn("--connect-to", " ".join(exec_argv))
 
@@ -951,7 +961,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     for arg in docker_exec_log.read_text(encoding="utf-8").split("\0")
                     if arg
                 ]
-                self.assertEqual(lvs_argv[:2], ["exec", "vss-lvs"])
+                self.assertEqual(lvs_argv[:3], ["exec", "vss-lvs", "python3"])
                 self.assertEqual(lvs_argv[-1], clip_direct_url)
             finally:
                 server.shutdown()

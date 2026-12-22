@@ -377,11 +377,17 @@ set +a
       fi &&
       if [ -n "${CLIP_URL:-}" ]; then
         case "$CLIP_URL" in "${VSS_PUBLIC_URL%/}/"?*) ;; *) false ;; esac &&
-          CLIP_RES="$(docker exec "${MODEL_CONTAINER:-vss-rtvi-vlm}" sh -c \
-            'curl -fsS --connect-timeout 5 --max-time 30 --max-redirs 0 \
-               --noproxy "${no_proxy:+${no_proxy},}${NO_PROXY:+${NO_PROXY},}host.openshell.internal" \
-               -o /dev/null -w "%{http_code} %{size_download}" "$1"' _ "$CLIP_URL")" &&
-          [ "${CLIP_RES%% *}" = 200 ] && [ "${CLIP_RES#* }" -gt 0 ]
+          docker exec "${MODEL_CONTAINER:-vss-rtvi-vlm}" python3 -c '
+    import sys, urllib.parse, urllib.request
+    u = sys.argv[1]
+    class NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k): return None
+    h = [NoRedir()]
+    if (urllib.parse.urlparse(u).hostname or "").lower() == "host.openshell.internal":
+        h.append(urllib.request.ProxyHandler({}))
+    with urllib.request.build_opener(*h).open(u, timeout=30) as r:
+        sys.exit(0 if r.status == 200 and len(r.read(1)) == 1 else 1)
+    ' "$CLIP_URL"
       fi &&
       docker image inspect "$HARNESS_IMAGE" >/dev/null &&
       openshell sandbox delete hermes
