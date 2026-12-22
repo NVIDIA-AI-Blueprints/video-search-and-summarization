@@ -515,26 +515,49 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     re.DOTALL,
                 )
             )
-            clip_matches = [
+            clip_timeline_matches = [
                 m
                 for m in bash_blocks
-                if "vss vios timeline" in m.group(1) and "vss vios clip" in m.group(1)
+                if "vss vios timeline" in m.group(1)
+                and "vss vios clip" not in m.group(1)
             ]
             self.assertEqual(
-                len(clip_matches),
+                len(clip_timeline_matches),
                 1,
-                "rotation section must contain one clip-URL minting bash block using vss vios timeline and clip",
+                "rotation section must contain one interval-selection bash block using vss vios timeline",
             )
-            stopped_clip_matches = [
+            clip_mint_matches = [
+                m
+                for m in bash_blocks
+                if "vss vios clip" in m.group(1)
+                and "vss vios timeline" not in m.group(1)
+            ]
+            self.assertEqual(
+                len(clip_mint_matches),
+                1,
+                "rotation section must contain one clip-generation bash block using vss vios clip",
+            )
+            stopped_timeline_matches = [
                 m
                 for m in bash_blocks
                 if "/vst/api/v1/storage/timelines" in m.group(1)
-                and "/vst/api/v1/storage/file/" in m.group(1)
+                and "/vst/api/v1/storage/file/" not in m.group(1)
             ]
             self.assertEqual(
-                len(stopped_clip_matches),
+                len(stopped_timeline_matches),
                 1,
-                "rotation section must contain one stopped-sandbox clip-URL bash block using host curl requests",
+                "rotation section must contain one stopped-sandbox interval-selection bash block",
+            )
+            stopped_mint_matches = [
+                m
+                for m in bash_blocks
+                if "/vst/api/v1/storage/file/" in m.group(1)
+                and "/vst/api/v1/storage/timelines" not in m.group(1)
+            ]
+            self.assertEqual(
+                len(stopped_mint_matches),
+                1,
+                "rotation section must contain one stopped-sandbox clip-generation bash block",
             )
             delete_matches = [
                 m
@@ -546,21 +569,45 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 1,
                 "rotation section must contain one sandbox deletion bash block after the policy prerequisite",
             )
-            clip_match = clip_matches[0]
-            stopped_clip_match = stopped_clip_matches[0]
+            clip_timeline_match = clip_timeline_matches[0]
+            clip_mint_match = clip_mint_matches[0]
+            stopped_timeline_match = stopped_timeline_matches[0]
+            stopped_mint_match = stopped_mint_matches[0]
             delete_match = delete_matches[0]
             self.assertLess(
-                clip_match.end(),
-                stopped_clip_match.start(),
-                "stopped-sandbox clip-URL block must appear after the running-sandbox clip-URL block",
+                clip_timeline_match.end(),
+                clip_mint_match.start(),
+                "running-sandbox interval selection must precede clip generation",
+            )
+            self.assertIn(
+                "END_TIME",
+                recreate_section[clip_timeline_match.end() : clip_mint_match.start()],
+                "running-sandbox instructions must show where to shorten END_TIME between interval selection and clip generation",
             )
             self.assertLess(
-                stopped_clip_match.end(),
+                clip_mint_match.end(),
+                stopped_timeline_match.start(),
+                "stopped-sandbox interval selection must appear after the running-sandbox blocks",
+            )
+            self.assertLess(
+                stopped_timeline_match.end(),
+                stopped_mint_match.start(),
+                "stopped-sandbox interval selection must precede clip generation",
+            )
+            self.assertIn(
+                "END_TIME",
+                recreate_section[
+                    stopped_timeline_match.end() : stopped_mint_match.start()
+                ],
+                "stopped-sandbox instructions must show where to shorten END_TIME between interval selection and clip generation",
+            )
+            self.assertLess(
+                stopped_mint_match.end(),
                 delete_match.start(),
-                "stopped-sandbox clip-URL block must appear before the sandbox deletion block",
+                "stopped-sandbox clip-URL blocks must appear before the sandbox deletion block",
             )
             self.assertLess(
-                stopped_clip_match.end(),
+                stopped_mint_match.end(),
                 recreate_section.index("**Configure HAProxy"),
                 "clip-URL minting blocks must appear before changing HAProxy ports",
             )
@@ -591,20 +638,24 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn("missing route", troubleshooting_section)
             self.assertIn("rejected `Host` header", troubleshooting_section)
             self.assertIn("/vst/api/v1/sensor/version", troubleshooting_section)
-            clip_block = textwrap.dedent(clip_match.group(1))
-            stopped_clip_block = textwrap.dedent(stopped_clip_match.group(1))
-            self.assertGreaterEqual(
-                stopped_clip_block.count("--noproxy"),
-                2,
-                "both stopped-sandbox curl requests must pass --noproxy",
-            )
-            self.assertGreaterEqual(
-                stopped_clip_block.count(
-                    "--connect-to host.openshell.internal::127.0.0.1:"
-                ),
-                2,
-                "both stopped-sandbox curl requests must pass --connect-to host.openshell.internal::127.0.0.1:",
-            )
+            clip_timeline_block = textwrap.dedent(clip_timeline_match.group(1))
+            clip_mint_block = textwrap.dedent(clip_mint_match.group(1))
+            stopped_timeline_block = textwrap.dedent(stopped_timeline_match.group(1))
+            stopped_mint_block = textwrap.dedent(stopped_mint_match.group(1))
+            for block_name, block in (
+                ("stopped-sandbox timeline", stopped_timeline_block),
+                ("stopped-sandbox clip", stopped_mint_block),
+            ):
+                self.assertIn(
+                    "--noproxy",
+                    block,
+                    f"{block_name} curl request must pass --noproxy",
+                )
+                self.assertIn(
+                    "--connect-to host.openshell.internal::127.0.0.1:",
+                    block,
+                    f"{block_name} curl request must pass --connect-to host.openshell.internal::127.0.0.1:",
+                )
             delete_block = textwrap.dedent(delete_match.group(1))
 
             delete_marker = tmp_path / "sandbox_deleted.marker"
@@ -633,7 +684,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 '    if [ -n "${FAKE_NO_RECORDINGS:-}" ]; then\n'
                 '      printf \'%s\\n\' \'{"recorded":false,"type":"stream","name":"dock-cam","segments":[]}\'\n'
                 "    else\n"
-                '      printf \'%s\\n\' \'{"recorded":true,"type":"stream","name":"dock-cam","segments":[{"start_time":"2026-08-01T12:00:00.000Z","end_time":"2026-08-01T12:00:10.000Z"}]}\'\n'
+                '      printf \'%s\\n\' \'{"recorded":true,"type":"stream","name":"dock-cam","segments":[{"start_time":"2026-08-01T12:00:00.000Z","end_time":"2026-08-01T18:00:00.000Z"}]}\'\n'
                 "    fi\n"
                 "    ;;\n"
                 '  "sandbox exec -n hermes --no-tty -- vss vios clip --sensor dock-cam --start-time 2026-08-01T12:00:00.000Z --end-time 2026-08-01T12:00:10.000Z")\n'
@@ -1092,15 +1143,17 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertFalse(docker_exec_log.exists())
                 delete_marker.unlink()
 
-                # 5j-1: recorded camera stream URL generation from timeline + clip preserves path and query,
-                # and an unrecorded stream leaves CLIP_URL empty so deletion is blocked on a URL change.
+                # 5j-1: recorded camera stream URL generation separates interval selection
+                # from clip minting so an operator can shorten END_TIME on a 6-hour recording
+                # before requesting the clip; unrecorded streams leave CLIP_URL empty and
+                # block both clip generation and sandbox deletion.
                 no_rec_result = subprocess.run(
                     [
                         "bash",
                         "--noprofile",
                         "--norc",
                         "-c",
-                        clip_block
+                        clip_timeline_block
                         + '\nprintf "CLIP=%s\\n" "${CLIP_URL:-}"\n'
                         + delete_block,
                     ],
@@ -1121,13 +1174,37 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertFalse(delete_marker.exists())
                 self.assertFalse(docker_exec_log.exists())
 
+                no_rec_mint = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        clip_timeline_block + "\n" + clip_mint_block,
+                    ],
+                    cwd=tmp_path,
+                    env={
+                        **url_changed_env,
+                        "SENSOR": "dock-cam",
+                        "FAKE_OLD_PORT": str(other_port),
+                        "FAKE_NO_RECORDINGS": "1",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(no_rec_mint.returncode, 0)
+
                 mint_alias = subprocess.run(
                     [
                         "bash",
                         "--noprofile",
                         "--norc",
                         "-c",
-                        clip_block + '\nprintf "%s" "$CLIP_URL"',
+                        clip_timeline_block
+                        + '\nEND_TIME="2026-08-01T12:00:10.000Z"\n'
+                        + clip_mint_block
+                        + '\nprintf "CLIP=%s\\n" "$CLIP_URL"',
                     ],
                     cwd=tmp_path,
                     env={
@@ -1142,11 +1219,15 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertEqual(
                     mint_alias.returncode, 0, mint_alias.stderr or mint_alias.stdout
                 )
+                self.assertIn(
+                    "START_TIME=2026-08-01T12:00:00.000Z\n", mint_alias.stdout
+                )
+                self.assertIn("END_TIME=2026-08-01T18:00:00.000Z\n", mint_alias.stdout)
                 clip_path_and_query = (
                     "/vst/storage/temp_files/dock-cam.mp4?token=cam123&expires=999"
                 )
                 clip_alias_url = f"http://{alias_host}{clip_path_and_query}"
-                self.assertEqual(mint_alias.stdout, clip_alias_url)
+                self.assertIn(f"CLIP={clip_alias_url}\n", mint_alias.stdout)
 
                 clip_direct_env = {
                     **url_changed_env,
@@ -1158,7 +1239,10 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                         "--noprofile",
                         "--norc",
                         "-c",
-                        clip_block + '\nprintf "%s" "$CLIP_URL"',
+                        clip_timeline_block
+                        + '\nEND_TIME="2026-08-01T12:00:10.000Z"\n'
+                        + clip_mint_block
+                        + '\nprintf "CLIP=%s\\n" "$CLIP_URL"',
                     ],
                     cwd=tmp_path,
                     env={
@@ -1174,7 +1258,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     mint_direct.returncode, 0, mint_direct.stderr or mint_direct.stdout
                 )
                 clip_direct_url = f"http://{direct_host}{clip_path_and_query}"
-                self.assertEqual(mint_direct.stdout, clip_direct_url)
+                self.assertIn(f"CLIP={clip_direct_url}\n", mint_direct.stdout)
 
                 # 5j-2: CLIP_URL on a different origin/port -> blocked before docker exec.
                 wrong_clip_origin = subprocess.run(
@@ -1287,8 +1371,10 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertEqual(lvs_argv[:3], ["exec", "vss-lvs", "python3"])
                 self.assertEqual(lvs_argv[-1], clip_direct_url)
 
-                # Subcase 5k: stopped-sandbox host curl clip-URL minting works without a
-                # host DNS / /etc/hosts entry for host.openshell.internal by passing
+                # Subcase 5k: stopped-sandbox host curl clip-URL minting separates interval
+                # selection from clip generation so an operator can shorten END_TIME on a
+                # 6-hour recording (12:00 to 18:00 -> 12:00:10) before calling curl, and works
+                # without a host DNS / /etc/hosts entry for host.openshell.internal by passing
                 # --noproxy and --connect-to host.openshell.internal::127.0.0.1: on both
                 # requests while preserving Host: host.openshell.internal:<port>.
                 delete_marker.unlink()
@@ -1306,7 +1392,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                             "cam-02": [
                                 {
                                     "startTime": "2026-08-01T12:00:00.000Z",
-                                    "endTime": "2026-08-01T12:00:10.000Z",
+                                    "endTime": "2026-08-01T18:00:00.000Z",
                                 }
                             ],
                         }
@@ -1339,7 +1425,10 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                         "--noprofile",
                         "--norc",
                         "-c",
-                        stopped_clip_block + '\nprintf "%s" "$CLIP_URL"',
+                        stopped_timeline_block
+                        + '\nEND_TIME="2026-08-01T12:00:10.000Z"\n'
+                        + stopped_mint_block
+                        + '\nprintf "CLIP=%s\\n" "$CLIP_URL"',
                     ],
                     cwd=tmp_path,
                     env=stopped_mint_env,
@@ -1352,18 +1441,27 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     0,
                     stopped_mint.stderr or stopped_mint.stdout,
                 )
-                self.assertEqual(
+                self.assertIn("RESOLVED_STREAM_ID=cam-02\n", stopped_mint.stdout)
+                self.assertIn(
+                    "START_TIME=2026-08-01T12:00:00.000Z\n", stopped_mint.stdout
+                )
+                self.assertIn(
+                    "END_TIME=2026-08-01T18:00:00.000Z\n", stopped_mint.stdout
+                )
+                self.assertIn(
+                    f"CLIP=http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=stop123&expires=999\n",
                     stopped_mint.stdout,
-                    f"http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=stop123&expires=999",
                 )
                 self.assertEqual(len(requests_log), 2)
                 self.assertEqual(
                     requests_log[0], ("/vst/api/v1/storage/timelines", alias_host)
                 )
                 self.assertEqual(requests_log[1][1], alias_host)
+                clip_req = urllib.parse.urlsplit(requests_log[1][0])
+                self.assertEqual(clip_req.path, "/vst/api/v1/storage/file/cam-02/url")
                 self.assertEqual(
-                    urllib.parse.urlsplit(requests_log[1][0]).path,
-                    "/vst/api/v1/storage/file/cam-02/url",
+                    urllib.parse.parse_qs(clip_req.query, keep_blank_values=True),
+                    expected_clip_qs,
                 )
 
                 # Relative /storage/... videoUrl from VST is re-anchored under /vst/ on VSS_PUBLIC_URL.
@@ -1382,7 +1480,10 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                         "--noprofile",
                         "--norc",
                         "-c",
-                        stopped_clip_block + '\nprintf "%s" "$CLIP_URL"',
+                        stopped_timeline_block
+                        + '\nEND_TIME="2026-08-01T12:00:10.000Z"\n'
+                        + stopped_mint_block
+                        + '\nprintf "CLIP=%s\\n" "$CLIP_URL"',
                     ],
                     cwd=tmp_path,
                     env=stopped_mint_env,
@@ -1395,12 +1496,56 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     0,
                     stopped_mint_rel.stderr or stopped_mint_rel.stdout,
                 )
-                self.assertEqual(
+                self.assertIn(
+                    f"CLIP=http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=rel123\n",
                     stopped_mint_rel.stdout,
-                    f"http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=rel123",
                 )
 
-                # Empty timelines from VST leave CLIP_URL empty and fail closed before deletion.
+                # Short recording works directly across both blocks without overriding END_TIME.
+                routes["/vst/api/v1/storage/timelines"] = (
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "cam-02": [
+                                {
+                                    "startTime": "2026-08-01T12:00:00.000Z",
+                                    "endTime": "2026-08-01T12:00:10.000Z",
+                                }
+                            ],
+                        }
+                    ).encode("utf-8"),
+                    {},
+                )
+                stopped_mint_default = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        stopped_timeline_block
+                        + "\n"
+                        + stopped_mint_block
+                        + '\nprintf "CLIP=%s\\n" "$CLIP_URL"',
+                    ],
+                    cwd=tmp_path,
+                    env=stopped_mint_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    stopped_mint_default.returncode,
+                    0,
+                    stopped_mint_default.stderr or stopped_mint_default.stdout,
+                )
+                self.assertIn(
+                    f"CLIP=http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=rel123\n",
+                    stopped_mint_default.stdout,
+                )
+
+                # Empty timelines from VST leave CLIP_URL empty and fail closed before
+                # both clip generation and sandbox deletion.
                 routes["/api/v1/version"] = valid_version
                 routes["/vst/api/v1/storage/timelines"] = (
                     200,
@@ -1408,13 +1553,33 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     b"{}\n",
                     {},
                 )
+                requests_log.clear()
+                stopped_empty_mint = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        stopped_timeline_block + "\n" + stopped_mint_block,
+                    ],
+                    cwd=tmp_path,
+                    env=stopped_mint_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(stopped_empty_mint.returncode, 0)
+                self.assertEqual(
+                    requests_log, [("/vst/api/v1/storage/timelines", alias_host)]
+                )
+
                 stopped_empty = subprocess.run(
                     [
                         "bash",
                         "--noprofile",
                         "--norc",
                         "-c",
-                        stopped_clip_block
+                        stopped_timeline_block
                         + '\nprintf "CLIP=%s\\n" "${CLIP_URL:-}"\n'
                         + delete_block,
                     ],

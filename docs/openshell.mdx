@@ -337,14 +337,22 @@ set +a
 - **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**:
   - **Provider prerequisite**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command).
   - **Deployment URL host or port prerequisite** (see [Policy and boundary](#policy-and-boundary) and [Step 5](#5-verify-and-connect-to-a-running-vss-deployment)): Both `.hermes/policy.yaml` (`vss-backend`) and `.hermes/boundary.yaml` (`vss-backend-max`) allow only `host.openshell.internal:7777`, and [Step 4](#4-register-the-inference-provider-and-create-the-sandbox) passes `--policy .hermes/policy.yaml`. In addition, `deploy/docker/services/infra/haproxy/haproxy.cfg.template` binds `${HAPROXY_BIND_ADDR}:${HAPROXY_PORT}`, admits `"${HOST_INTERNAL_ALIAS}"` and `"${HOST_INTERNAL_ALIAS}:${HAPROXY_PORT}"` in `known_host` and `h_main`, and denies any other HTTP `Host` header with HTTP `404` (causing `vss configure` to find no services). If you set `HAPROXY_HOST_PORT=8777` while keeping `HAPROXY_PORT=7777` and `VSS_PUBLIC_HOST` at the host IP, HAProxy returns `404` for `Host: host.openshell.internal:8777`, and even if you add `known_host`/`h_main` rules, container-to-container clip downloads still fail because `deploy/docker/services/infra/haproxy/compose.yml` aliases `${HOST_INTERNAL_ALIAS}` directly to the `vss-haproxy-ingress` container while `vss vios clip` preserves port `8777` (`libs/vss/cli/src/vss_cli/vios_group.py`) and HAProxy listens only on port `7777`. If `VSS_PUBLIC_URL` moves to a different host or port, complete these steps **before** you delete the sandbox:
-    1. **Mint `CLIP_URL` before changing ports (required when Compose services fetch clips through `${HOST_INTERNAL_ALIAS}`)**: While the existing `hermes` sandbox can still reach VIOS on the current port, select one recorded interval from `vss vios timeline --sensor <name>`, mint a clip with `vss vios clip --sensor <name> --start-time <start> --end-time <end>` (passing both timestamps is required for recorded camera streams and also works for uploaded video files; for a long continuous camera segment you may shorten `END_TIME` within that segment), and replace only the origin of the returned `media_url` with the target `$VSS_PUBLIC_URL` while preserving its path and query (requires `jq` and `python3` on the host):
+    1. **Mint `CLIP_URL` before changing ports (required when Compose services fetch clips through `${HOST_INTERNAL_ALIAS}`)**: While the existing `hermes` sandbox can still reach VIOS on the current port, first select a recorded interval from `vss vios timeline --sensor <name>` (passing both timestamps is required for recorded camera streams and also works for uploaded video files; requires `jq` and `python3` on the host):
        ```bash
        : "${SENSOR:?set SENSOR to a recorded VIOS sensor name (check: openshell sandbox exec -n hermes -- vss vios list)}"
-       : "${VSS_PUBLIC_URL:?reload openshell.env/harness.env or set target VSS_PUBLIC_URL}"
-       CLIP_URL=""
+       START_TIME="" END_TIME="" CLIP_URL=""
        TL_JSON="$(openshell sandbox exec -n hermes --no-tty -- vss vios timeline --sensor "$SENSOR")" &&
          START_TIME="$(printf '%s\n' "$TL_JSON" | jq -er 'select(.recorded == true) | .segments[0].start_time | select(type == "string" and length > 0)')" &&
          END_TIME="$(printf '%s\n' "$TL_JSON" | jq -er 'select(.recorded == true) | .segments[0].end_time | select(type == "string" and length > 0)')" &&
+         printf 'START_TIME=%s\nEND_TIME=%s\n' "$START_TIME" "$END_TIME"
+       ```
+       For a long continuous recording (for example, `12:00` to `18:00`), shorten `END_TIME` within that segment before minting the clip (for example, `END_TIME="2026-08-01T12:00:10.000Z"`). Then mint the clip with `vss vios clip` and replace only the origin of the returned `media_url` with the target `$VSS_PUBLIC_URL` while preserving its path and query:
+       ```bash
+       CLIP_URL=""
+       : "${SENSOR:?set SENSOR to a recorded VIOS sensor name (check: openshell sandbox exec -n hermes -- vss vios list)}" &&
+         : "${START_TIME:?select a recorded interval first}" &&
+         : "${END_TIME:?select a recorded interval first}" &&
+         : "${VSS_PUBLIC_URL:?reload openshell.env/harness.env or set target VSS_PUBLIC_URL}" &&
          CLIP_JSON="$(openshell sandbox exec -n hermes --no-tty -- \
            vss vios clip --sensor "$SENSOR" --start-time "$START_TIME" --end-time "$END_TIME")" &&
          RAW_CLIP_URL="$(printf '%s\n' "$CLIP_JSON" | jq -er '.media_url | select(type == "string" and length > 0)')" &&
@@ -361,10 +369,10 @@ set +a
        print(urllib.parse.urlunsplit((target.scheme, target.netloc, path, media.query, "")))
        ' "$VSS_PUBLIC_URL" "$RAW_CLIP_URL")"
        ```
-       If the sandbox is already stopped, after Step 2 (once HAProxy serves on the target `$VSS_PUBLIC_URL`) you can instead read a recorded `[startTime, endTime]` interval from `GET ${VSS_PUBLIC_URL%/}/vst/api/v1/storage/timelines` and request `GET ${VSS_PUBLIC_URL%/}/vst/api/v1/storage/file/<stream_id>/url?startTime=<start>&endTime=<end>&blocking=true` (both `startTime` and `endTime` are required; omitting them returns HTTP `400`). Because `host.openshell.internal` is defined only as a Docker network alias (`deploy/docker/services/infra/haproxy/compose.yml`) and is not registered on the Linux host, pass `--noproxy` and `--connect-to host.openshell.internal::127.0.0.1:` on both `curl` requests so they connect to `127.0.0.1` while preserving the target `Host` header (optional: set `STREAM_ID` to pick a specific stream; for a long continuous recording you may shorten `END_TIME` within that segment), then re-anchor `videoUrl` to `$VSS_PUBLIC_URL` while preserving its `/vst/...` path and query (requires `curl`, `jq`, and `python3` on the host):
+       If the sandbox is already stopped, after Step 2 (once HAProxy serves on the target `$VSS_PUBLIC_URL`) you can instead read a recorded `[startTime, endTime]` interval from `GET ${VSS_PUBLIC_URL%/}/vst/api/v1/storage/timelines` and request `GET ${VSS_PUBLIC_URL%/}/vst/api/v1/storage/file/<stream_id>/url?startTime=<start>&endTime=<end>&blocking=true` (both `startTime` and `endTime` are required; omitting them returns HTTP `400`). Because `host.openshell.internal` is defined only as a Docker network alias (`deploy/docker/services/infra/haproxy/compose.yml`) and is not registered on the Linux host, pass `--noproxy` and `--connect-to host.openshell.internal::127.0.0.1:` on both `curl` requests so they connect to `127.0.0.1` while preserving the target `Host` header (optional: set `STREAM_ID` to pick a specific stream; requires `curl`, `jq`, and `python3` on the host). First select a recorded stream and interval:
        ```bash
        : "${VSS_PUBLIC_URL:?reload openshell.env/harness.env or set target VSS_PUBLIC_URL}"
-       CLIP_URL=""
+       RESOLVED_STREAM_ID="" START_TIME="" END_TIME="" CLIP_URL=""
        TL_MAP="$(curl -fsS --connect-timeout 5 --max-time 10 --max-redirs 0 \
          --noproxy "${no_proxy:+${no_proxy},}${NO_PROXY:+${NO_PROXY},}host.openshell.internal" \
          --connect-to host.openshell.internal::127.0.0.1: \
@@ -382,6 +390,16 @@ set +a
          RESOLVED_STREAM_ID="$(printf '%s\n' "$SEG_JSON" | jq -er '.stream_id')" &&
          START_TIME="$(printf '%s\n' "$SEG_JSON" | jq -er '.start_time')" &&
          END_TIME="$(printf '%s\n' "$SEG_JSON" | jq -er '.end_time')" &&
+         printf 'RESOLVED_STREAM_ID=%s\nSTART_TIME=%s\nEND_TIME=%s\n' \
+           "$RESOLVED_STREAM_ID" "$START_TIME" "$END_TIME"
+       ```
+       For a long continuous recording (for example, `12:00` to `18:00`), shorten `END_TIME` within that segment before sending the clip request (for example, `END_TIME="2026-08-01T12:00:10.000Z"`) so VIOS generates the clip within `curl`'s 30-second timeout. Then request `videoUrl` and re-anchor `CLIP_URL` to `$VSS_PUBLIC_URL` while preserving its `/vst/...` path and query:
+       ```bash
+       CLIP_URL=""
+       : "${VSS_PUBLIC_URL:?reload openshell.env/harness.env or set target VSS_PUBLIC_URL}" &&
+         : "${RESOLVED_STREAM_ID:?select a recorded interval first}" &&
+         : "${START_TIME:?select a recorded interval first}" &&
+         : "${END_TIME:?select a recorded interval first}" &&
          STREAM_SEG="$(printf '%s' "$RESOLVED_STREAM_ID" | jq -sRr @uri)" &&
          CLIP_JSON="$(curl -fsS -G --connect-timeout 5 --max-time 30 --max-redirs 0 \
            --noproxy "${no_proxy:+${no_proxy},}${NO_PROXY:+${NO_PROXY},}host.openshell.internal" \
