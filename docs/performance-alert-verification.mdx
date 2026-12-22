@@ -13,6 +13,9 @@ latency, and verified alert throughput across the RTX Pro 4500 SE, RTX Pro 6000 
 H100, DGX Spark, and AGX Thor platforms using RT-DETR and Grounding DINO
 (GDINO) with Cosmos3 Nano Reasoner (CR3) precision variants.
 
+The **Helm** tab reports a separate synthetic alerts benchmark that bypasses CV
+detection and analytics. It has its own test configuration, described in that tab.
+
 ## Test Configuration
 
 | Parameter | Value |
@@ -106,8 +109,10 @@ GDINO and RT-DETR with Cosmos3 Nano Reasoner (CR3).
 </Tab>
 <Tab title="Helm">
 
-RTX PRO 6000 Blackwell Server Edition, **one RT-VLM replica**. These synthetic
-alert verification results use a separate configuration from the platform tabs.
+This tab reports a synthetic alerts benchmark on RTX PRO 6000 Blackwell Server
+Edition with **one RT-VLM replica**. Synthetic incidents replace CV detection and
+analytics, so these results measure alert verification only and are not directly
+comparable with the other tabs.
 
 ### Test Configuration
 
@@ -119,6 +124,41 @@ alert verification results use a separate configuration from the platform tabs.
 | Verification clip | 10 seconds |
 | Alert rate | 3 synthetic alerts per stream per minute |
 | Test duration | 60 minutes per stream count |
+
+### Methodology
+
+Alert Microservice (Alert Bridge, abbreviated AB in the charts) consumes incidents
+from Kafka, retrieves the matching video clip from VST, and asks RT-VLM to verify
+the incident. In this benchmark, a test evaluator generates the incidents in place
+of CV detection and analytics. The deployed services still retrieve real video and
+run the VLM on it.
+
+![Synthetic alerts workflow: test evaluator to Kafka, Alert Microservice, RT-VLM, and a verification result, with VST supplying video. E2E spans the incident video-end timestamp to result ready.](./assets/images/alert-verification-performance/synthetic-alerts-workflow.svg)
+
+1. **Prepare the streams.** The test creates the configured number of streams
+   from copies of one source video. Each stream has its own identifier but the
+   same content. Incidents are sent only after every stream is available in VST.
+2. **Generate incidents.** The evaluator assigns incidents to streams in
+   round-robin order at three incidents per stream per minute. Each incident names
+   a stream, an alert category, and a video interval that has already ended.
+   The total target rate, called the offered load, is
+   `offered requests/s = streams × 3 / 60`. For example, 100 streams offer
+   5 requests/s, or 18,000 incidents over one hour.
+3. **Publish to Kafka.** The evaluator publishes each incident to the Kafka
+   incident topic that Alert Microservice consumes.
+4. **Verify.** Alert Microservice fetches the clip from VST and submits it to
+   RT-VLM. A verdict can confirm or reject the incident; both count as completed
+   work, so throughput is not a count of confirmed alerts.
+5. **Measure.** E2E latency starts at the video-end timestamp in the incident and
+   ends when Alert Microservice marks the result ready for publication to
+   Elasticsearch. It includes Kafka and worker queueing, video retrieval, and VLM
+   verification. It excludes the video interval itself, Elasticsearch indexing,
+   and delivery to the user interface. That is why a 10-second clip can be
+   verified in under one second.
+
+These results characterize verification performance for this synthetic workload.
+They do not measure upstream detection performance or detection and verification
+accuracy.
 
 ### Throughput and Latency
 
@@ -136,101 +176,64 @@ alert verification results use a separate configuration from the platform tabs.
 | 120 | 6.00 | 0.8432 | 1.7384 | 2.4365 | 0.9190 | 0.4517 |
 | 140 | 7.00 | 1.0098 | 2.1248 | 2.4962 | 1.0327 | 0.4515 |
 
-Offered load is `streams × 3 / 60` requests/s. Served throughput is the median
-steady-state rate of RT-VLM `video_file_queries_processed`, rather than a count
-of confirmed alerts. The one-stream rate (0.05 requests/s) is below the served
-metric's resolution. Small offered/served differences at 70 and 90 streams
-reflect the reported rate summary, not whole-run completion ratios.
+Served req/s is the median steady-state rate of the RT-VLM
+`video_file_queries_processed` metric. At one stream, the offered load
+(0.05 requests/s) is below the resolution of this metric. The small gaps between
+offered and served rates at 70 and 90 streams come from how the rate is
+summarized, not from the share of requests completed over the run.
 
 ![Offered and median served VLM request throughput for one RT-VLM replica.](./assets/images/alert-verification-performance/request-throughput.svg)
 
 At 140 streams, served throughput reaches **7 requests/s**, with **1.01 s average
-and 2.12 s P90 E2E latency**. No throughput plateau was observed within this
-sweep; the single-replica maximum capacity was not determined. Each point is a
-single one-hour run. The one-stream P99 of 2.9129 s is retained as reported.
+and 2.12 s P90 E2E latency**. Throughput had not plateaued at the end of the sweep,
+so the maximum capacity of one replica was not determined. Each point is a single
+one-hour run; the one-stream P99 of 2.9129 s is reported as measured.
 
 <Note>
-The report records zero verification failures at every load. Successful verdicts
-include both confirmed and rejected alerts. At 140 streams, the evaluator counts
-23,040 successful verdicts from 25,199 submitted alerts (25,200 nominal target).
-The source suggests an evaluator counting limit, but the shortfall has not been
-reconciled. Matching served/offered rates and low average consumer lag do not
-establish lossless completion. At all lower loads, every submitted alert has a
-successful verdict.
+No verification failures were recorded at any load. Below 140 streams, every
+submitted alert received a verdict. At 140 streams, the evaluator counted 23,040
+verdicts for 25,199 submitted alerts (target 25,200). The gap may be an evaluator
+counting limit but has not been confirmed, so do not treat the 140-stream run as
+lossless, even though its served and offered rates match.
 </Note>
 
-### Synthetic Alerts and Stage Interpretation
+### Reading the Stage Metrics
 
-#### Synthetic Alert Methodology
+Alert Microservice records each stage of the verification path in its
+`alert_bridge_*` Prometheus histograms. The stages are nested rather than
+sequential: Worker Processing contains VST Fetch and VLM Inference, and E2E
+contains everything else.
 
-The synthetic alerts benchmark measures how quickly the system verifies alerts
-as the number of streams and incoming incidents increases. An incident message
-describes a possible event for the system to verify. The test evaluator generates
-these messages in place of computer vision (CV) detection and analytics. The
-deployed services still retrieve real video and run a vision language model (VLM)
-to verify each incident.
+| Stage | Metric | What it measures |
+| --- | --- | --- |
+| AB Consumer Lag | `alert_bridge_kafka_lag_duration_seconds` | Kafka publication to consumption by Alert Microservice. This is elapsed time, not the number of messages waiting in Kafka. |
+| Worker Queue Wait | `alert_bridge_worker_queue_wait_duration_seconds` | Consumption to worker assignment. |
+| VST Fetch | `alert_bridge_vst_duration_seconds` | Requesting the clip URL from VST. It does not include clip playback or the VLM loading the video. |
+| VLM Inference | `alert_bridge_vlm_duration_seconds` | One RT-VLM request, from submission to response, recorded per attempt including retries and failed calls. It covers network time, RT-VLM queueing, video decoding, and model execution, not GPU inference alone. |
+| Worker Processing | `alert_bridge_worker_processing_seconds` | Worker assignment to result ready, including VST Fetch, VLM Inference, and other processing overhead. |
+| E2E | `alert_bridge_e2e_duration_seconds` | Incident video-end timestamp to result ready. It also includes any time between that timestamp and Kafka publication, which in this benchmark is the evaluator's own timing, not CV detection. |
 
-The diagram shows the verification path, with video preparation, reporting, and
-E2E timing boundaries called out separately.
+Compare the stage curves to find where the delay grows:
 
-![Synthetic alerts workflow: test evaluator to Kafka, Alert Agent, RT-VLM, and a verification result, with VST supplying video. E2E spans the incident video-end timestamp to result ready.](./assets/images/alert-verification-performance/synthetic-alerts-workflow.svg)
+- **Consumer lag rises while VLM Inference stays flat.** Incidents are waiting
+  before consumption, usually because of backpressure from downstream. To find the
+  limiting service, check `alert_bridge_capacity_wait_seconds` as described in
+  [Monitoring throughput](/system-components/analytics-microservices/alerts-microservice#monitoring-throughput).
+- **VLM Inference rises while consumer lag and worker queue wait stay low.** The
+  delay is in the RT-VLM request path.
 
-E2E timing starts at the video end timestamp declared in the incident and ends
-when Alert Agent marks the verification result ready. Video preparation and the
-preceding video interval are outside this measurement, as are subsequent
-Elasticsearch indexing and delivery to the user interface. The one-replica setting
-shown above applies to the results in this tab.
+Because the stages overlap, do not add stage timings together to get E2E. The same
+applies to percentiles: each P90 or P99 is estimated from its own histogram.
 
-- **Prepare the video streams.** The test setup creates the configured number of
-  streams from copies of one source video. Each stream has its own identifier
-  but uses the same video content. Before sending incidents, the test waits until
-  the streams are available in VST, the video storage service.
-
-- **Set the target incident rate.** For the results shown here, the test targets
-  three synthetic incidents per stream per minute. Each stream count is tested
-  for 60 minutes with one instance (replica) of the RT-VLM service. The total
-  target rate, called the offered load, is
-  `offered requests/s = number of streams × 3 / 60`. For example, 100 streams
-  correspond to 5 requests/s and a target of 18,000 incidents over one hour.
-  Actual submission and completion counts can differ from this target and are
-  reported separately.
-
-- **Generate synthetic incidents.** The evaluator assigns an incident to each
-  stream in turn, then repeats the sequence (round-robin distribution). Each
-  incident identifies a stream, an alert category, and the start and end times
-  of a video interval that has already ended when the incident is sent.
-
-- **Publish incidents to Kafka.** The evaluator publishes the generated incidents
-  to the Kafka incident topic, the message stream consumed by Alert Agent.
-
-- **Retrieve video and verify the incident.** Alert Agent retrieves the
-  corresponding video clip from VST and submits it to RT-VLM for verification.
-  A completed verification can confirm or reject the incident. Both verdicts
-  count as completed work. Processing throughput measures how much work the
-  service handles; it does not count only confirmed alerts.
-
-- **Measure verification latency.** End-to-end (E2E) latency starts at the end
-  timestamp in the incident message and ends when Alert Agent marks the result
-  ready for publication to Elasticsearch. This includes waiting in Kafka and
-  worker queues, video retrieval, and verification processing. It excludes the
-  duration of the preceding video interval, Elasticsearch indexing, and delivery
-  to the user interface. A 10-second clip can therefore have a verification
-  latency below one second because its video interval has already ended.
-
-These results characterize verification performance for the specified
-synthetic workload. They do not measure upstream detection performance
-or establish detection or verification accuracy.
-
-#### Average Latency
+### Average Latency
 
 ![Average stage and E2E latency versus concurrent streams for one RT-VLM replica.](./assets/images/alert-verification-performance/average-stage-latency.svg)
 
 Average VLM inference increases from 0.2761 s at one stream to 0.6810 s at 140,
-while VST fetch averages 0.2493–0.2942 s across the sweep. Average AB consumer
-lag stays below 0.020 s and worker queue wait below 0.001 s. Worker Processing
-and E2E overlap their component stages; do not sum stage timings or percentiles.
-Percentiles are histogram estimates; none of the one-replica values reach the
-report's stated AB consumer lag or E2E histogram ceilings.
+while VST fetch averages 0.2493–0.2942 s across the sweep. Average AB consumer lag
+stays below 0.020 s and worker queue wait below 0.001 s, so queueing before the
+worker adds almost nothing at these loads. No value reaches the upper bucket limit
+of the AB consumer lag or E2E histograms, so none of the percentiles are clipped.
 
 </Tab>
 </Tabs>
