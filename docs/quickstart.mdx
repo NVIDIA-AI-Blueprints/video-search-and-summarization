@@ -42,13 +42,11 @@ The exact service set depends on the deployment path:
   `vss-rtvi-vlm` on port `8018`; there is no separate Cosmos3 Reasoner
   container. The default NemoClaw harness runs on the host outside the Compose
   project and connects the UI chat to its OpenClaw sandbox.
-- **Manual Docker Compose:** The stock base profile adds the in-stack VSS Agent
-  to those services. It uses the configured LLM to route requests and
-  orchestrate VSS tools.
+- **Manual Docker Compose:** The stock base profile deploys the same services.
 
-Build Vision AI removes the in-stack `vss-agent` service whether you select
-NemoClaw or no harness. It deploys that service only when your request
-explicitly names the in-stack Agent, its REST API, or its chat workflow.
+No developer profile ships the in-stack VSS Agent. To chat from the VSS UI,
+connect an external agent harness such as NemoClaw through the UI's harness
+adapter; otherwise drive the deployment with the `vss` CLI.
 
 ## Agent Harness Options
 
@@ -67,10 +65,9 @@ supported options.
 
 <Note>
 When you deploy with Build Vision AI, NemoClaw runs on the host outside the
-Docker Compose project, and the in-stack VSS Agent is omitted unless the request
-explicitly names it. The manual Docker Compose base-profile commands later on
-this page use the stock `COMPOSE_PROFILES` and still deploy the NAT-based VSS
-Agent.
+Docker Compose project. The base profile ships no in-stack VSS Agent on either
+deployment path, including the manual Docker Compose commands later on this
+page.
 
 Use one NemoClaw setup route for a deployment. For this quickstart, let Build
 Vision AI provision the harness when it prompts you. Use the standalone
@@ -495,7 +492,6 @@ Use the selected developer profile with its checked-in `.env` file and a local
 <Note>
 - Set the NGC CLI API key, then run the deploy commands for your GPU type. Set `HF_TOKEN` only when the selected model downloads gated or rate-limited weights from Hugging Face. See [NGC + Hugging Face API Keys](/getting-started/prerequisites#ngc--hugging-face-api-keys).
 - Refer to [Configure the LLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-llm) and [Configure the VLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm) for all LLM and VLM (local and remote) configuration options.
-- For **Nemotron Omni** video+audio with a remote VLM, set `ENABLE_AUDIO=true` and follow [Using Nemotron Omni (audio-enabled remote VLM)](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm#using-nemotron-omni-audio-enabled-vlm) in [Configure the VLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm).
 - For advanced settings and Agent Customization, edit the profile `user-overrides.env`.
 </Note>
 
@@ -1119,7 +1115,7 @@ service set, message-bus behavior, and agent/UI settings together.
 
 </Note>
 
-### Verify the manual in-stack Agent deployment
+### Verify the manual deployment
 
 Once the deployment is complete, check that all the containers are running and healthy:
 
@@ -1127,16 +1123,16 @@ Once the deployment is complete, check that all the containers are running and h
 docker ps
 ```
 
-Once all the containers are running, you can access the agent UI at `http://<HOST_IP>:7777/`.
+Once all the containers are running, you can access the VSS UI at `http://<HOST_IP>:7777/`.
 
 #### If the UI Doesn't Load
 
 If `http://<HOST_IP>:7777/` does not open, run these checks before redeploying:
 
-1. Check the VSS Agent health endpoint:
+1. Check the RT-VLM readiness endpoint:
 
    ```bash
-   curl -fsS "http://<HOST_IP>:8000/health"
+   curl -fsS "http://<HOST_IP>:8018/v1/health/ready"
    ```
 
 2. Confirm the expected base-profile containers are running and healthy:
@@ -1145,8 +1141,7 @@ If `http://<HOST_IP>:7777/` does not open, run these checks before redeploying:
    docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
    ```
 
-   Look for the VSS Agent, VSS Agent UI, VIOS/VST, Nemotron LLM,
-   `vss-rtvi-vlm`, and Phoenix containers.
+   Look for the VSS Agent UI, VIOS/VST, and `vss-rtvi-vlm` containers.
 
 3. If containers are unhealthy or certain services are unresponsive, check the corresponding
    container logs for startup, or configuration errors.
@@ -1158,138 +1153,22 @@ If `http://<HOST_IP>:7777/` does not open, run these checks before redeploying:
 For the recommended agent-guided deployment path, see
 [Deploy the base profile](/getting-started/quickstart#deploy-the-base-profile).
 
-## Use the manually deployed in-stack Agent
+## Use the manual deployment
 
-The upload, chat, and report steps in this section require the manual stock
-Compose deployment, or a Build Vision AI request that explicitly retained the
-in-stack VSS Agent. For the default agentless Skill deployment, use the
-[Agent Skills walkthrough](#agent-skills-walkthrough) instead.
+The manual base deployment ships no in-stack VSS Agent, so the VSS UI starts
+without its chat sidebar. Use one of these to work with it:
 
-### Upload a video
+- **An external agent harness.** Connect NemoClaw or another harness to the UI
+  through the harness adapter: set `VSS_AGENT_ADAPTER_ENABLED=true` and the
+  `VSS_AGENT_BACKEND_*` settings described in the profile's `overrides.env`.
+  The chat sidebar turns on with the adapter.
+- **The `vss` CLI.** Run `vss configure --base-url http://<HOST_IP>:7777`, then
+  use the same operations as the
+  [Agent Skills walkthrough](#agent-skills-walkthrough).
 
-In the chat interface, drag and drop the video `warehouse_safety_0001.mp4` into the chat window.
+### Tear down the manual deployment
 
-<Frame>
-  <img src="./assets/images/agent-workflows/base_upload_video_1.png" alt="New chat window" />
-</Frame>
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_upload_video_2.png" alt="Upload success popup" />
-</Frame>
-
-Once the video is uploaded, the agent will respond with the playback clip.
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_upload_video_3.png" alt="Video uploaded" />
-</Frame>
-
-### Ask the Agent questions
-
-You can now ask the agent questions about the video. Here is an example:
-
-```bash
-Is the worker wearing PPE?
-```
-
-The agent will show the intermediate steps of the agent's reasoning while the response is being generated and then output the final answer.
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_query_ppe.png" alt="Query: Is the worker wearing PPE?" />
-</Frame>
-
-Follow up questions can be asked, for example:
-
-```bash
-When did the worker climb up the ladder?
-```
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_query_climb_ladder.png" alt="Query: When did the worker climb up the ladder?" />
-</Frame>
-
-Other examples of general supported queries include:
-
-- List all available sensors
-- Fetch the video for `<sensor-id>` or `<video-file-name>`
-- Take a snapshot of `<sensor-id>` or `<video-file-name>` at `<timestamp>`
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_query_sensor_list.png" alt="Query: List all available sensors" />
-</Frame>
-
-### Generate a report with the in-stack VSS Agent
-
-You can also ask the agent to generate a report about the video. Here is an example prompt to generate a report about the video:
-
-<Note>
-The screenshots below show the in-stack VSS Agent UI. In this workflow, VSS Agent provides a PDF report download and uses a Human in the Loop (HITL) dialog to review the VLM prompt. With NemoClaw's OpenClaw runtime, the summary or report appears directly in the OpenClaw chat UI. HITL happens in that chat: the agent asks for prompt details inline, and you answer in the conversation. The VSS Agent's structured HITL dialogs are not available through an external VSS UI connected to NemoClaw.
-</Note>
-
-```bash
-Can you generate a report for this video?
-```
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_query_report.png" alt="Query: Can you generate a report for this video?" />
-</Frame>
-
-#### Human in the loop (HITL) prompt editing:
-
-When generating a report in the VSS Agent UI, the agent prompts the user to review the VLM prompt for report generation.
-This allows the user to edit the vlm prompt for report generation to improve the specificity and accuracy of the report.
-
-![Human in the loop prompt-editing flow diagram](./assets/images/agent-workflows/base_hitl_diagram.png)
-
-The HITL options for prompt-editing include:
-
-1. Press Submit (empty) → Approve and generate report
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_hitl_popup.png" alt="HITL: Approve and generate report" />
-</Frame>
-
-2. Type a new prompt directly or paste current prompt and edit it manually
-3. Type `/generate <description>`: LLM creates a prompt based on the description
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_hitl_generate.png" alt="HITL: Generate new prompt based on description" />
-</Frame>
-
-4. Type `/refine <instructions>`: LLM modifies the current prompt based on the description
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_hitl_refine.png" alt="HITL: Refine the existing prompt based on description" />
-</Frame>
-
-5. Type `/default` → Restore the system default VLM prompt. Last approved edits remain saved until you submit the restored default.
-6. Type `/cancel` → Cancel report generation
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_hitl_cancelled.png" alt="HITL: LLM-refined prompt result" />
-</Frame>
-
-After the prompt is edited using LLM, the user can review the prompt once more and make more edits or approve.
-
-<Frame>
-  <img src="./assets/images/agent-workflows/base_hitl_refine_result.png" alt="HITL: LLM-refined prompt result" />
-</Frame>
-
-For any video clip, a report can be generated and then follow-up questions can be asked about the report or video content. Here is what this may look like:
-
-1. Can you generate a report for `<sensor-id>` or `<video-file-name>`
-2. Follow up questions (Example: If the report mentions a truck at 0:05, you may ask: "What color was the truck at 0:05?")
-3. Give me a snapshot of the video at `<timestamp>`.
-
-<Note>
-The agent generates both Markdown (`.md`) and PDF (`.pdf`) reports. Generated reports are accessible at
-`http://<HOST_IP>:7777/static/agent_report_<DATE>.md` and `http://<HOST_IP>:7777/static/agent_report_<DATE>.pdf` through the public ingress. By default, the agent uses an in-memory object store (`_type: in_memory`), so reports will be lost when the
-`vss-agent` container restarts. To persist reports, enable `save_local_copy` in the agent configuration and
-mount a host directory as a Docker volume. For details, refer to [Report Generation](/vision-agent/vss-agents/report-generation).
-</Note>
-
-### Teardown the Agent
-
-To teardown the agent, run the following command:
+To tear down the deployment, run the following command:
 
 ```bash
 cd deploy/docker
@@ -1306,13 +1185,12 @@ their Compose volumes.
 
 ## Service Endpoints
 
-The manually deployed in-stack Agent configuration exposes these services:
+The manual base deployment exposes these services:
 
 | Service | URL |
 | --- | --- |
 | VSS UI | `http://<HOST_IP>:7777` |
 | VST UI | `http://<HOST_IP>:30888/vst/#/dashboard` |
-| Phoenix UI | `http://<HOST_IP>:7777/phoenix/projects` |
 
 ## Next steps
 

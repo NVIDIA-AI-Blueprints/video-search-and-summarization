@@ -11,13 +11,16 @@ The examples on this page follow the shipped Warehouse configuration:
 
 `deploy/docker/industry-profiles/warehouse-operations/vss-agent/configs/config.yml`
 
-Developer profiles use the same top-level structure but select different tools.
-Use the configuration file for the profile you deploy as the source of truth:
+The Smart Cities configuration uses the same top-level structure but selects
+different tools. Use the configuration file for the profile you deploy as the
+source of truth:
 
-- `deploy/docker/developer-profiles/dev-profile-base/vss-agent/configs/config.yml`
-- `deploy/docker/developer-profiles/dev-profile-lvs/vss-agent/configs/config.yml`
-- `deploy/docker/developer-profiles/dev-profile-search/vss-agent/configs/config.yml`
-- `deploy/docker/developer-profiles/dev-profile-alerts/vss-agent/configs/config.yml`
+- `deploy/docker/industry-profiles/warehouse-operations/vss-agent/configs/config.yml`
+- `deploy/docker/industry-profiles/smartcities/vss-agent/configs/config.yml`
+
+The developer profiles (`dev-profile-base`, `dev-profile-lvs`,
+`dev-profile-search`, `dev-profile-alerts`) no longer ship the agent or its
+configuration.
 
 ## File Structure
 

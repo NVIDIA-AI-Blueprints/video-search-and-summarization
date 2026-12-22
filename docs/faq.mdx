@@ -136,7 +136,7 @@ When you use a remote VLM of model-type `nim` (not `openai`), that VLM runs else
 
 Ensure your network and firewall allow the `nim` VLM to access port 30888 on the appropriate IP from where the VLM runs.
 
-**Exception: Nemotron Omni with `ENABLE_AUDIO=true`:** For remote Omni VLMs on the base agent profile, the agent inlines the MP4 as `data:video/mp4;base64,…` instead of giving the VLM a VST `video_url`. Port **30082** must be reachable for the OpenAI-compatible API; See [Using Nemotron Omni (audio-enabled VLM)](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm#using-nemotron-omni-audio-enabled-vlm).
+**Exception: Nemotron Omni with `ENABLE_AUDIO=true`:** For remote Omni VLMs used by the VSS Agent, the agent inlines the MP4 as `data:video/mp4;base64,…` instead of giving the VLM a VST `video_url`. Port **30082** must be reachable for the OpenAI-compatible API; See [Using Nemotron Omni (audio-enabled VLM)](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm#using-nemotron-omni-audio-enabled-vlm).
 
 <Note>
 The same connectivity pattern (a service that needs to reach VST on the host's IP) can also fail when the caller is a *local* container on a Docker bridge network rather than a remote host. See [Bridge-network container cannot reach a VSS service on the host](/appendix/faq#bridge-network-container-cannot-reach-a-vss-service-on-the-host).
@@ -280,7 +280,7 @@ will work in shared mode if the override environment variables include the follo
 
 #### Can I run local LLM and VLM on NVIDIA RTX PRO 4500 Blackwell GPUs?
 
-No. For NVIDIA RTX PRO 4500 Blackwell, only the Remote LLM deployment option should be considered. Use the Remote LLM tab and set `LLM_MODE=remote` in the selected profile's `*-overrides.env` file; do not use the Shared GPU or Dedicated GPU options that deploy a local LLM.
+RTX PRO 4500 Blackwell supports only the alerts profile, which runs no LLM, so no LLM option applies. RT-VLM runs locally on the GPUs.
 
 ## Local RTVI-VLM deployments on OTHER hardware
 

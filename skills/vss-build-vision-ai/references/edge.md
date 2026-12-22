@@ -187,15 +187,11 @@ NIM fails to load on GB10, fall back to
 `--gpu-memory-utilization 0.40` (dedicated `0.85`) and fetches the Nemotron
 tool-call parser from a public Hugging Face repo.
 
-Use the default agent config — Lightning handles clarifying questions, so the
-small-model prompt override is not wanted here:
-
-```text
-VSS_AGENT_CONFIG_FILE=./deploy/docker/developer-profiles/dev-profile-base/vss-agent/configs/config.yml
-```
-
-Keep the Foundation's `rtvi-vlm` profile key, then follow `SKILL.md` Steps
-7–9 to resolve, validate, and deploy the build.
+The `base` Foundation no longer ships the LLM NIM key (nothing in it calls the
+LLM), so add `llm_local_shared_nemotron-3.5-lightning-30b-a3b` to the build's
+`COMPOSE_PROFILES` as an explicit request, keep the Foundation's `rtvi-vlm`
+profile key, then follow `SKILL.md` Steps 7–9 to resolve, validate, and deploy
+the build.
 
 Validate the LLM once the build is up (a NIM, so `/v1/health/ready`):
 
@@ -245,9 +241,10 @@ Add these values to `_builds/<name>/override.env`:
 | `RTVI_VLM_MODEL_PATH` | `ngc:nim/nvidia/cosmos3-nano-reasoner:bf16-final` |
 | `RTVI_VLM_MODEL_TO_USE` | `cosmos-reason3` |
 | `RTVI_VLLM_GPU_MEMORY_UTILIZATION` | `0.35` |
-| `VSS_AGENT_CONFIG_FILE` | `./deploy/docker/developer-profiles/dev-profile-base/vss-agent/configs/config.yml` |
 
-Then follow `SKILL.md` Steps 7–9. RT-VLM takes 35% of the shared unified
+Add `llm_local_shared_nemotron-3.5-lightning-30b-a3b` to the build's
+`COMPOSE_PROFILES` as an explicit request (the `base` Foundation no longer
+ships it), then follow `SKILL.md` Steps 7–9. RT-VLM takes 35% of the shared unified
 memory alongside the LLM's 30%.
 
 ## Alternative — a remote endpoint

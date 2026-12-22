@@ -55,9 +55,11 @@ exporters:
     tls:
       insecure: true
 
-  # Phoenix already runs in the alerts profile and already holds vss-agent's
-  # spans. Sending AB's there too is what lets one query span both, instead of
-  # an operator reading agent traces in one UI and alert traces in another.
+  # Phoenix runs in the profiles that ship vss-agent and holds its spans.
+  # Sending AB's there too is what lets one query span both, instead of an
+  # operator reading agent traces in one UI and alert traces in another.
+  # Profiles without Phoenix (the alerts developer profile) add `phoenix`
+  # alongside the collector; see its overrides.env.
   # Phoenix's OTLP HTTP receiver is on its main port; the exporter appends
   # /v1/traces itself.
   otlphttp/phoenix:

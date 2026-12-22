@@ -36,35 +36,28 @@ warehouse and MV3DT startup scripts remain separate.
 
 ## GPU Requirements
 
-The stack requests GPUs (`nvidia.com/gpu: 1` each) for the workloads listed below. The exact total depends on whether you serve the LLM and VLM locally (Option A) or from remote endpoints (Option B).
+The stack requests GPUs (`nvidia.com/gpu: 1` each) for the workloads listed below. The profile runs no LLM by default (`nims.nemotron35.enabled: false`), so the total depends only on whether the VLM loads locally (Option A) or is proxied to a remote endpoint (Option B).
 
-### With Local NIMs (Option A)
+### With a Local VLM (Option A)
 
-The critic agent is available by default and controlled per request with `use_critic`. Its VLM (`rtvi.vss-rtvi-vlm`) is enabled by default. Setting `rtvi.vss-rtvi-vlm.enabled=false` saves one GPU but also disables `video_understanding`.
+`vss search` verifies hits with its VLM critic whenever the deployment exposes RT-VLM; `--critic-eval-count` caps how many hits it checks. That VLM (`rtvi.vss-rtvi-vlm`) is enabled by default. Setting `rtvi.vss-rtvi-vlm.enabled=false` saves one GPU but also disables `video_understanding`.
 
 | Workload | GPU | Notes |
 |----------|-----|-------|
 | `vss-rtvi-cv` | 1 | |
 | `vss-rtvi-embed` (Cosmos Embed) | 1 | |
 | `vss-vios-streamprocessing` | 1 | |
-| `nemotron-3.5-lightning-30b-a3b` (NIM) | 1 | |
 | `vss-rtvi-vlm` (Cosmos3 checkpoint) | 1 | VLM used by the critic and `video_understanding` — enabled by default |
-| **Total** | **5** | **4** if the VLM is disabled (`rtvi.vss-rtvi-vlm.enabled=false`) |
+| **Total** | **4** | **3** if the VLM is disabled (`rtvi.vss-rtvi-vlm.enabled=false`) |
+
+Enabling the Nemotron LLM NIM (`nims.nemotron35.enabled=true`) adds one GPU.
 
 > **Note:** The VLM (used by the critic and `video_understanding`) is served in-pod by
 > `rtvi.vss-rtvi-vlm` (not the standalone `nvidia-cosmos3-reasoner` NIM, which is disabled by
 > default). It requests **1 full GPU** (`nvidia.com/gpu: "1"`), scheduled on any free GPU. To use
-> the standalone NIM instead, set all of the following. The three flags alone leave
-> `VLM_BASE_URL` on `http://vss-rtvi-vlm:8000` and `VLM_NAME` on the integrated RT-VLM id
-> after that workload is disabled. `configs/vss-agent/config.yml` appends `/v1` to
-> `VLM_BASE_URL` when `VLM_MODEL_TYPE=nim`.
->
-> - `nims.cosmos3.enabled=true` and `rtvi.vss-rtvi-vlm.enabled=false`
-> - `agent.vss-agent.vlmBaseUrl=http://nvidia-cosmos3-reasoner:8000` (release-prefixed when `global.useReleaseNamePrefix=true`)
-> - `agent.vss-agent.extraEnv` entry `VLM_MODEL_TYPE=nim` (the chart env list sets `rtvi`; `extraEnv` wins on the same name)
-> - `agent.vss-agent.vlmName` from `curl -sf http://nvidia-cosmos3-reasoner:8000/v1/models` — do not reuse the RT-VLM model id
+> the standalone NIM instead, set `nims.cosmos3.enabled=true` and `rtvi.vss-rtvi-vlm.enabled=false`.
 
-### With Remote LLM and VLM Endpoints (Option B)
+### With a Remote VLM Endpoint (Option B)
 
 | Workload | GPU | Notes |
 |----------|-----|-------|
@@ -104,7 +97,7 @@ nims:
   - [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.10/getting-started.html) **v25.10.1** on the cluster. Platform support: [platform support](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.10/platform-support.html).
   - **Driver (x86 Ubuntu 24.04)** — pin **595.58.03** via GPU Operator driver settings.
 
-- **NVIDIA NIM Operator** (required only for [Option A: Local NIMs](#option-a-deploy-with-local-nims))
+- **NVIDIA NIM Operator** (required only when you enable a NIM, such as `nims.nemotron35.enabled=true`; the default chart renders no `NIMService`)
   - Required when `nims` subcharts are enabled (`NIMCache` / `NIMService`).
   - Install **after** the GPU Operator. See [NVIDIA NIM Operator](https://docs.nvidia.com/nim-operator/3.1.0/install.html) **3.1.0**.
   - Install the NIM Operator:
@@ -151,7 +144,7 @@ export STORAGE_CLASS='<Storage Class Name>'
 export GPU_NAME='H100'  # One of: H100, GB300, L40S, RTXPRO4500BW, RTXPRO6000BW, OTHER
 ```
 
-> **Critic behavior** is controlled per request with `use_critic` and defaults to enabled. RT-VLM remains available for both critic verification and `video_understanding`.
+> **Critic behavior:** `vss search` runs the VLM critic whenever RT-VLM is reachable; `--critic-eval-count` caps how many hits it verifies. RT-VLM remains available for both critic verification and `video_understanding`.
 
 ## Step 1: Volume provisioner (bare metal, optional)
 
@@ -192,7 +185,7 @@ helm upgrade --install haproxy-kubernetes-ingress haproxytech/kubernetes-ingress
   --set controller.daemonset.hostPorts.https=443
 ```
 
-> **In-cluster RTVI affinity (optional).** Only needed when you deploy the Search profile with `global.rtviInternalIngress.enabled=true` (default `false`). That path routes vss-agent → rtvi-cv / rtvi-embed through the controller's **ClusterIP Service** at `haproxy-kubernetes-ingress.haproxy-controller:80`, matching the host-less rule the main Ingress renders for `/rtvi-cv` and `/rtvi-embed`; the stick-table affinity annotations sit on those two Services (`rtvi.vss-rtvi-cv.streamAffinity`). Stick tables are per controller replica (no peers sync), so keep the RTVI path on a single controller replica for global affinity. To enable it, append `--set controller.service.type=ClusterIP` to the install command above. If you only need external traffic, leave it off.
+> **In-cluster RTVI affinity (optional).** Only needed when you deploy the Search profile with `global.rtviInternalIngress.enabled=true` (default `false`). That path routes in-cluster callers to rtvi-cv / rtvi-embed through the controller's **ClusterIP Service** at `haproxy-kubernetes-ingress.haproxy-controller:80`, matching the host-less rule the main Ingress renders for `/rtvi-cv` and `/rtvi-embed`; the stick-table affinity annotations sit on those two Services (`rtvi.vss-rtvi-cv.streamAffinity`). Stick tables are per controller replica (no peers sync), so keep the RTVI path on a single controller replica for global affinity. To enable it, append `--set controller.service.type=ClusterIP` to the install command above. If you only need external traffic, leave it off.
 
 Verify the controller is running:
 
@@ -211,7 +204,7 @@ The `global.rtviInternalIngress.controllerService` default (`haproxy-kubernetes-
 
 ## Step 3: Deploy the Search Profile
 
-**Note:** The Helm install can take several minutes while dependent services start; wait for workloads to become Ready before using the UI. Use **`global.ngcApiKey`** (and **`nims.global.ngcApiKey`** for [Option A](#option-a-deploy-with-local-nims)) as in the examples below—Helm creates the needed NGC and registry secrets from those values.
+**Note:** The Helm install can take several minutes while dependent services start; wait for workloads to become Ready before using the UI. Use **`global.ngcApiKey`** (and **`nims.global.ngcApiKey`** when you enable a NIM) as in the examples below—Helm creates the needed NGC and registry secrets from those values.
 
 ```bash
 # The URL alone checks out the default branch. Pin the release you intend.
@@ -259,14 +252,12 @@ a **`nodeSelector`** on the GPU workloads for the intended hardware. The RT-VLM 
 This override applies only when RT-VLM loads a model locally. For an external
 VLM, configure the memory budget at that model's serving deployment.
 
-### Option A: Deploy with Local NIMs
+### Option A: Deploy with a Local VLM
 
 **This is the default and recommended way to deploy the Search profile.** Everything the critic
 and `video_understanding` need runs on the cluster, so no external endpoint is required.
 
-Runs the LLM NIM on-cluster via the NIM Operator, with the VLM served by `rtvi.vss-rtvi-vlm`. Requires additional GPUs for Nemotron and the VLM. See [GPU Requirements](#with-local-nims-option-a).
-
-**Prerequisite:** Install the [NVIDIA NIM Operator](#prerequisites) before deploying.
+Serves the VLM in-pod from `rtvi.vss-rtvi-vlm`, with no LLM NIM. See [GPU Requirements](#with-a-local-vlm-option-a).
 
 The VLM pod is gated by **`rtvi.vss-rtvi-vlm.enabled`**, which defaults to `true`. Disabling this pod removes VLM support for both critic verification and `video_understanding`.
 
@@ -299,42 +290,34 @@ helm upgrade --install vss-search ./dev-profile-search \
 
 See [Access via NodePort](#access-via-nodeport) for endpoint URLs.
 
-### Option B: Remote LLM with a user-provided VLM endpoint
+### Option B: User-provided VLM endpoint
 
-Serves the LLM and the VLM from outside the cluster, so neither needs a local GPU for inference.
+Serves the VLM from outside the cluster, so it needs no local GPU for inference.
 `vss-rtvi-cv` and RTVI Embed still run on local GPUs, and `vss-rtvi-vlm` is still deployed — in this
 mode it is an OpenAI-compatible proxy that forwards VLM calls to the remote endpoint rather than
-loading a local checkpoint. See [GPU Requirements](#with-remote-llm-and-vlm-endpoints-option-b).
+loading a local checkpoint. See [GPU Requirements](#with-a-remote-vlm-endpoint-option-b).
 
-The LLM and the evaluation judge can use the hosted `nvidia/nemotron-3.5-lightning-30b-a3b`
+The evaluation judge of the benchmark skills can use the hosted `nvidia/nemotron-3.5-lightning-30b-a3b`
 on `https://integrate.api.nvidia.com` ([catalog entry](https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b)),
 matching the in-cluster default. If that hosted endpoint is ever retired, pick a current model
-from the [API catalog](https://build.nvidia.com) or point `llmBaseUrl` at your own LLM.
+from the [API catalog](https://build.nvidia.com) or point the judge at your own LLM.
 **The VLM must be an endpoint you provide**: the Cosmos3 VLM
 (`nvidia/cosmos3-nano-reasoner`) has no working hosted endpoint on `https://integrate.api.nvidia.com`,
 so critic verification and `video_understanding` fail if you leave the VLM pointed there. Supply your
 own OpenAI-compatible VLM — a self-hosted NIM, a shared service in another namespace, or any other
-OpenAI-compatible API — or use [Option A](#option-a-deploy-with-local-nims) instead.
+OpenAI-compatible API — or use [Option A](#option-a-deploy-with-a-local-vlm) instead.
 
-Set **`nims.enabled=false`** so this chart does not deploy in-cluster NIM workloads. The LLM and the
-VLM are then configured through different keys, because the agent calls the LLM directly but reaches
-the VLM through the RT-VLM proxy:
+Set **`nims.enabled=false`** so this chart does not deploy in-cluster NIM workloads. The VLM is
+reached through the RT-VLM proxy:
 
 | Key | Purpose |
 |-----|---------|
-| `agent.vss-agent.llmBaseUrl` / `llmName` | The LLM endpoint the agent calls directly. Omit both to keep this file's hosted Nemotron default. |
-| `agent.vss-agent.evalLlmJudgeBaseUrl` / `evalLlmJudgeName` | The judge used by evaluation runs. This file pins them to NVIDIA Build and they take precedence over `llmBaseUrl`, so a custom LLM leaves the judge on Build unless you set these as well — the example below does. |
-| `global.vlmBaseUrl` / `global.vlmName` | The remote VLM that RT-VLM forwards to (`VIA_VLM_ENDPOINT`). Overriding only `agent.vss-agent.vlmBaseUrl` leaves the proxy pointed at this file's Cosmos3 default and the critic still fails. |
-| `agent.vss-agent.vlmName` | The model id the agent asks RT-VLM for. Must match `global.vlmName`, or RT-VLM rejects the request. |
+| `global.vlmBaseUrl` / `global.vlmName` | The remote VLM that RT-VLM forwards to (`VIA_VLM_ENDPOINT`). |
 
-`configs/vss-agent/config.yml` appends `/v1` to `LLM_BASE_URL` (`nim_llm` / `openai_llm`) and to `VLM_BASE_URL` (`nim_vlm` / `openai_vlm`). Leave the trailing `/v1` off `agent.vss-agent.llmBaseUrl`. That file does not reference `EVAL_LLM_JUDGE_BASE_URL`, so the search agent does not append `/v1` to the judge URL. The benchmark client in `skills/benchmarking/vss-benchmark-vlm-qa/scripts/benchmark_vlm_qa.py` (`judge_completions_url`) keeps an existing `/v1` and adds `/v1` when the root has none, so a judge root with or without `/v1` both reach `/v1/chat/completions`. A URL that already ends in `/v1` is valid for that client and is not valid for `llmBaseUrl`. RT-VLM's `VIA_VLM_ENDPOINT` keeps a `/v1` suffix when `global.vlmBaseUrl` already has one, and adds `/v1` when it does not. The examples below use a root with no trailing `/v1`. Read the model id from each endpoint's `/v1/models` list.
-
-This profile lists the **full** **`agent.vss-agent.env`** block for Search deployments. Search behavior is driven by **`general.front_end.streaming_ingest`** in `configs/vss-agent/config.yml`; the chart wires the agent for remote VLM mode and the default Elasticsearch index **`mdx-embed-filtered-2025-01-01`**. Critic verification is controlled per request with `use_critic`. Override **`agent.vss-agent.elasticsearchUrl`** or **`agent.vss-agent.elasticsearchIndex`** when you need a different Elasticsearch endpoint or index.
+The benchmark client in `skills/benchmarking/vss-benchmark-vlm-qa/scripts/benchmark_vlm_qa.py` (`judge_completions_url`) keeps an existing `/v1` and adds `/v1` when the root has none, so a judge root with or without `/v1` both reach `/v1/chat/completions`. RT-VLM's `VIA_VLM_ENDPOINT` keeps a `/v1` suffix when `global.vlmBaseUrl` already has one, and adds `/v1` when it does not. The examples below use a root with no trailing `/v1`. Read the model id from each endpoint's `/v1/models` list.
 
 ```bash
 
-export LLM_BASE_URL='<REMOTE LLM ENDPOINT>'
-export LLM_MODEL_ID='<MODEL ID YOUR LLM ENDPOINT SERVES>'
 export VLM_BASE_URL='<YOUR OPENAI-COMPATIBLE VLM ENDPOINT>'
 export VLM_MODEL_ID='<MODEL ID YOUR VLM ENDPOINT SERVES>'
 
@@ -343,16 +326,10 @@ helm upgrade --install vss-search ./dev-profile-search \
   -n vss-search --create-namespace \
   --set global.externalHost=vss-search.$NODE_EXTERNAL_IP.nip.io \
   --set global.ngcApiKey=$NGC_CLI_API_KEY \
-  --set agent.vss-agent.apiKeys.nvidia=$NGC_CLI_API_KEY \
   --set global.storageClass=$STORAGE_CLASS \
   --set nims.enabled=false \
-  --set agent.vss-agent.llmName="$LLM_MODEL_ID" \
-  --set agent.vss-agent.llmBaseUrl="$LLM_BASE_URL" \
-  --set agent.vss-agent.evalLlmJudgeName="$LLM_MODEL_ID" \
-  --set agent.vss-agent.evalLlmJudgeBaseUrl="$LLM_BASE_URL" \
   --set global.vlmBaseUrl="$VLM_BASE_URL" \
   --set global.vlmName="$VLM_MODEL_ID" \
-  --set agent.vss-agent.vlmName="$VLM_MODEL_ID" \
   --wait=false
 ```
 
@@ -372,11 +349,15 @@ helm upgrade --install vss-search ./dev-profile-search \
 
 This single chart deploys all application components:
 
-- **Infrastructure**: PostgreSQL, Redis, Phoenix, Kafka
+- **Infrastructure**: PostgreSQL, Redis, Kafka (Phoenix when `infra.phoenix.enabled=true`)
 - **ELK Stack**: Elasticsearch, Kibana, Logstash
 - **VST Pipeline**: Sensor MS, Stream Processing, SDR Envoy, VST Ingress, VST MCP
 - **Search Pipeline**: NVStreamer, RTVI Embed (Cosmos), Search Analytics
-- **Agent Services**: VSS Agent (search mode), VSS UI
+- **UI**: VSS UI
+
+This chart ships no in-stack agent. To chat from the UI through an external agent harness, set
+`vss-agent-ui.agentAdapter.enabled=true` and `vss-agent-ui.agentAdapter.backendUrl=<harness URL>`; the
+chat sidebar turns on with the adapter.
 
 ### Webhook-based ingestion
 
@@ -407,32 +388,30 @@ requests retain `x-stream-id` affinity. Explicit per-service
 
 ### Critic Verification
 
-The critic agent performs VLM-based verification of search results and is available by default. Set the request-level `use_critic` option to enable or skip verification for each search; it defaults to `true`.
+The `vss search` critic performs VLM-based verification of search results whenever the deployment exposes RT-VLM. `--critic-eval-count` caps how many hits it verifies; hits beyond the cap carry no `critic_result`.
 
-Its VLM is served in-pod by **`rtvi.vss-rtvi-vlm`** (Cosmos3 checkpoint) in [Option A](#option-a-deploy-with-local-nims), or proxied by the same service to a user-provided remote endpoint in [Option B](#option-b-remote-llm-with-a-user-provided-vlm-endpoint). The same service supports `video_understanding`, so it is not exclusive to the critic. Setting `rtvi.vss-rtvi-vlm.enabled=false` removes both capabilities and should only be used when neither is needed.
+Its VLM is served in-pod by **`rtvi.vss-rtvi-vlm`** (Cosmos3 checkpoint) in [Option A](#option-a-deploy-with-a-local-vlm), or proxied by the same service to a user-provided remote endpoint in [Option B](#option-b-user-provided-vlm-endpoint). The same service supports `video_understanding`, so it is not exclusive to the critic. Setting `rtvi.vss-rtvi-vlm.enabled=false` removes both capabilities and should only be used when neither is needed.
 
 ## Verify Deployment
 
 `helm template` and a successful `helm upgrade` do not mean the stack can search. The install examples use `--wait=false`, so Helm returns before workloads are ready. Use `<NAMESPACE>` on every command (the install examples use `vss-search`). `kubectl` otherwise uses the current-context namespace.
 
 ```bash
-kubectl rollout status deployment/vss-agent -n <NAMESPACE>
 kubectl rollout status deployment/vss-agent-ui -n <NAMESPACE>
 kubectl rollout status deployment/vss-rtvi-embed -n <NAMESPACE>
 kubectl get pods,pvc,nimservice -n <NAMESPACE>
 kubectl logs -n <NAMESPACE> -f deployment/vss-rtvi-embed
 ```
 
-With `global.useReleaseNamePrefix=true`, prefix those Deployment names with `<RELEASE_NAME>-`. Wait until PVCs are `Bound` and, for Option A, the Nemotron `NIMService` is ready. Embed model load can take several minutes.
+With `global.useReleaseNamePrefix=true`, prefix those Deployment names with `<RELEASE_NAME>-`. Wait until PVCs are `Bound` and, if you enabled the Nemotron NIM, its `NIMService` is ready. Embed model load can take several minutes.
 
 Then exercise the product, not only the resource list:
 
-1. Open the UI at the URL that matches how you exposed it (Ingress, NodePort, or port-forward). The browser must be calling the agent and VST URLs from the overlay for that mode.
+1. Open the UI at the URL that matches how you exposed it (Ingress, NodePort, or port-forward). The browser must be calling the VST URLs from the overlay for that mode.
 2. Upload a clip on **Video Management**.
-3. Run a search on the **Search** tab.
-4. Run one search with `use_critic` enabled and confirm the critic returns, and one with it disabled.
+3. Run a search with the `vss` CLI (`vss search run embed --query "<text>"`) after `vss configure --base-url <origin>`. This step needs the Ingress exposure: `vss configure` finds services by probing the ingress routes on one origin, which NodePort and port-forward do not provide.
 
-A rollout that never becomes ready, a PVC stuck in `Pending`, or a search that cannot reach the agent is a failed deploy.
+A rollout that never becomes ready, a PVC stuck in `Pending`, or a search that returns an error is a failed deploy.
 
 ## Access the Services
 
@@ -443,16 +422,15 @@ When deployed with `vssIngress.enabled=true` (the default), services are accessi
 | Service           | URL                                                    |
 |-------------------|--------------------------------------------------------|
 | VSS UI (Search)   | `http://vss-search.<NODE_IP>.nip.io`                       |
-| VSS Agent API     | `http://vss-search.<NODE_IP>.nip.io/api`                   |
 | VST API           | `http://vss-search.<NODE_IP>.nip.io/vst/api`               |
 | RT-VLM (OpenAI)   | `http://vss-search.<NODE_IP>.nip.io/rtvi-vlm/v1`           |
 | RT-Embed          | `http://vss-search.<NODE_IP>.nip.io/rtvi-embed/v1`         |
 | RT-CV             | `http://vss-search.<NODE_IP>.nip.io/rtvi-cv/api/v1`        |
-| LLM (NIM, [Option A](#option-a-deploy-with-local-nims) only) | `http://vss-search.<NODE_IP>.nip.io/llm/v1` |
+| LLM (NIM, when `nims.nemotron35.enabled=true`) | `http://vss-search.<NODE_IP>.nip.io/llm/v1` |
 | Elasticsearch     | `http://vss-search.<NODE_IP>.nip.io/elasticsearch`         |
 | NVStreamer HTTP    | `http://streamer.<NODE_IP>.nip.io`                     |
 | Kibana Dashboards | `http://kibana.<NODE_IP>.nip.io`                       |
-| Phoenix Tracing   | `http://vss-search.<NODE_IP>.nip.io/phoenix`           |
+| Phoenix Tracing (when enabled) | `http://vss-search.<NODE_IP>.nip.io/phoenix` |
 
 Replace `<NODE_IP>` with the value of `$NODE_EXTERNAL_IP`. Phoenix is on the main host at `/phoenix`. A separate `phoenix.<NODE_IP>.nip.io` rule is added only when `vssIngress.hosts.phoenix` is set. The Phoenix Deployment sets `PHOENIX_HOST_ROOT_PATH=/phoenix`.
 
@@ -464,37 +442,23 @@ kubectl get ingress -n <NAMESPACE>
 
 ### Access via NodePort
 
-`values-nodeport.yaml` turns Ingress off and sets Service types to NodePort. It does not change the URLs the UI or the agent publish. With the install `--set global.externalHost=vss-search.$NODE_EXTERNAL_IP.nip.io`, the UI still renders `http://vss-search.<NODE_IP>.nip.io/api/v1` on port 80, and agent media and report URLs keep that origin. The NodePort table below is how you reach each Service. Pass this overlay as well so the browser and the agent use those ports. `chatBackendUrl` stays on the in-cluster agent; `chatCompletionUrl` is the browser URL and must not be the only chat setting, because an empty `chatBackendUrl` falls back to it.
+`values-nodeport.yaml` turns Ingress off and sets Service types to NodePort. It does not change the URLs the UI publishes. The NodePort table below is how you reach each Service. Pass this overlay as well so the browser uses those ports.
 
 ```yaml
 global:
   externalScheme: http
   externalHost: "<NODE_IP>"
   kibanaPublicUrl: "http://<NODE_IP>:31560"
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
-    vssAgentExternalUrl: "http://<NODE_IP>:30800"
-    reportsBaseUrl: "http://<NODE_IP>:30800/static/"
-    extraEnv:
-      - name: VST_EXTERNAL_URL
-        value: "http://<NODE_IP>:30888"
 vss-agent-ui:
-  agentApiUrlBase: "http://<NODE_IP>:30800/api/v1"
   viosApiUrl: "http://<NODE_IP>:30888/vst/api"
-  chatCompletionUrl: "http://<NODE_IP>:30800/v1/chat/stream"
-  chatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
-  sidebarChatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
-  websocketChatUrl: "ws://<NODE_IP>:30800/websocket"
   dashboardKibanaBaseUrl: "http://<NODE_IP>:31560"
 ```
 
-`vssAgentExternalUrl` is also the first choice for `VST_EXTERNAL_URL`, so the overlay sets that name again in `extraEnv` on port **30888**. `extraEnv` is applied last and replaces the agent-port value. In-cluster VST calls still use `VST_INTERNAL_URL` (`http://vss-vios-ingress:30888`). The UI uses `viosApiUrl`. Agent and report URLs stay on port **30800**.
+In-cluster VST calls still use `VST_INTERNAL_URL` (`http://vss-vios-ingress:30888`). The UI uses `viosApiUrl`.
 
 | Service           | URL                                    |
 |-------------------|----------------------------------------|
 | VSS UI (Search)   | `http://<NODE_IP>:32300`               |
-| VSS Agent API     | `http://<NODE_IP>:30800/api`           |
 | VST API           | `http://<NODE_IP>:30888/vst/api`       |
 | NVStreamer HTTP    | `http://<NODE_IP>:30900`               |
 | Kibana Dashboards | `http://<NODE_IP>:31560`               |
@@ -511,43 +475,27 @@ When using the default ClusterIP services (no Ingress or NodePort), use `kubectl
 
 These names match the default **`global.useReleaseNamePrefix=false`**. If you set it to **`true`**, prefix service names with **`<RELEASE_NAME>-`**.
 
-Run each forward in its own terminal. Add `-n <NAMESPACE>`. A port-forward does not change the URLs baked into the UI. Set the browser-facing keys to localhost and leave the server-side chat backends on the cluster Service, or the UI server will try to call `localhost` from inside the pod.
+Run each forward in its own terminal. Add `-n <NAMESPACE>`. A port-forward does not change the URLs baked into the UI. Set the browser-facing keys to localhost.
 
 ```yaml
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
-    vssAgentExternalUrl: "http://localhost:8000"
-    reportsBaseUrl: "http://localhost:8000/static/"
-    extraEnv:
-      - name: VST_EXTERNAL_URL
-        value: "http://localhost:30888"
 vss-agent-ui:
-  agentApiUrlBase: "http://localhost:8000/api/v1"
   viosApiUrl: "http://localhost:30888/vst/api"
-  chatCompletionUrl: "http://localhost:8000/v1/chat/stream"
-  chatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
-  sidebarChatBackendUrl: "http://vss-agent:8000/v1/chat/stream"
   dashboardKibanaBaseUrl: "http://localhost:5601"
 global:
   kibanaPublicUrl: "http://localhost:5601"
 ```
 
-`extraEnv` sets `VST_EXTERNAL_URL` to the VST port-forward (`localhost:30888`). `vssAgentExternalUrl` would otherwise copy the agent port `8000` into that variable. Agent and report URLs stay on `8000`.
-
 ```bash
 kubectl port-forward -n <NAMESPACE> svc/vss-agent-ui 3000:3000
-kubectl port-forward -n <NAMESPACE> svc/vss-agent 8000:8000
 kubectl port-forward -n <NAMESPACE> svc/vss-vios-ingress 30888:30888
 kubectl port-forward -n <NAMESPACE> svc/vss-vios-nvstreamer 31000:31000
 kubectl port-forward -n <NAMESPACE> svc/kibana 5601:5601
-kubectl port-forward -n <NAMESPACE> svc/phoenix 6006:6006
+kubectl port-forward -n <NAMESPACE> svc/phoenix 6006:6006   # only when Phoenix is enabled
 ```
 
 | Service           | Port-Forward URL                     |
 |-------------------|--------------------------------------|
 | VSS UI (Search)   | `http://localhost:3000`              |
-| VSS Agent API     | `http://localhost:8000/api`          |
 | VST API           | `http://localhost:30888/vst/api`      |
 | NVStreamer HTTP    | `http://localhost:31000`              |
 | Kibana Dashboards | `http://localhost:5601`              |
@@ -565,7 +513,7 @@ Upload video files through the VSS UI **Video Management** tab:
 
 ## Ingress Configuration
 
-The chart creates a Kubernetes Ingress resource when `vssIngress.enabled=true`. All HTTP services use ClusterIP and are routed through the Ingress controller. Its mounts come from the [canonical route table](../../services/common/README.md), shared with the other developer profiles and with the Docker edge, so `/rtvi-vlm`, `/elasticsearch` and the rest resolve the same way on any VSS deployment. `/llm` is also mounted whenever the in-cluster Nemotron NIM is enabled ([Option A](#option-a-deploy-with-local-nims)); it is omitted entirely with `nims.enabled=false`. RTSP (NVStreamer) is not routed through HTTP Ingress; by default it is not exposed as a separate NodePort service.
+The chart creates a Kubernetes Ingress resource when `vssIngress.enabled=true`. All HTTP services use ClusterIP and are routed through the Ingress controller. Its mounts come from the [canonical route table](../../services/common/README.md), shared with the other developer profiles and with the Docker edge, so `/rtvi-vlm`, `/elasticsearch` and the rest resolve the same way on any VSS deployment. `/llm` is also mounted whenever the in-cluster Nemotron NIM is enabled (`nims.nemotron35.enabled=true`, off by default); it is omitted entirely with `nims.enabled=false`. RTSP (NVStreamer) is not routed through HTTP Ingress; by default it is not exposed as a separate NodePort service.
 
 `ingress:` is the former name of the `vssIngress:` block. Keys still read from it: `enabled`, `className`, `hosts.*`, `annotations`, `tls`. Its removed `cliRoutes.*` keys are ignored — Elasticsearch and the RTVI mounts are no longer toggled. Set one block or the other, not both.
 
@@ -587,11 +535,11 @@ The chart creates a Kubernetes Ingress resource when `vssIngress.enabled=true`. 
 
 When `hosts.main`, `hosts.streamer`, and `hosts.kibana` are empty, they are built as `vss-search.<IP>.nip.io`, `streamer.<IP>.nip.io`, and `kibana.<IP>.nip.io` from `global.externalHost`. `hosts.phoenix` is not. Kibana and streamer hosts are automatic. Phoenix stays on the main host until `hosts.phoenix` is set.
 
-Browser URLs do not follow `vssIngress.hosts.*`. With `agent.vss-agent.vstPublicBaseUseNipIo` left at its default `true`, agent public URLs are built as `http://vss-search.<IP>.nip.io` from `global.externalHost`. The UI uses `global.externalScheme` and `global.externalHost`. Kibana's public URL is `global.kibanaPublicUrl`, or `kibana.<global.externalHost>` when that is empty.
+Browser URLs do not follow `vssIngress.hosts.*`. The UI uses `global.externalScheme` and `global.externalHost`. Kibana's public URL is `global.kibanaPublicUrl`, or `kibana.<global.externalHost>` when that is empty.
 
 ### Custom Ingress Hostnames
 
-Set the Ingress hosts and the public URL keys together. Leaving `global.externalHost` as the bare node IP while only changing `vssIngress.hosts.*` updates the Ingress rules and leaves the UI on `http://<NODE_IP>/api/v1` and the agent on `vss-search.<NODE_IP>.nip.io`.
+Set the Ingress hosts and the public URL keys together. Leaving `global.externalHost` as the bare node IP while only changing `vssIngress.hosts.*` updates the Ingress rules and leaves the UI on `http://<NODE_IP>`.
 
 ```yaml
 global:
@@ -600,9 +548,6 @@ global:
   kibanaPublicUrl: http://kibana.example.com
   ngcApiKey: "<NGC_CLI_API_KEY>"
   storageClass: "<STORAGE_CLASS>"
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
 vssIngress:
   hosts:
     main: vss-search.example.com
@@ -639,9 +584,6 @@ global:
   externalScheme: https
   externalHost: vss-search.example.com
   kibanaPublicUrl: https://kibana.example.com
-agent:
-  vss-agent:
-    vstPublicBaseUseNipIo: false
 vssIngress:
   hosts:
     main: vss-search.example.com

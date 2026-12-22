@@ -502,12 +502,12 @@ else
 fi
 EOF
 chmod +x "${_mock_rtx4500_ok_dir}/nvidia-smi"
-LLM_ENDPOINT_URL=http://127.0.0.1:8000 PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
-  run_dry_run_test "RTXPRO4500BW alerts verification with remote LLM passes GPU count and driver check" \
-  up -p alerts -i 127.0.0.1 -m verification -H RTXPRO4500BW --use-remote-llm --llm x -d
-LLM_ENDPOINT_URL=http://127.0.0.1:8000 PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
-  run_dry_run_test "RTXPRO4500BW alerts real-time with remote LLM passes GPU count and driver check" \
-  up -p alerts -i 127.0.0.1 -m real-time -H RTXPRO4500BW --use-remote-llm --llm x -d
+PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
+  run_dry_run_test "RTXPRO4500BW alerts verification needs no LLM and passes GPU count and driver check" \
+  up -p alerts -i 127.0.0.1 -m verification -H RTXPRO4500BW -d
+PATH="${_mock_rtx4500_ok_dir}:${PATH}" SKIP_HARDWARE_CHECK= \
+  run_dry_run_test "RTXPRO4500BW alerts real-time needs no LLM and passes GPU count and driver check" \
+  up -p alerts -i 127.0.0.1 -m real-time -H RTXPRO4500BW -d
 _mock_rtx4500_one_gpu_dir="$(mktemp -d)"
 CLEANUP_DIRS+=("${_mock_rtx4500_one_gpu_dir}")
 cat > "${_mock_rtx4500_one_gpu_dir}/nvidia-smi" <<'EOF'
@@ -679,26 +679,21 @@ LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
   up -p search -i 127.0.0.1 -H IGX-THOR --use-remote-llm --llm x --use-remote-vlm --vlm y -d
 
 # --- Search on single-GPU edge hardware ---
-# The VLM is always remote; the LLM defaults to remote but may be kept on the board.
+# The VLM is always remote. The stock search profile runs no LLM, so it needs no
+# LLM endpoint; a remote LLM is still accepted when one is named.
 for _edge_hw in DGX-SPARK AGX-THOR; do
   LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
     run_dry_run_test "${_edge_hw} allows search with remote LLM and remote VLM" \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-llm --llm x --use-remote-vlm --vlm y -d
-  run_negative_test "${_edge_hw} search requires LLM_ENDPOINT_URL and VLM_ENDPOINT_URL" 1 \
-    up -p search -i 127.0.0.1 -H "${_edge_hw}" -d
   VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
-    run_negative_test "${_edge_hw} search rejects a local LLM" 1 \
-    up -p search -i 127.0.0.1 -H "${_edge_hw}" --llm nvidia/NVIDIA-Nemotron-Nano-9B-v2-FP8 --use-remote-vlm --vlm y -d
+    run_dry_run_test "${_edge_hw} search needs no LLM endpoint" \
+    up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-vlm --vlm y -d
+  EXPECTED_ERROR="uses a remote VLM: set VLM_ENDPOINT_URL" \
+    run_negative_test "${_edge_hw} search requires VLM_ENDPOINT_URL" 1 \
+    up -p search -i 127.0.0.1 -H "${_edge_hw}" -d
   LLM_ENDPOINT_URL=http://127.0.0.1:8000 \
     run_negative_test "${_edge_hw} search rejects a local VLM" 1 \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-llm --llm x --vlm nvidia/cosmos3-reasoner-fp8 -d
-done
-# No LLM is hostable on these boards, including one that ships a -shared.env for
-# them: two vLLM engines cannot share the single GPU with the perception pipeline.
-for _edge_hw in DGX-SPARK AGX-THOR; do
-  VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
-    run_negative_test "${_edge_hw} search rejects a local LLM even with board tuning" 1 \
-    up -p search -i 127.0.0.1 -H "${_edge_hw}" --llm nvidia/NVIDIA-Nemotron-Nano-9B-v2-FP8 --use-remote-vlm --vlm y -d
 done
 # These boards drop the RT-VLM proxy and point the agent straight at the endpoint,
 # collapsing every GPU placement onto the board's single device.
@@ -781,9 +776,14 @@ run_negative_test "invalid VLM model name" 1 up -p base --vlm invalid-vlm
 run_negative_test "llm-device-id must not be in RESERVED_DEVICE_IDS" 1 up -p alerts -i 127.0.0.1 -m verification --llm-device-id 0 --vlm-device-id 1
 run_negative_test "vlm-device-id must not be in RESERVED_DEVICE_IDS" 1 up -p alerts -i 127.0.0.1 -m verification --llm-device-id 1 --vlm-device-id 0
 
-# L40S forbids a local_shared LLM (no hw-L40S-shared.env). Search RT-VLM may share GPU 0 with RT-CV.
-run_negative_test "L40S rejects local_shared LLM" 1 up -p search -i 127.0.0.1 -H L40S -d
-run_negative_test "L40S rejects LLM and VLM on the same GPU" 1 up -p base -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
+# L40S forbids a local_shared LLM (no hw-L40S-shared.env), and the LLM and VLM
+# cannot share a GPU. Only lvs starts an LLM; base and search have none to place.
+EXPECTED_ERROR="the device ID for the LLM cannot be shared" \
+  run_negative_test "L40S rejects local_shared LLM" 1 up -p lvs -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
+EXPECTED_ERROR="the LLM and VLM cannot share the same GPU" \
+  run_negative_test "L40S rejects LLM and VLM on the same GPU" 1 up -p lvs -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
+run_dry_run_test "L40S search needs no LLM placement" up -p search -i 127.0.0.1 -H L40S -d
+run_dry_run_test "L40S base ignores LLM device IDs" up -p base -i 127.0.0.1 -H L40S --llm-device-id 0 --vlm-device-id 0 -d
 
 # Edge hardware: device IDs fixed to 0; profile defaults used for mode when no base URL override
 run_dry_run_test "edge (DGX-SPARK) local_shared+local_shared uses device ID 0" up -p alerts -i 127.0.0.1 -m verification -H DGX-SPARK -d
@@ -831,7 +831,9 @@ LLM_ENDPOINT_URL=http://127.0.0.1:8000 run_dry_run_up_and_check_generated_env "g
 LLM_ENDPOINT_URL=http://127.0.0.1:8000 run_dry_run_up_and_check_generated_env "generated.env alerts real-time RTXPRO4500BW remote LLM" "alerts" \
   -i 127.0.0.1 -m real-time -H RTXPRO4500BW --use-remote-llm --llm x -d -- \
   "LLM_MODE" "remote" "HARDWARE_PROFILE" "RTXPRO4500BW"
-EXPECTED_ERROR="requires --use-remote-llm" run_negative_test "RTXPRO4500BW rejects alerts without a remote LLM" 1 up -p alerts -i 127.0.0.1 -m verification -H RTXPRO4500BW -d
+run_dry_run_up_and_check_generated_env "generated.env alerts RTXPRO4500BW needs no LLM" "alerts" \
+  -i 127.0.0.1 -m verification -H RTXPRO4500BW -d -- \
+  "HARDWARE_PROFILE" "RTXPRO4500BW" "RTVI_VLLM_GPU_MEMORY_UTILIZATION" "0.8" "RTVI_VLM_MAX_MODEL_LEN" "18000"
 EXPECTED_ERROR="only valid for profile alerts" run_negative_test "RTXPRO4500BW rejects lvs" 1 up -p lvs -i 127.0.0.1 -H RTXPRO4500BW -d
 EXPECTED_ERROR="only valid for profile alerts" run_negative_test "RTXPRO4500BW rejects search" 1 up -p search -i 127.0.0.1 -H RTXPRO4500BW -d
 EXPECTED_ERROR="only valid for profile alerts" run_negative_test "RTXPRO4500BW rejects base" 1 up -p base -i 127.0.0.1 -H RTXPRO4500BW -d
@@ -936,12 +938,13 @@ else
 fi
 
 # --- Negative: remote API failure (unreachable URL, no --llm override) ---
-LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 run_negative_test "remote LLM API failure when /v1/models unreachable" 1 up -p base -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d
+# lvs is the profile that starts an LLM, so it is the one that looks the model up.
+LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 run_negative_test "remote LLM API failure when /v1/models unreachable" 1 up -p lvs -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d
 # Assert the error message (run_negative_test already checks [ERROR]; ensure it's the API message)
 out_api="$(mktemp)"
 err_api="$(mktemp)"
 cd "${REPO_ROOT}"
-LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d > "${out_api}" 2> "${err_api}" || true
+LLM_ENDPOINT_URL=http://127.0.0.1:1 VLM_ENDPOINT_URL=http://127.0.0.1:1 timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p lvs -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d > "${out_api}" 2> "${err_api}" || true
 if grep -q "Could not get LLM model name" "${out_api}" || grep -q "Could not get LLM model name" "${err_api}"; then
   echo "PASS: remote API failure message mentions LLM model name"
   ((TESTS_PASSED++)) || true
@@ -950,6 +953,9 @@ else
   ((TESTS_FAILED++)) || true
 fi
 rm -f "${out_api}" "${err_api}"
+# A profile that starts no LLM never looks up the LLM endpoint's model, so an
+# unreachable LLM endpoint does not fail base.
+LLM_ENDPOINT_URL=http://127.0.0.1:1 run_dry_run_test "base skips the LLM /v1/models lookup" up -p base -i 127.0.0.1 --use-remote-llm -d
 
 # --- Positive: dry-run up (no docker compose started) ---
 # Use -i 127.0.0.1 to avoid ip route lookup (faster, no network)
@@ -961,13 +967,11 @@ run_dry_run_test "up alerts dry-run with mode verification" up -p alerts -i 127.
 run_dry_run_up_and_check_generated_env "alerts verification disables always-on" "alerts" \
   -i 127.0.0.1 -m verification -d -- \
   "ALERT_AGENT_ALWAYS_ON" "false" \
-  "MODE" "2d_cv" \
-  "VSS_AGENT_CONFIG_FILE" "/vss-agent/deploy/docker/developer-profiles/dev-profile-alerts/vss-agent/configs/config.yml"
+  "MODE" "2d_cv"
 run_dry_run_up_and_check_generated_env "alerts real-time enables always-on" "alerts" \
   -i 127.0.0.1 -m real-time -d -- \
   "ALERT_AGENT_ALWAYS_ON" "true" \
-  "MODE" "2d_vlm" \
-  "VSS_AGENT_CONFIG_FILE" "/vss-agent/deploy/docker/developer-profiles/dev-profile-alerts/vss-agent/configs/config.yml"
+  "MODE" "2d_vlm"
 run_negative_test "up base with hardware-profile RTXPRO4500BW is rejected" 1 up -p base -i 127.0.0.1 -H RTXPRO4500BW -d
 run_dry_run_test "up base with hardware-profile RTXPRO6000BW" up -p base -i 127.0.0.1 -H RTXPRO6000BW -d
 run_dry_run_test "up base with hardware-profile OTHER" up -p base -i 127.0.0.1 -H OTHER -d
@@ -1022,10 +1026,10 @@ unset VSS_CONTAINER_TAG
 if [[ ${_ghcr_channel_exit} -ne 0 ]]; then
   echo "FAIL: dry-run with VSS_CONTAINER_TAG only exited ${_ghcr_channel_exit}"
   ((TESTS_FAILED++)) || true
-elif ! grep -Fq "ghcr.io/nvidia-ai-blueprints/vss/vss-agent:pr-ghcr-channel-test" "${_out_ghcr_channel}"; then
+elif ! grep -Fq "ghcr.io/nvidia-ai-blueprints/vss/vss-agent-ui:pr-ghcr-channel-test" "${_out_ghcr_channel}"; then
   echo "FAIL: resolved compose images should use GHCR when only VSS_CONTAINER_TAG is exported"
   ((TESTS_FAILED++)) || true
-elif grep -Fq "nvcr.io/nvstaging/vss-core/vss-agent:pr-ghcr-channel-test" "${_out_ghcr_channel}"; then
+elif grep -Fq "nvcr.io/nvstaging/vss-core/vss-agent-ui:pr-ghcr-channel-test" "${_out_ghcr_channel}"; then
   echo "FAIL: resolved compose images should not use nvstaging when GHCR acceptance tag is set"
   ((TESTS_FAILED++)) || true
 else
@@ -1556,8 +1560,8 @@ _common_overrides_env_keys=(
   VLM_NAME VLM_NAME_SLUG VLM_ENV_FILE VLM_BASE_URL VLM_MODEL_TYPE
   VSS_APPS_DIR VSS_DATA_DIR HOST_IP EXTERNAL_IP
   HAPROXY_PORT HAPROXY_HOST_PORT VSS_PUBLIC_HTTP_PROTOCOL VSS_PUBLIC_WS_PROTOCOL VSS_PUBLIC_HOST VSS_PUBLIC_PORT
-  VST_CONFIG_PATH VST_EXTERNAL_URL VST_BASE_URL VSS_AGENT_REPORTS_BASE_URL VSS_AGENT_EXTERNAL_URL
-  VSS_UI_HOST_PORT VSS_AGENT_HOST_PORT PHOENIX_HOST_PORT REDIS_HOST_PORT
+  VST_CONFIG_PATH VST_EXTERNAL_URL VST_BASE_URL
+  VSS_UI_HOST_PORT PHOENIX_HOST_PORT REDIS_HOST_PORT
   VST_INGRESS_HOST_PORT SENSOR_HTTP_HOST_PORT STREAM_PROCESSOR_HTTP_HOST_PORT RTSP_SERVER_HOST_PORT RTSP_SERVER_HOST_PORT_END
   NGC_CLI_API_KEY NVIDIA_API_KEY OPENAI_API_KEY
 )
@@ -1574,17 +1578,17 @@ for _profile in base lvs search alerts; do
   _allowed_duplicate_keys=()
   case "${_profile}" in
     base)
-      _expected_override_keys+=(EVAL_LLM_JUDGE_NAME EVAL_LLM_JUDGE_BASE_URL RTVI_VLM_PORT RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH)
+      _expected_override_keys+=(RTVI_VLM_PORT RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH)
       _expected_stable_keys=(MODE RTVI_VLM_MAX_MODEL_LEN)
       _allowed_duplicate_keys=(RTVI_VLM_MAX_MODEL_LEN)
       ;;
     lvs)
-      _expected_override_keys+=(RT_VLM_DEVICE_ID VLM_PORT RTVI_VLM_PORT EVAL_LLM_JUDGE_NAME EVAL_LLM_JUDGE_BASE_URL SDR_CONTROLLER_CONFIG_PATH NVSTREAMER_CONFIG_DIR RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH)
+      _expected_override_keys+=(RT_VLM_DEVICE_ID VLM_PORT RTVI_VLM_PORT SDR_CONTROLLER_CONFIG_PATH NVSTREAMER_CONFIG_DIR RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH)
       _expected_override_keys+=(NVSTREAMER_HTTP_HOST_PORT BACKEND_HOST_PORT LVS_MCP_HOST_PORT ELASTICSEARCH_HOST_PORT KAFKA_HOST_PORT KIBANA_HOST_PORT DCGM_EXPORTER_HOST_PORT SDRC_CONTROLLER_HOST_PORT SDRC_PROXY_HOST_PORT SDRC_DIRECT_HOST_PORT SDRC_ENVOY_ADMIN_HOST_PORT)
       _expected_stable_keys=(MODE LVS_TAG)
       ;;
     search)
-      _expected_override_keys+=(MEDIA_SERVICE_ENDPOINT REACT_APP_API_ENDPOINT_BASE_URL EVAL_LLM_JUDGE_NAME EVAL_LLM_JUDGE_BASE_URL NVSTREAMER_CONFIG_DIR RT_VLM_DEVICE_ID RTVI_VLM_PORT RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH)
+      _expected_override_keys+=(MEDIA_SERVICE_ENDPOINT REACT_APP_API_ENDPOINT_BASE_URL NVSTREAMER_CONFIG_DIR RT_VLM_DEVICE_ID RTVI_VLM_PORT RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH)
       _expected_override_keys+=(VIDEO_ANALYTICS_API_HOST_PORT RTVI_CV_HOST_PORT NVSTREAMER_HTTP_HOST_PORT ELASTICSEARCH_HOST_PORT KAFKA_HOST_PORT KIBANA_HOST_PORT)
       # VSS_RT_CV_TAG and VSS_RT_EMBED_TAG are not pinned for search: the managed
       # images inherit their tag from containers.env, and the only entries are the
@@ -1593,7 +1597,7 @@ for _profile in base lvs search alerts; do
       ;;
     alerts)
       _expected_override_keys+=(MODE RT_VLM_DEVICE_ID VLM_PORT RTVI_VLM_PORT PERCEPTION_DOCKERFILE_PREFIX VLM_AS_VERIFIER_CONFIG_FILE_PREFIX VLM_AS_VERIFIER_CONFIG_FILE VLM_AS_VERIFIER_ALERT_TYPE_CONFIG_FILE NVSTREAMER_CONFIG_DIR NEXT_PUBLIC_APP_SUBTITLE VSS_RT_CV_TAG RTVI_VLM_IMAGE_TAG RTVI_VLM_ENDPOINT RTVI_VLM_MODEL_TO_USE RTVI_VLLM_GPU_MEMORY_UTILIZATION RTVI_VLM_MAX_MODEL_LEN RTVI_VLM_MODEL_PATH RTVI_VLM_OPENAI_MODEL_DEPLOYMENT_NAME)
-      _expected_override_keys+=(VIDEO_ANALYTICS_API_HOST_PORT RTVI_CV_HOST_PORT VSS_VA_MCP_HOST_PORT ALERT_BRIDGE_HOST_PORT NVSTREAMER_HTTP_HOST_PORT ELASTICSEARCH_HOST_PORT KAFKA_HOST_PORT KIBANA_HOST_PORT)
+      _expected_override_keys+=(VIDEO_ANALYTICS_API_HOST_PORT RTVI_CV_HOST_PORT ALERT_BRIDGE_HOST_PORT NVSTREAMER_HTTP_HOST_PORT ELASTICSEARCH_HOST_PORT KAFKA_HOST_PORT KIBANA_HOST_PORT)
       _expected_stable_keys=()
       ;;
   esac
@@ -1754,7 +1758,7 @@ done
 _shared_service_env_specs=(
   "deploy/docker/services/agent/agent.env:VSS_AGENT_HOST VSS_AGENT_PORT VSS_AGENT_OBJECT_STORE_TYPE PHOENIX_ENDPOINT VSS_ES_PORT VSS_VA_MCP_PORT VIDEO_ANALYSIS_MCP_URL"
   "deploy/docker/services/alert/alert.env:ALERT_BRIDGE_PORT ALERT_BRIDGE_URL"
-  "deploy/docker/services/ui/ui.env:NEXT_PUBLIC_APP_TITLE NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR NEXT_PUBLIC_ENABLE_CHAT_TAB NEXT_PUBLIC_ENABLE_MAP_TAB"
+  "deploy/docker/services/ui/ui.env:NEXT_PUBLIC_APP_TITLE NEXT_PUBLIC_ENABLE_CHAT_TAB NEXT_PUBLIC_ENABLE_MAP_TAB"
   "deploy/docker/services/infra/infra.env:ELASTICSEARCH_CONNECTION_MAX_ATTEMPTS"
   "deploy/docker/services/nim/nim.env:LLM_PORT VLM_PORT VLM_NIM_KVCACHE_PERCENT"
   "deploy/docker/services/nvstreamer/.env:NVSTREAMER_IMAGE_TAG NVSTREAMER_HTTP_PORT NVSTREAMER_INSTALL_ADDITIONAL_PACKAGES"
@@ -2297,10 +2301,6 @@ run_dry_run_up_and_check_generated_env "generated.env search --vlm cosmos3-reaso
 
 # Docker Compose commands use these .env defaults directly, so agent config paths must be container paths.
 for _env in \
-  "${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-base/.env" \
-  "${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-search/.env" \
-  "${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-lvs/.env" \
-  "${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts/.env" \
   "${REPO_ROOT}/deploy/docker/industry-profiles/warehouse-operations/.env"; do
   if grep -q "^VSS_AGENT_CONFIG_FILE=/vss-agent/deploy/docker/" "${_env}"; then
     echo "PASS: ${_env} uses an in-container VSS_AGENT_CONFIG_FILE path"
@@ -2320,30 +2320,17 @@ for _env in \
   fi
 done
 
-# Search vss-agent config validates RTVI_CV_ENDPOINT at startup; compose must export it.
-if grep -q "RTVI_CV_ENDPOINT: \${RTVI_CV_ENDPOINT:-http://vss-rtvi-cv:\${RTVI_CV_PORT:-9000}}" "${REPO_ROOT}/deploy/docker/services/agent/compose.yml"; then
-  echo "PASS: vss-agent compose exports RTVI_CV_ENDPOINT for search config"
-  ((TESTS_PASSED++)) || true
-else
-  echo "FAIL: vss-agent compose should export RTVI_CV_ENDPOINT for search config"
-  ((TESTS_FAILED++)) || true
-fi
-
-# Alerts stream registration: VIOS webhooks (not Agent rtvi_cv_base_url).
-_alerts_agent_config="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts/vss-agent/configs/config.yml"
+# Alerts stream registration: VIOS webhooks.
 _alerts_overrides="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts/overrides.env"
 _alerts_cv_webhook="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts/vios/configs/notification_config_2d_cv.json"
 _alerts_vlm_webhook="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts/vios/configs/notification_config_2d_vlm.json"
-if [[ -f "${_alerts_agent_config}" ]] \
-  && [[ ! -e "${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-alerts/vss-agent/configs/config-real-time.yml" ]] \
-  && ! grep -q 'rtvi_cv_base_url:' "${_alerts_agent_config}" \
-  && grep -q 'notification_config_${MODE}.json' "${_alerts_overrides}" \
+if grep -q 'notification_config_${MODE}.json' "${_alerts_overrides}" \
   && grep -q 'vss-rtvi-cv:9010/api/v1/stream/add' "${_alerts_cv_webhook}" \
   && grep -q 'vss-alert-bridge:9080/api/v1/realtime/always-on' "${_alerts_vlm_webhook}"; then
   echo "PASS: alerts uses MODE-selected VIOS webhooks for stream registration"
   ((TESTS_PASSED++)) || true
 else
-  echo "FAIL: alerts should use notification_config_\${MODE}.json webhooks (no Agent rtvi_cv_base_url)"
+  echo "FAIL: alerts should use notification_config_\${MODE}.json webhooks"
   ((TESTS_FAILED++)) || true
 fi
 
@@ -2457,8 +2444,8 @@ LLM_ENDPOINT_URL=http://127.0.0.1:9999 VLM_ENDPOINT_URL=http://127.0.0.1:9998 ru
  -i 127.0.0.1 -H OTHER -m real-time --use-remote-llm --llm my-llm --use-remote-vlm --vlm my-vlm -d -- \
   "VLM_MODE" "remote" "VLM_PORT" "30082" "RTVI_VLM_ENDPOINT" "http://127.0.0.1:9998/v1" "RTVI_VLM_MODEL_TO_USE" "openai-compat"
 
-_expected_lvs_compose_profiles='kibana-init-container-lvs,nvstreamer-lvs,vss-agent,phoenix,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,init-dirs,render-config,wdm-env-from-config,wait-for-redis,sdr-controller,rtvi-vlm,vss-ui,lvs-server,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,dcgm-exporter,llm_${LLM_MODE}_${LLM_NAME_SLUG}'
-_expected_search_compose_profiles='kibana-init-container-search,vss-search-analytics-2d-fusion,vss-video-analytics-api,nvstreamer-2d-fusion,perception-2d-fusion,vss-agent,phoenix,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-embed,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,rtvi-vlm,llm_${LLM_MODE}_${LLM_NAME_SLUG}'
+_expected_lvs_compose_profiles='kibana-init-container-lvs,nvstreamer-lvs,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,init-dirs,render-config,wdm-env-from-config,wait-for-redis,sdr-controller,rtvi-vlm,vss-ui,lvs-server,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,dcgm-exporter,llm_${LLM_MODE}_${LLM_NAME_SLUG}'
+_expected_search_compose_profiles='kibana-init-container-search,vss-search-analytics-2d-fusion,vss-video-analytics-api,nvstreamer-2d-fusion,perception-2d-fusion,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-embed,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,rtvi-vlm'
 
 # Docker search: direct VIOS — no SDRC chain in Foundation env / COMPOSE_PROFILES.
 _search_env="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-search/.env"

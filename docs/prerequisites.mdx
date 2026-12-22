@@ -306,7 +306,7 @@ The token must have **READ** permission only. Do not commit it to version contro
 </Warning>
 
 <Note>
-`HF_TOKEN` is also used for gated **Nemotron Omni** model weights and some remote vLLM deploy flows. For **audio-in-video** on the base agent profile, set `ENABLE_AUDIO=true` in the local `user-overrides.env` file and follow [Using Nemotron Omni (audio-enabled remote VLM)](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm#using-nemotron-omni-audio-enabled-vlm) in [Configure the VLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm).
+`HF_TOKEN` is also used for gated **Nemotron Omni** model weights and some remote vLLM deploy flows. For **audio-in-video** with the VSS Agent, follow [Using Nemotron Omni (audio-enabled remote VLM)](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm#using-nemotron-omni-audio-enabled-vlm) in [Configure the VLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm).
 </Note>
 
 ### Credentials used by the Build Vision AI Skill
@@ -385,12 +385,12 @@ does not remove the GPU required by the profile services.
 </Tab>
 <Tab title="RTXPRO4500BW">
 
-RTX PRO 4500 Blackwell is supported only for the alerts profile with a remote
+RTX PRO 4500 Blackwell is supported only for the alerts profile, which runs no
 LLM. Set `HARDWARE_PROFILE=RTXPRO4500BW` explicitly when automatic detection
 does not identify the GPU. On x86 hosts with Ubuntu 24.04, use NVIDIA driver
 595.58.03 or later.
 
-| **Profile** | **Remote LLM** |
+| **Profile** | **GPUs** |
 | --- | --- |
 | [dev-profile-alerts (Alert verification with VLM)](/vision-agent/agent-workflows/alert-verification) <sup>1</sup> | 2 |
 | [dev-profile-alerts (Real-Time Alerts with VLM)](/vision-agent/agent-workflows/real-time-alerts) <sup>1</sup> | 2 |
@@ -447,7 +447,7 @@ RT-VLM on DGX Spark, IGX Thor, and AGX Thor. These local layouts have not yet
 been measured on the target hardware, so a remote LLM is recommended for
 latency and as the fallback if local model loading fails. In the Remote LLM
 layout, RT-VLM runs locally. Search is supported on DGX Spark and AGX Thor only
-and requires both the LLM and VLM to be remote;
+and requires a remote VLM; it starts no LLM;
 IGX Thor does not support the search profile. The LVS profile is not supported
 on these edge platforms.
 </Note>

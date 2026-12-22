@@ -45,11 +45,12 @@ unanswered Q3. A **no** means no harness: the build is driven by the `vss` CLI
 from the host. Never turn that into a menu of harnesses; the only question is
 whether NemoClaw is deployed.
 
-**`vss-agent` is removed on either answer.** The in-stack agent is deployed only
-when the request names it — the chat agent, the Web UI, the agent REST API — and
-such a request skips Q3 the way any named harness does. Honour it; do not steer
-it to NemoClaw. Everything below about the removal therefore applies to a `no`
-as much as to a `yes`; only the [Prerequisites](#prerequisites),
+**No developer profile ships `vss-agent`, and Q3 never adds it.** A developer
+build cannot carry it: the profiles ship no agent config, and `base`, `alerts`
+and `search` ship no LLM for it. When a request names the in-stack agent on a
+developer Foundation, say so and build without it, as a Q3 `no` unless the
+request also asks for a harness (see SKILL.md Q3). Everything below about running without the agent applies to a
+`no` as much as to a `yes`; only the [Prerequisites](#prerequisites),
 [ingress](#ingress-is-still-required), and bring-up sections are NemoClaw's
 alone.
 
@@ -121,25 +122,24 @@ after deployment (below).
 
 ## What removing the agent implies
 
-Applies to **both** Q3 answers — a `yes` and a `no` alike — and not to a build
-whose request named the in-stack agent.
+Applies to **both** Q3 answers — a `yes` and a `no` alike.
 
-**Remove `vss-agent` from the Foundation's `COMPOSE_PROFILES` together with the
-two peers only it uses: the `llm_*` key and `phoenix`.** They go as one unit.
-The `llm_*` peer is the in-stack agent's LLM: of the `base` services only
-`vss-agent` calls the LLM (`services/agent/compose.yml`; the only other consumer
+**The developer profiles already ship without `vss-agent` and the two peers only
+it used: the `llm_*` key and `phoenix`.** A harness-only build removes nothing;
+do not add them back. The `llm_*` peer was the in-stack agent's LLM: of the
+`base` services only `vss-agent` called the LLM (`services/agent/compose.yml`; the only other consumer
 is `lvs-server`, outside `base` - `alert-bridge` never calls it: its compose
 passes `LLM_MODE`, which nothing in the service reads, and its URL rewriting
 keys on `VLM_MODE`), and the harness brings its own model provider - the NIM is
 the build's largest GPU claim and image pull.
-`phoenix` collects the agent's traces and has no other client; `haproxy` only
+`phoenix` collected the agent's traces and has no other client; `haproxy` only
 routes to it, and tolerates an absent backend exactly as it does the absent
-agent. Keep `llm_*` only when an enabled service still consumes it (an
-`lvs` or combined build keeps it for `lvs-server`) or
+agent. Keep `llm_*` only when an enabled service still consumes it (`lvs`
+ships it for `lvs-server`, and a combined build keeps it) or
 the harness LLM is route (a) *against the build's own LLM NIM*, which needs the
 NIM resident - name the key in `REQUESTED_PROFILES` so Step 5's validator keeps
-it. This is the agent-owned removal Step 5's harness-only invariant applies,
-and `scripts/resolve_service_graph.py` enforces. `vss-ui` stays: pruning it is
+it. Step 5's harness-only invariant keeps the Foundation set as it is, and
+`scripts/resolve_service_graph.py` enforces that. `vss-ui` stays: pruning it is
 a capability decision, not a harness one.
 
 `vss-ui`'s dependency on the agent ships as `required: false` so the filtered
@@ -155,16 +155,16 @@ three tabs.
 
 ### What the removal costs, and what it does not
 
-Report every one of these that the build has, whenever the agent is removed:
+Report every one of these that the build has, on every build without the in-stack agent:
 
 | Surface | Effect |
 |---|---|
-| Web UI chat sidebar, Chat tab, Search tab | the sidebar and Chat tab answer through NemoClaw when the adapter is wired ([Connecting the Web UI to NemoClaw](#connecting-the-web-ui-to-nemoclaw)); with no harness they stop. The Search tab stays dead either way because it addresses `/api/v1/search`, which the adapter does not replace. The Alerts, Dashboard, and Video Management tabs keep working, because they address Alert Bridge, Kibana, and VST directly — including Video Management's upload and delete, which never went through the agent |
+| Web UI chat sidebar, Chat tab, Search tab | the sidebar and Chat tab answer through NemoClaw when the adapter is wired ([Connecting the Web UI to NemoClaw](#connecting-the-web-ui-to-nemoclaw)); with no harness they stop. The Search tab sends its queries through the sidebar, so it works through the harness when the adapter is wired (the adapter turns a completed `vss` search job into the `vss.search.results` artifact the tab reads) and stops with no harness; the stock `search` profile shows it only when the adapter is on. The Alerts, Dashboard, and Video Management tabs keep working, because they address Alert Bridge, Kibana, and VST directly — including Video Management's upload and delete, which never went through the agent |
 | Alerts tab, *Generate Report* | goes with the sidebar it drives. The incident list and rule CRUD stay, on `video-analytics-api` and Alert Bridge |
 | Web UI summarization on `lvs` | with no harness, gone: the UI ships no LVS client, so the capability is `vss summarize` from the host and the UI is a dashboard |
 | Ingress `/api`, `/chat`, `/websocket` | `503`. HAProxy still starts — `bk_vss_agent` is declared `init-addr none` — and the origin's root still serves the UI |
 | Search **ingestion and deletion** | use `vss vios add` / `delete` on Agent-backed and headless deployments; configured notification receivers perform fan-out and cleanup |
-| `vss-generate-video-report-rag` | unavailable: it drives the agent's `/v1/chat` and `/executions`. Route reports through `vss-generate-video-report`, which never calls the agent |
+| `vss-generate-video-report-rag` | deprecated: it drove the agent's `/v1/chat` and `/executions`. Route reports through `vss-generate-video-report`, which never calls the agent |
 
 Nothing else in the operate set needs it. No `vss` command group declares the
 agent a requirement: `configure` probes each route independently and simply omits
@@ -214,12 +214,12 @@ Do not settle for the origin 404 on the grounds that alerts operate reaches
 Alert Bridge and VA-MCP on their host ports: it costs the sandbox the ingress
 origin every other skill resolves against.
 
-### Either answer makes it a delta build
+### Neither answer makes it a delta build
 
-Removing `vss-agent` is a capability delta, so a named profile that reaches Q3 is
-a **delta build** on a `no` as much as a `yes` — create `_builds/<name>/` and
-follow Delta mode from Step 2. Only a request that names the in-stack agent, and
-so never reaches Q3, can stay a stock deploy.
+The developer profiles ship no `vss-agent`, so Q3 removes no key and a named
+profile that reaches Q3 stays a **stock deploy** on a `no` as much as a `yes`.
+NemoClaw is added outside Compose, and the Web UI adapter settings are
+environment values in the build override, not service keys.
 
 ### Cost to report, not to optimize away
 
