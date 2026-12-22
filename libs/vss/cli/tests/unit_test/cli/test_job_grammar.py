@@ -496,16 +496,26 @@ def test_rt_vlm_is_discovered_from_the_same_origin(tmp_path, monkeypatch) -> Non
 
 
 def test_llm_is_discovered_from_the_same_origin(tmp_path, monkeypatch) -> None:
-    """The in-deployment LLM is probed and described on ``/llm/v1/models``."""
+    """The deployed text model service is probed and described on ``/llm/v1/models``."""
+    import httpx
+
     from vss_cli import configure as configure_mod
 
     monkeypatch.setenv(config_mod.CONFIG_HOME_ENV, str(tmp_path))
-    monkeypatch.setattr(
-        configure_mod,
-        "_probe",
-        lambda _base, path, _t: (path == "/llm/v1/models", "HTTP 200"),
-    )
-    monkeypatch.setattr(configure_mod, "_describe", lambda *_a, **_k: ["nvidia/nemotron-3.5-lightning-30b-a3b"])
+    requested_urls: list[str] = []
+
+    def _fake_get(url: str, **_kwargs: object) -> httpx.Response:
+        requested_urls.append(url)
+        request = httpx.Request("GET", url)
+        if url == "http://h:7777/llm/v1/models":
+            return httpx.Response(
+                200,
+                json={"object": "list", "data": [{"id": "nvidia/nemotron-3.5-lightning-30b-a3b"}]},
+                request=request,
+            )
+        return httpx.Response(404, request=request)
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
 
     result = CliRunner().invoke(configure_mod.configure, ["--base-url", "http://h:7777"])
     assert result.exit_code == 0, result.output
@@ -514,6 +524,8 @@ def test_llm_is_discovered_from_the_same_origin(tmp_path, monkeypatch) -> None:
     assert recorded.services.keys() == {"llm"}
     assert recorded.endpoint("llm") == "http://h:7777/llm"
     assert recorded.services["llm"].models == ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    assert requested_urls.count("http://h:7777/llm/v1/models") == 2
+    assert "http://h:7777/v1/models" in requested_urls
 
 
 def test_search_critic_is_optional_when_vlm_is_not_deployed() -> None:

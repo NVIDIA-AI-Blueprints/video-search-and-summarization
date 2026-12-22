@@ -1053,10 +1053,11 @@ INGRESS_SERVICES.update(
             describe="/rtvi-vlm/v1/models",
             describes="models",
         ),
-        # The text LLM behind the agent. OpenAI-shaped like RT-VLM and
+        # The deployed text model service. OpenAI-shaped like RT-VLM and
         # RT-Embed, so ``/v1/models`` is both the proof it is routed and the
-        # description of what it serves. Absent on profiles pointed at a
-        # remote LLM, which run no local NIM to mount.
+        # description of what it serves. Route availability depends on whether
+        # a local text model service is deployed, even when the agent is
+        # pointed at a remote model.
         "llm": ServiceRoute(
             mount="/llm",
             probe="/llm/v1/models",
