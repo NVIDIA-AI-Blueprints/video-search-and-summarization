@@ -270,15 +270,16 @@ run_spark_test_for_profile() {
     [[ -n "${val}" ]] && check_args+=("${key}" "${val}")
   done < <(get_commented_sbsa_keys "${env_file}")
   local run_args=(-i 127.0.0.1 -H DGX-SPARK -d)
+  local unset_tag_vars="VSS_CONTAINER_TAG VSS_RT_CV_TAG VSS_RT_EMBED_TAG VSS_RT_VLM_TAG VSS_VIDEO_SUMMARIZATION_TAG"
   [[ "${profile}" == "alerts" ]] && run_args+=(-m real-time)
   if [[ "${profile}" == "search" ]]; then
     run_args+=(--use-remote-llm --llm x --use-remote-vlm --vlm y)
-    LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 EXPECTED_STDOUT="Managed container tag suffix: -sbsa" \
+    UNSET_ENV_VARS="${unset_tag_vars}" LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 EXPECTED_STDOUT="Managed container tag suffix: -sbsa" \
       run_dry_run_up_and_check_generated_env "generated.env DGX-SPARK enables the SBSA tag suffix (${profile})" "${profile}" \
       "${run_args[@]}" -- "${check_args[@]}"
     return 0
   fi
-  EXPECTED_STDOUT="Managed container tag suffix: -sbsa" run_dry_run_up_and_check_generated_env "generated.env DGX-SPARK enables the SBSA tag suffix (${profile})" "${profile}" \
+  UNSET_ENV_VARS="${unset_tag_vars}" EXPECTED_STDOUT="Managed container tag suffix: -sbsa" run_dry_run_up_and_check_generated_env "generated.env DGX-SPARK enables the SBSA tag suffix (${profile})" "${profile}" \
     "${run_args[@]}" -- "${check_args[@]}"
 }
 
@@ -321,7 +322,15 @@ run_dry_run_up_and_check_generated_env() {
   out_file="$(mktemp)"
   local err_file
   err_file="$(mktemp)"
-  timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p "${profile}" "${args[@]}" > "${out_file}" 2> "${err_file}"
+  local -a env_prefix=()
+  if [[ -n "${UNSET_ENV_VARS:-}" ]]; then
+    local _uvar
+    env_prefix=(env)
+    for _uvar in ${UNSET_ENV_VARS}; do
+      env_prefix+=(-u "${_uvar}")
+    done
+  fi
+  ${env_prefix[@]+"${env_prefix[@]}"} timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p "${profile}" "${args[@]}" > "${out_file}" 2> "${err_file}"
   local exit_code=$?
   set -e
 
@@ -567,7 +576,8 @@ else
 fi
 EOF
 chmod +x "${_mock_gb300_nvidia_smi_dir}/nvidia-smi"
-PATH="${_mock_gb300_nvidia_smi_dir}:${PATH}" SKIP_HARDWARE_CHECK= run_dry_run_up_and_check_generated_env \
+UNSET_ENV_VARS="VSS_CONTAINER_TAG VSS_RT_CV_TAG VSS_RT_EMBED_TAG VSS_RT_VLM_TAG VSS_VIDEO_SUMMARIZATION_TAG" \
+  PATH="${_mock_gb300_nvidia_smi_dir}:${PATH}" SKIP_HARDWARE_CHECK= run_dry_run_up_and_check_generated_env \
   "generated.env search GB300 selects mixed-host GPU and validated runtimes" "search" \
   -i 127.0.0.1 -H GB300 --llm-device-id 1 --vlm-device-id 1 -d -- \
   "HARDWARE_PROFILE" "GB300" \
@@ -1009,55 +1019,191 @@ rm -f "${_out_compose_env_order}" "${_err_compose_env_order}"
 # ci-vss-oss forwards -e VSS_CONTAINER_REGISTRY="${VSS_CONTAINER_REGISTRY:-}"
 # so compose sees an empty-but-set registry, not an unset one. That empty
 # value is interpolated through nested NGC fallbacks in containers.env
-# (unset would still resolve GHCR via Compose ${VAR:-default}). Restore the
-# prior environment so later tests in this suite are unaffected.
+# (unset would still resolve GHCR via Compose ${VAR:-default}).
 _out_ghcr_channel="$(mktemp)"
 _err_ghcr_channel="$(mktemp)"
-_ghcr_had_registry=0
-_ghcr_saved_registry=""
-_ghcr_had_tag=0
-_ghcr_saved_tag=""
-if [[ -n "${VSS_CONTAINER_REGISTRY+x}" ]]; then
-  _ghcr_had_registry=1
-  _ghcr_saved_registry="${VSS_CONTAINER_REGISTRY}"
+_ghcr_base_gen_env="$(generated_env_path "base")"
+_ghcr_base_gen_backup=""
+if [[ -f "${_ghcr_base_gen_env}" ]]; then
+  _ghcr_base_gen_backup="$(mktemp)"
+  cp "${_ghcr_base_gen_env}" "${_ghcr_base_gen_backup}"
+  CLEANUP_RESTORES+=("${_ghcr_base_gen_backup}|${_ghcr_base_gen_env}")
 fi
-if [[ -n "${VSS_CONTAINER_TAG+x}" ]]; then
-  _ghcr_had_tag=1
-  _ghcr_saved_tag="${VSS_CONTAINER_TAG}"
-fi
-export VSS_CONTAINER_REGISTRY=
-export VSS_CONTAINER_TAG=pr-ghcr-empty-registry-test
+_clean_image_env_args=(
+  -u VSS_CONTAINER_REGISTRY
+  -u VSS_CONTAINER_RELEASE_REGISTRY
+  -u VSS_CONTAINER_STAGING_REGISTRY
+  -u VSS_CONTAINER_TAG_SUFFIX
+  -u VSS_AGENT_IMAGE
+  -u VSS_AGENT_VERSION
+  -u VSS_RT_VLM_IMAGE
+  -u VSS_RT_VLM_TAG
+)
 cd "${REPO_ROOT}"
 set +e
-timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -d > "${_out_ghcr_channel}" 2> "${_err_ghcr_channel}"
+env \
+  "${_clean_image_env_args[@]}" \
+  VSS_CONTAINER_REGISTRY= \
+  VSS_CONTAINER_TAG=pr-ghcr-empty-registry-test \
+  timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -d > "${_out_ghcr_channel}" 2> "${_err_ghcr_channel}"
 _ghcr_channel_exit=$?
 set -e
-if [[ ${_ghcr_had_registry} -eq 1 ]]; then
-  export VSS_CONTAINER_REGISTRY="${_ghcr_saved_registry}"
+if [[ -n "${_ghcr_base_gen_backup}" && -f "${_ghcr_base_gen_backup}" ]]; then
+  mv "${_ghcr_base_gen_backup}" "${_ghcr_base_gen_env}"
 else
-  unset VSS_CONTAINER_REGISTRY
-fi
-if [[ ${_ghcr_had_tag} -eq 1 ]]; then
-  export VSS_CONTAINER_TAG="${_ghcr_saved_tag}"
-else
-  unset VSS_CONTAINER_TAG
+  rm -f "${_ghcr_base_gen_env}"
 fi
 _ghcr_agent_ok="ghcr.io/nvidia-ai-blueprints/vss/vss-agent:pr-ghcr-empty-registry-test"
+_ghcr_vlm_ok="ghcr.io/nvidia-ai-blueprints/vss/vss-rt-vlm:pr-ghcr-empty-registry-test"
 _ghcr_agent_ngc="nvcr.io/nvstaging/vss-core/vss-agent:pr-ghcr-empty-registry-test"
 if [[ ${_ghcr_channel_exit} -ne 0 ]]; then
   echo "FAIL: dry-run with empty VSS_CONTAINER_REGISTRY exited ${_ghcr_channel_exit}"
   ((TESTS_FAILED++)) || true
-elif ! grep -Fq "${_ghcr_agent_ok}" "${_out_ghcr_channel}"; then
-  echo "FAIL: resolved vss-agent should be ${_ghcr_agent_ok} when VSS_CONTAINER_REGISTRY is empty-but-set"
+elif ! grep -Fqx "${_ghcr_agent_ok}" "${_out_ghcr_channel}" || ! grep -Fqx "${_ghcr_vlm_ok}" "${_out_ghcr_channel}"; then
+  echo "FAIL: resolved vss-agent and vss-rt-vlm should use GHCR tag when VSS_CONTAINER_REGISTRY is empty-but-set"
   ((TESTS_FAILED++)) || true
 elif grep -Fq "${_ghcr_agent_ngc}" "${_out_ghcr_channel}"; then
   echo "FAIL: resolved vss-agent should not be ${_ghcr_agent_ngc} when VSS_CONTAINER_REGISTRY is empty-but-set"
   ((TESTS_FAILED++)) || true
 else
-  echo "PASS: resolved vss-agent uses GHCR when VSS_CONTAINER_REGISTRY is empty-but-set"
+  echo "PASS: resolved vss-agent and vss-rt-vlm use GHCR when VSS_CONTAINER_REGISTRY is empty-but-set"
   ((TESTS_PASSED++)) || true
 fi
 rm -f "${_out_ghcr_channel}" "${_err_ghcr_channel}"
+
+# Shared tag override in overrides.env must apply consistently to both
+# vss-agent (direct VSS_CONTAINER_TAG reference) and vss-rt-vlm (derived in
+# containers.env before Compose reads generated.env), whether the caller leaves
+# VSS_CONTAINER_TAG unset or exports it empty. Explicit per-image overrides,
+# nonempty caller tags, and SBSA suffixes must remain intact.
+_profile_tag_overrides="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-base/overrides.env"
+_profile_tag_gen_env="$(generated_env_path "base")"
+_profile_tag_overrides_backup="$(mktemp)"
+cp "${_profile_tag_overrides}" "${_profile_tag_overrides_backup}"
+CLEANUP_RESTORES+=("${_profile_tag_overrides_backup}|${_profile_tag_overrides}")
+_profile_tag_gen_backup=""
+if [[ -f "${_profile_tag_gen_env}" ]]; then
+  _profile_tag_gen_backup="$(mktemp)"
+  cp "${_profile_tag_gen_env}" "${_profile_tag_gen_backup}"
+  CLEANUP_RESTORES+=("${_profile_tag_gen_backup}|${_profile_tag_gen_env}")
+fi
+_profile_tag_value="3.4.0-profile-tag-test"
+_profile_tag_agent_ok="ghcr.io/nvidia-ai-blueprints/vss/vss-agent:${_profile_tag_value}"
+_profile_tag_vlm_ok="ghcr.io/nvidia-ai-blueprints/vss/vss-rt-vlm:${_profile_tag_value}"
+printf '\nVSS_CONTAINER_TAG=%s\n' "${_profile_tag_value}" >> "${_profile_tag_overrides}"
+
+for _profile_tag_case in unset empty; do
+  _out_profile_tag="$(mktemp)"
+  _err_profile_tag="$(mktemp)"
+  if [[ "${_profile_tag_case}" == "unset" ]]; then
+    _profile_tag_env_args=(-u VSS_CONTAINER_TAG)
+  else
+    _profile_tag_env_args=(VSS_CONTAINER_TAG=)
+  fi
+  cd "${REPO_ROOT}"
+  set +e
+  env \
+    "${_clean_image_env_args[@]}" \
+    "${_profile_tag_env_args[@]}" \
+    timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -d > "${_out_profile_tag}" 2> "${_err_profile_tag}"
+  _profile_tag_exit=$?
+  set -e
+  if [[ ${_profile_tag_exit} -ne 0 ]]; then
+    echo "FAIL: overrides.env VSS_CONTAINER_TAG (${_profile_tag_case} process tag) exited ${_profile_tag_exit}"
+    ((TESTS_FAILED++)) || true
+  elif ! grep -Fqx "${_profile_tag_agent_ok}" "${_out_profile_tag}" \
+    || ! grep -Fqx "${_profile_tag_vlm_ok}" "${_out_profile_tag}" \
+    || ! grep -Fq "[INFO] Managed container tag:      ${_profile_tag_value}" "${_out_profile_tag}"; then
+    echo "FAIL: overrides.env VSS_CONTAINER_TAG (${_profile_tag_case} process tag) should resolve ${_profile_tag_agent_ok} and ${_profile_tag_vlm_ok}"
+    ((TESTS_FAILED++)) || true
+  else
+    echo "PASS: overrides.env VSS_CONTAINER_TAG resolves vss-agent and vss-rt-vlm (${_profile_tag_case} process tag)"
+    ((TESTS_PASSED++)) || true
+  fi
+  rm -f "${_out_profile_tag}" "${_err_profile_tag}"
+done
+
+# Nonempty caller VSS_CONTAINER_TAG beats overrides.env for both images.
+_out_profile_tag="$(mktemp)"
+_err_profile_tag="$(mktemp)"
+_caller_tag_value="3.4.0-caller-tag-test"
+cd "${REPO_ROOT}"
+set +e
+env \
+  "${_clean_image_env_args[@]}" \
+  VSS_CONTAINER_TAG="${_caller_tag_value}" \
+  timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -d > "${_out_profile_tag}" 2> "${_err_profile_tag}"
+_profile_tag_exit=$?
+set -e
+if [[ ${_profile_tag_exit} -ne 0 ]]; then
+  echo "FAIL: caller VSS_CONTAINER_TAG precedence exited ${_profile_tag_exit}"
+  ((TESTS_FAILED++)) || true
+elif ! grep -Fqx "ghcr.io/nvidia-ai-blueprints/vss/vss-agent:${_caller_tag_value}" "${_out_profile_tag}" \
+  || ! grep -Fqx "ghcr.io/nvidia-ai-blueprints/vss/vss-rt-vlm:${_caller_tag_value}" "${_out_profile_tag}" \
+  || ! grep -Fq "[INFO] Managed container tag:      ${_caller_tag_value}" "${_out_profile_tag}"; then
+  echo "FAIL: nonempty caller VSS_CONTAINER_TAG should override overrides.env for vss-agent and vss-rt-vlm"
+  ((TESTS_FAILED++)) || true
+else
+  echo "PASS: nonempty caller VSS_CONTAINER_TAG overrides overrides.env for vss-agent and vss-rt-vlm"
+  ((TESTS_PASSED++)) || true
+fi
+rm -f "${_out_profile_tag}" "${_err_profile_tag}"
+
+# SBSA suffix still applies to vss-rt-vlm when overrides.env sets VSS_CONTAINER_TAG.
+_out_profile_tag="$(mktemp)"
+_err_profile_tag="$(mktemp)"
+cd "${REPO_ROOT}"
+set +e
+env \
+  "${_clean_image_env_args[@]}" \
+  -u VSS_CONTAINER_TAG \
+  timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -H DGX-SPARK -d > "${_out_profile_tag}" 2> "${_err_profile_tag}"
+_profile_tag_exit=$?
+set -e
+if [[ ${_profile_tag_exit} -ne 0 ]]; then
+  echo "FAIL: overrides.env VSS_CONTAINER_TAG with DGX-SPARK exited ${_profile_tag_exit}"
+  ((TESTS_FAILED++)) || true
+elif ! grep -Fqx "${_profile_tag_agent_ok}" "${_out_profile_tag}" \
+  || ! grep -Fqx "${_profile_tag_vlm_ok}-sbsa" "${_out_profile_tag}"; then
+  echo "FAIL: overrides.env VSS_CONTAINER_TAG with DGX-SPARK should preserve -sbsa suffix on vss-rt-vlm"
+  ((TESTS_FAILED++)) || true
+else
+  echo "PASS: overrides.env VSS_CONTAINER_TAG preserves DGX-SPARK -sbsa suffix on vss-rt-vlm"
+  ((TESTS_PASSED++)) || true
+fi
+rm -f "${_out_profile_tag}" "${_err_profile_tag}"
+
+# Explicit per-image VSS_RT_VLM_TAG in overrides.env still wins over shared VSS_CONTAINER_TAG.
+printf 'VSS_RT_VLM_TAG=custom-rt-vlm-pin\n' >> "${_profile_tag_overrides}"
+_out_profile_tag="$(mktemp)"
+_err_profile_tag="$(mktemp)"
+cd "${REPO_ROOT}"
+set +e
+env \
+  "${_clean_image_env_args[@]}" \
+  -u VSS_CONTAINER_TAG \
+  timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -d > "${_out_profile_tag}" 2> "${_err_profile_tag}"
+_profile_tag_exit=$?
+set -e
+if [[ ${_profile_tag_exit} -ne 0 ]]; then
+  echo "FAIL: overrides.env explicit VSS_RT_VLM_TAG exited ${_profile_tag_exit}"
+  ((TESTS_FAILED++)) || true
+elif ! grep -Fqx "${_profile_tag_agent_ok}" "${_out_profile_tag}" \
+  || ! grep -Fqx "ghcr.io/nvidia-ai-blueprints/vss/vss-rt-vlm:custom-rt-vlm-pin" "${_out_profile_tag}"; then
+  echo "FAIL: overrides.env explicit VSS_RT_VLM_TAG should be preserved alongside VSS_CONTAINER_TAG"
+  ((TESTS_FAILED++)) || true
+else
+  echo "PASS: overrides.env explicit VSS_RT_VLM_TAG is preserved alongside VSS_CONTAINER_TAG"
+  ((TESTS_PASSED++)) || true
+fi
+rm -f "${_out_profile_tag}" "${_err_profile_tag}"
+
+mv "${_profile_tag_overrides_backup}" "${_profile_tag_overrides}"
+if [[ -n "${_profile_tag_gen_backup}" && -f "${_profile_tag_gen_backup}" ]]; then
+  mv "${_profile_tag_gen_backup}" "${_profile_tag_gen_env}"
+else
+  rm -f "${_profile_tag_gen_env}"
+fi
 
 # Search: RT-VLM (vss-rtvi-vlm) is always deployed because it serves both the critic and
 # video_understanding. It is activated via the explicit "rtvi-vlm" compose profile (no vlm_

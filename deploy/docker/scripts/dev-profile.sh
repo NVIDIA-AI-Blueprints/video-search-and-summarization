@@ -1661,34 +1661,54 @@ function print_args() {
 
 function export_managed_container_channel() {
   local deployment_directory="$1"
+  shift
 
   # Read containers.env in a subshell: `set -a` exports everything it defines,
   # and Compose gives the process environment precedence over every --env-file.
-  # Leaking those exports silently overrode the image tags this script wrote to
-  # generated.env -- including the SBSA tag swap, which appeared to succeed
-  # while Compose kept deploying the default tags.
+  # Leaking per-image tag exports silently overrode image tags in generated.env
+  # -- including explicit per-image pins and the SBSA tag swap.
   #
-  # Promote only VSS_CONTAINER_REGISTRY. ci-vss-oss forwards
-  # -e VSS_CONTAINER_REGISTRY="${VSS_CONTAINER_REGISTRY:-}", so the compose
-  # process sees the registry empty-but-set. Compose interpolates that empty
-  # value through nested NGC fallbacks in containers.env; bash ${VAR:-default}
-  # treats empty as unset, which is why sourcing this file in the parent shell
-  # rewrote the registry to GHCR. Export the resolved registry so compose sees
-  # a real GHCR coordinate.
-  #
-  # Do not export VSS_CONTAINER_TAG. GHCR acceptance already injects the tag
-  # into the process environment. Promoting containers.env's resolved default
-  # would shadow any tag in overrides.env / generated.env, because Compose
-  # gives the process environment precedence over every --env-file. Assign the
-  # resolved tag in this shell only so the INFO line can print it.
+  # Resolve only the shared channel pair before Compose reads containers.env:
+  # - VSS_CONTAINER_REGISTRY: prefer a nonempty caller value, then the profile
+  #   env files, then containers.env's GHCR default. Always export the resolved
+  #   registry so an empty-but-set caller variable (e.g. ci-vss-oss forwarding
+  #   -e VSS_CONTAINER_REGISTRY="${VSS_CONTAINER_REGISTRY:-}") cannot trigger
+  #   nested NGC fallbacks in containers.env.
+  # - VSS_CONTAINER_TAG: prefer a nonempty caller value, then the profile env
+  #   files. Export it only when an override is selected so containers.env
+  #   derives every managed per-image tag (e.g. VSS_RT_VLM_TAG) from the same
+  #   release before Compose reads generated.env, while explicit per-image tags
+  #   and SBSA suffixes in generated.env still take precedence. When no
+  #   override is selected, unset VSS_CONTAINER_TAG so an empty exported tag
+  #   does not retain its export attribute or shadow profile env files.
+  local _selected_registry="${VSS_CONTAINER_REGISTRY:-}"
+  local _selected_tag="${VSS_CONTAINER_TAG:-}"
+  if [[ -z "${_selected_registry}" ]] && [[ $# -gt 0 ]]; then
+    _selected_registry="$(get_env_value_from_files "VSS_CONTAINER_REGISTRY" "$@")"
+  fi
+  if [[ -z "${_selected_tag}" ]] && [[ $# -gt 0 ]]; then
+    _selected_tag="$(get_env_value_from_files "VSS_CONTAINER_TAG" "$@")"
+  fi
+
+  if [[ -n "${_selected_tag}" ]]; then
+    export VSS_CONTAINER_TAG="${_selected_tag}"
+  else
+    unset VSS_CONTAINER_TAG
+  fi
+
   eval "$(
     (
+      if [[ -n "${_selected_registry}" ]]; then
+        export VSS_CONTAINER_REGISTRY="${_selected_registry}"
+      else
+        unset VSS_CONTAINER_REGISTRY
+      fi
       set -a
       # shellcheck disable=SC1091
       source "${deployment_directory}/containers.env"
       set +a
       printf 'export VSS_CONTAINER_REGISTRY=%q\n' "${VSS_CONTAINER_REGISTRY}"
-      printf 'VSS_CONTAINER_TAG=%q\n' "${VSS_CONTAINER_TAG}"
+      printf 'managed_container_tag=%q\n' "${VSS_CONTAINER_TAG}"
     )
   )"
 }
@@ -2213,9 +2233,10 @@ function state_up() {
   fi
 
   # Resolve and display the managed container channel before deployment.
-  export_managed_container_channel "${deployment_directory}"
+  local managed_container_tag=""
+  export_managed_container_channel "${deployment_directory}" "${_source_env}" "${_generated_env}"
   echo "[INFO] Managed container registry: ${VSS_CONTAINER_REGISTRY}"
-  echo "[INFO] Managed container tag:      ${VSS_CONTAINER_TAG}"
+  echo "[INFO] Managed container tag:      ${managed_container_tag}"
 
   # -f disables Compose's default file discovery, so the base file must be named
   # explicitly alongside any overlay.
