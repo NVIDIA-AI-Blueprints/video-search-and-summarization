@@ -481,25 +481,56 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
 
             # Case 5: deployment URL host/port rotation requires matching Compose
-            # ports for `${HOST_INTERNAL_ALIAS}`, documents the policy/boundary,
-            # headless ingress fallback, and model-network clip prerequisites,
-            # and gates `openshell sandbox delete` on `openshell-prover check`,
-            # Host-header ingress verification (`/api/v1/version` or HTTP-404
-            # fallback `/vst/api/v1/sensor/version`), and model-network clip
-            # download when `CLIP_URL` is set.
+            # ports for `${HOST_INTERNAL_ALIAS}`, documents minting `CLIP_URL`
+            # from a recorded `vss vios timeline` interval before changing ports,
+            # documents the policy/boundary and headless ingress fallback
+            # prerequisites, and gates `openshell sandbox delete` on
+            # `openshell-prover check`, Host-header ingress verification
+            # (`/api/v1/version` or HTTP-404 fallback `/vst/api/v1/sensor/version`),
+            # and a fail-closed model-network clip download (unless
+            # `REQUIRE_CLIP_CHECK=0` is set explicitly).
             recreate_section = rotation_section.split(
                 "**Deployment URL host or port prerequisite**", 1
             )[1]
-            delete_match = re.search(
-                r"```bash\n(.*?openshell sandbox delete hermes.*?)\n[ \t]*```",
-                recreate_section,
-                re.DOTALL,
+            bash_blocks = list(
+                re.finditer(
+                    r"```bash\n(.*?)\n[ \t]*```",
+                    recreate_section,
+                    re.DOTALL,
+                )
             )
-            self.assertIsNotNone(
-                delete_match,
-                "rotation section must contain a sandbox deletion bash block after the policy prerequisite",
+            clip_matches = [
+                m
+                for m in bash_blocks
+                if "vss vios timeline" in m.group(1) and "vss vios clip" in m.group(1)
+            ]
+            self.assertEqual(
+                len(clip_matches),
+                1,
+                "rotation section must contain one clip-URL minting bash block using vss vios timeline and clip",
             )
-            assert delete_match is not None
+            delete_matches = [
+                m
+                for m in bash_blocks
+                if "openshell sandbox delete hermes" in m.group(1)
+            ]
+            self.assertEqual(
+                len(delete_matches),
+                1,
+                "rotation section must contain one sandbox deletion bash block after the policy prerequisite",
+            )
+            clip_match = clip_matches[0]
+            delete_match = delete_matches[0]
+            self.assertLess(
+                clip_match.end(),
+                delete_match.start(),
+                "clip-URL minting block must appear before the sandbox deletion block",
+            )
+            self.assertLess(
+                clip_match.end(),
+                recreate_section.index("**Configure HAProxy"),
+                "clip-URL minting block must appear before changing HAProxy ports",
+            )
             pre_delete_prose = recreate_section[: delete_match.start()]
             self.assertIn(".hermes/policy.yaml", pre_delete_prose)
             self.assertIn(".hermes/boundary.yaml", pre_delete_prose)
@@ -514,6 +545,10 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn("/api/v1/version", pre_delete_prose)
             self.assertIn("/vst/api/v1/sensor/version", pre_delete_prose)
             self.assertIn("CLIP_URL", pre_delete_prose)
+            self.assertIn("REQUIRE_CLIP_CHECK", pre_delete_prose)
+            self.assertIn("vss vios timeline", pre_delete_prose)
+            self.assertIn("vss vios clip", pre_delete_prose)
+            self.assertIn("startTime=<start>&endTime=<end>", pre_delete_prose)
             self.assertIn("vss-rtvi-vlm", pre_delete_prose)
             self.assertNotIn(
                 "If `HAPROXY_PORT` and `HAPROXY_HOST_PORT` cannot match",
@@ -523,6 +558,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn("missing route", troubleshooting_section)
             self.assertIn("rejected `Host` header", troubleshooting_section)
             self.assertIn("/vst/api/v1/sensor/version", troubleshooting_section)
+            clip_block = textwrap.dedent(clip_match.group(1))
             delete_block = textwrap.dedent(delete_match.group(1))
 
             delete_marker = tmp_path / "sandbox_deleted.marker"
@@ -530,6 +566,20 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'case "$*" in\n'
                 f'  "sandbox delete hermes"*) touch "{delete_marker}" ;;\n'
+                '  "sandbox exec -n hermes --no-tty -- vss vios timeline --sensor dock-cam")\n'
+                '    if [ -n "${FAKE_NO_RECORDINGS:-}" ]; then\n'
+                "      printf '%s\\n' '{\"recorded\":false,\"type\":\"stream\",\"name\":\"dock-cam\",\"segments\":[]}'\n"
+                "    else\n"
+                "      printf '%s\\n' '{\"recorded\":true,\"type\":\"stream\",\"name\":\"dock-cam\",\"segments\":[{\"start_time\":\"2026-08-01T12:00:00.000Z\",\"end_time\":\"2026-08-01T12:00:10.000Z\"}]}'\n"
+                "    fi\n"
+                "    ;;\n"
+                '  "sandbox exec -n hermes --no-tty -- vss vios clip --sensor dock-cam --start-time 2026-08-01T12:00:00.000Z --end-time 2026-08-01T12:00:10.000Z")\n'
+                '    printf \'{"media_url":"http://host.openshell.internal:%s/vst/storage/temp_files/dock-cam.mp4?token=cam123&expires=999","type":"stream","kind":"clip"}\\n\' "${FAKE_OLD_PORT:?}"\n'
+                "    ;;\n"
+                "  *)\n"
+                '    echo "unexpected openshell args: $*" >&2\n'
+                "    exit 2\n"
+                "    ;;\n"
                 "esac\n",
                 encoding="utf-8",
             )
@@ -613,10 +663,16 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     b'{"type":"vst","version":"2.1.0"}\n',
                     {},
                 )
-                delete_env = {
+                clip_delete_env = {
                     "PATH": f"{versioned_bin}:/usr/bin:/bin",
                     "HOME": tmp,
                     "VSS_PUBLIC_URL": f"http://{alias_host}",
+                }
+                # Isolate prover and ingress subcases (5a-5i) from the default
+                # clip-check gate via the documented REQUIRE_CLIP_CHECK=0 opt-out.
+                delete_env = {
+                    **clip_delete_env,
+                    "REQUIRE_CLIP_CHECK": "0",
                 }
 
                 # Subcase 5a: prover prints within_boundary but exits non-zero -> deletion must not run.
@@ -846,19 +902,118 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertTrue(delete_marker.exists())
                 self.assertEqual(requests_log, [("/api/v1/version", direct_host)])
 
-                # Subcase 5j: model-network clip download gate when CLIP_URL is set.
-                # 5j-1: CLIP_URL on a different origin/port -> blocked before docker exec.
+                # Subcase 5j: fail-closed model-network clip gate and camera-stream URL generation.
+                # 5j-0: default REQUIRE_CLIP_CHECK stops before deletion when CLIP_URL is unset or empty.
                 delete_marker.unlink()
                 allowed_hosts.clear()
                 allowed_hosts.add(alias_host)
                 routes.clear()
                 routes["/api/v1/version"] = valid_version
+                for missing_clip_env in (
+                    clip_delete_env,
+                    {**clip_delete_env, "CLIP_URL": ""},
+                ):
+                    missing_clip = subprocess.run(
+                        ["bash", "--noprofile", "--norc", "-c", delete_block],
+                        cwd=tmp_path,
+                        env=missing_clip_env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(missing_clip.returncode, 0)
+                    self.assertFalse(delete_marker.exists())
+                    self.assertFalse(docker_exec_log.exists())
+
+                # 5j-1: recorded camera stream URL generation from timeline + clip preserves path and query,
+                # and an unrecorded stream leaves CLIP_URL empty so deletion is blocked.
+                no_rec_result = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        clip_block + '\nprintf "CLIP=%s\\n" "${CLIP_URL:-}"\n' + delete_block,
+                    ],
+                    cwd=tmp_path,
+                    env={
+                        **clip_delete_env,
+                        "SENSOR": "dock-cam",
+                        "FAKE_OLD_PORT": str(other_port),
+                        "FAKE_NO_RECORDINGS": "1",
+                        "CLIP_URL": f"http://{alias_host}/vst/storage/stale.mp4",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(no_rec_result.returncode, 0)
+                self.assertIn("CLIP=\n", no_rec_result.stdout)
+                self.assertFalse(delete_marker.exists())
+                self.assertFalse(docker_exec_log.exists())
+
+                mint_alias = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        clip_block + '\nprintf "%s" "$CLIP_URL"',
+                    ],
+                    cwd=tmp_path,
+                    env={
+                        **clip_delete_env,
+                        "SENSOR": "dock-cam",
+                        "FAKE_OLD_PORT": str(other_port),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    mint_alias.returncode, 0, mint_alias.stderr or mint_alias.stdout
+                )
+                clip_path_and_query = (
+                    "/vst/storage/temp_files/dock-cam.mp4?token=cam123&expires=999"
+                )
+                clip_alias_url = f"http://{alias_host}{clip_path_and_query}"
+                self.assertEqual(mint_alias.stdout, clip_alias_url)
+
+                clip_direct_env = {
+                    **clip_delete_env,
+                    "VSS_PUBLIC_URL": f"http://{direct_host}/",
+                }
+                mint_direct = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        clip_block + '\nprintf "%s" "$CLIP_URL"',
+                    ],
+                    cwd=tmp_path,
+                    env={
+                        **clip_direct_env,
+                        "SENSOR": "dock-cam",
+                        "FAKE_OLD_PORT": str(other_port),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    mint_direct.returncode, 0, mint_direct.stderr or mint_direct.stdout
+                )
+                clip_direct_url = f"http://{direct_host}{clip_path_and_query}"
+                self.assertEqual(mint_direct.stdout, clip_direct_url)
+
+                # 5j-2: CLIP_URL on a different origin/port -> blocked before docker exec.
                 wrong_clip_origin = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
                     env={
-                        **delete_env,
-                        "CLIP_URL": f"http://host.openshell.internal:{other_port}/vst/storage/clip.mp4",
+                        **clip_delete_env,
+                        "CLIP_URL": f"http://host.openshell.internal:{other_port}{clip_path_and_query}",
                     },
                     capture_output=True,
                     text=True,
@@ -868,14 +1023,13 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertFalse(delete_marker.exists())
                 self.assertFalse(docker_exec_log.exists())
 
-                # 5j-2: model container cannot reach alias port (unequal HAPROXY_HOST_PORT/HAPROXY_PORT) ->
+                # 5j-3: model container cannot reach alias port (unequal HAPROXY_HOST_PORT/HAPROXY_PORT) ->
                 # docker exec targets vss-rtvi-vlm without --connect-to and blocks deletion.
-                clip_alias_url = f"http://{alias_host}/vst/storage/clip.mp4"
                 refused_clip = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
                     env={
-                        **delete_env,
+                        **clip_delete_env,
                         "CLIP_URL": clip_alias_url,
                         "FAKE_DOCKER_EXEC_FAIL": "7",
                     },
@@ -894,10 +1048,9 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertEqual(exec_argv[-1], clip_alias_url)
                 self.assertNotIn("--connect-to", " ".join(exec_argv))
 
-                # 5j-3: real inner curl receives 0-byte 200 or 302 redirect on CLIP_URL -> blocks deletion.
+                # 5j-4: inner python3 receives 0-byte 200 or 302 redirect on generated CLIP_URL -> blocks deletion.
                 allowed_hosts.clear()
                 allowed_hosts.add(direct_host)
-                clip_direct_url = f"http://{direct_host}/vst/storage/clip.mp4"
                 bad_clip_routes: tuple[tuple[int, str, bytes, dict[str, str]], ...] = (
                     (200, "video/mp4", b"", {}),
                     (302, "text/plain", b"redirect", {"Location": "/kibana/"}),
@@ -907,14 +1060,14 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     routes.update(
                         {
                             "/api/v1/version": valid_version,
-                            "/vst/storage/clip.mp4": bad_clip_route,
+                            clip_path_and_query: bad_clip_route,
                         }
                     )
                     bad_clip = subprocess.run(
                         ["bash", "--noprofile", "--norc", "-c", delete_block],
                         cwd=tmp_path,
                         env={
-                            **direct_env,
+                            **clip_direct_env,
                             "CLIP_URL": clip_direct_url,
                         },
                         capture_output=True,
@@ -924,13 +1077,14 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     self.assertNotEqual(bad_clip.returncode, 0)
                     self.assertFalse(delete_marker.exists())
 
-                # 5j-4: real inner curl downloads non-empty clip bytes from custom MODEL_CONTAINER -> deletion proceeds.
+                # 5j-5: inner python3 downloads non-empty clip bytes for generated stream CLIP_URL
+                # (preserving path and query) from custom MODEL_CONTAINER -> deletion proceeds.
                 docker_exec_log.write_text("", encoding="utf-8")
                 routes.clear()
                 routes.update(
                     {
                         "/api/v1/version": valid_version,
-                        "/vst/storage/clip.mp4": (
+                        clip_path_and_query: (
                             200,
                             "video/mp4",
                             b"\x00\x00\x00\x18ftypmp42",
@@ -943,7 +1097,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
                     env={
-                        **direct_env,
+                        **clip_direct_env,
                         "MODEL_CONTAINER": "vss-lvs",
                         "CLIP_URL": clip_direct_url,
                     },
@@ -955,7 +1109,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     good_clip.returncode, 0, good_clip.stderr or good_clip.stdout
                 )
                 self.assertTrue(delete_marker.exists())
-                self.assertIn(("/vst/storage/clip.mp4", direct_host), requests_log)
+                self.assertIn((clip_path_and_query, direct_host), requests_log)
                 lvs_argv = [
                     arg
                     for arg in docker_exec_log.read_text(encoding="utf-8").split("\0")
