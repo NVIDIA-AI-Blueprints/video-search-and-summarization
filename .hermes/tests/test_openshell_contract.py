@@ -14,11 +14,13 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import tomllib
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import tomllib
 import yaml
 
 ROOT = Path(os.environ.get("VSS_TEST_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
@@ -478,9 +480,11 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "VSS_PUBLIC_URL=http://host.openshell.internal:8777", vss_url_args
             )
 
-            # Case 5: deployment URL host/port rotation documents the policy and
-            # boundary prerequisite before deletion and gates `openshell sandbox delete`
-            # on `openshell-prover check` reporting `within_boundary`.
+            # Case 5: deployment URL host/port rotation documents the policy,
+            # boundary, and HAProxy Host-header prerequisites before deletion and
+            # gates `openshell sandbox delete` on both `openshell-prover check`
+            # reporting `within_boundary` and `/api/v1/version` succeeding with
+            # the exact HTTP `Host` header from `VSS_PUBLIC_URL`.
             recreate_section = rotation_section.split(
                 "**Deployment URL host or port prerequisite**", 1
             )[1]
@@ -499,6 +503,12 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn(".hermes/boundary.yaml", pre_delete_prose)
             self.assertIn("openshell-prover check", pre_delete_prose)
             self.assertIn("within_boundary", pre_delete_prose)
+            self.assertIn("HAPROXY_PORT", pre_delete_prose)
+            self.assertIn("HAPROXY_HOST_PORT", pre_delete_prose)
+            self.assertIn("haproxy.cfg.template", pre_delete_prose)
+            self.assertIn("known_host", pre_delete_prose)
+            self.assertIn("h_main", pre_delete_prose)
+            self.assertIn("/api/v1/version", pre_delete_prose)
             delete_block = textwrap.dedent(delete_match.group(1))
 
             delete_marker = tmp_path / "sandbox_deleted.marker"
@@ -524,60 +534,191 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             fake_docker.chmod(0o755)
 
             fake_prover = versioned_bin / "openshell-prover"
-            delete_env = {"PATH": f"{versioned_bin}:/usr/bin:/bin", "HOME": tmp}
 
-            # Subcase 5a: prover exits non-zero -> deletion must not run.
-            fake_prover.write_text(
-                "#!/bin/sh\necho 'result: exceeds_boundary'\nexit 1\n",
-                encoding="utf-8",
-            )
-            fake_prover.chmod(0o755)
-            failed_prover = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-c", delete_block],
-                cwd=tmp_path,
-                env=delete_env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(failed_prover.returncode, 0)
-            self.assertFalse(delete_marker.exists())
+            server_state: dict[str, object] = {
+                "allowed_hosts": set(),
+                "status": 200,
+                "body": b'{"service":"vss","version":"3.3.0"}\n',
+                "requests": [],
+            }
 
-            # Subcase 5b: prover exits 0 but does not report within_boundary -> deletion must not run.
-            fake_prover.write_text(
-                "#!/bin/sh\necho 'result: not_within_boundary'\nexit 0\n",
-                encoding="utf-8",
-            )
-            fake_prover.chmod(0o755)
-            bad_result = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-c", delete_block],
-                cwd=tmp_path,
-                env=delete_env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(bad_result.returncode, 0)
-            self.assertFalse(delete_marker.exists())
+            class _VersionHandler(BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    host = self.headers.get("Host")
+                    requests_log = server_state["requests"]
+                    assert isinstance(requests_log, list)
+                    requests_log.append((self.path, host))
+                    allowed_hosts = server_state["allowed_hosts"]
+                    assert isinstance(allowed_hosts, set)
+                    if (
+                        self.path != "/api/v1/version"
+                        or host is None
+                        or host.lower() not in allowed_hosts
+                    ):
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    status = server_state["status"]
+                    body = server_state["body"]
+                    assert isinstance(status, int)
+                    assert isinstance(body, bytes)
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
 
-            # Subcase 5c: prover exits 0 with result: within_boundary -> deletion proceeds.
-            fake_prover.write_text(
-                "#!/bin/sh\necho 'result: within_boundary'\nexit 0\n",
-                encoding="utf-8",
-            )
-            fake_prover.chmod(0o755)
-            ok_result = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-c", delete_block],
-                cwd=tmp_path,
-                env=delete_env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(
-                ok_result.returncode, 0, ok_result.stderr or ok_result.stdout
-            )
-            self.assertTrue(delete_marker.exists())
+                def log_message(self, format: str, *args: object) -> None:
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _VersionHandler)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            try:
+                port = server.server_address[1]
+                other_port = 7777 if port != 7777 else 7778
+                alias_host = f"host.openshell.internal:{port}"
+                delete_env = {
+                    "PATH": f"{versioned_bin}:/usr/bin:/bin",
+                    "HOME": tmp,
+                    "VSS_PUBLIC_URL": f"http://{alias_host}",
+                }
+
+                # Subcase 5a: prover prints within_boundary but exits non-zero -> deletion must not run.
+                # Keep /api/v1/version healthy so only the prover exit status fails.
+                server_state["allowed_hosts"] = {alias_host}
+                server_state["status"] = 200
+                server_state["body"] = b'{"service":"vss","version":"3.3.0"}\n'
+                server_state["requests"] = []
+                fake_prover.write_text(
+                    "#!/bin/sh\necho 'result: within_boundary'\nexit 1\n",
+                    encoding="utf-8",
+                )
+                fake_prover.chmod(0o755)
+                failed_prover = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(failed_prover.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+
+                # Subcase 5b: prover exits 0 but does not report within_boundary -> deletion must not run.
+                fake_prover.write_text(
+                    "#!/bin/sh\necho 'result: not_within_boundary'\nexit 0\n",
+                    encoding="utf-8",
+                )
+                fake_prover.chmod(0o755)
+                bad_result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_result.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+
+                # Configure passing prover for the ingress Host-header and version checks.
+                fake_prover.write_text(
+                    "#!/bin/sh\necho 'result: within_boundary'\nexit 0\n",
+                    encoding="utf-8",
+                )
+                fake_prover.chmod(0o755)
+
+                # Subcase 5c: HAProxy rejects Host: host.openshell.internal:<port> with 404
+                # (for example, HAPROXY_HOST_PORT changed while HAPROXY_PORT remained 7777) -> deletion must not run.
+                server_state["allowed_hosts"] = {
+                    "host.openshell.internal",
+                    f"host.openshell.internal:{other_port}",
+                }
+                server_state["status"] = 200
+                server_state["body"] = b'{"service":"vss","version":"3.3.0"}\n'
+                server_state["requests"] = []
+                rejected_host = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(rejected_host.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+                self.assertEqual(
+                    server_state["requests"], [("/api/v1/version", alias_host)]
+                )
+
+                # Subcase 5d: /api/v1/version answers 200 for the Host header but without a non-empty version -> deletion must not run.
+                server_state["allowed_hosts"] = {alias_host}
+                server_state["status"] = 200
+                server_state["body"] = b'{"service":"vss","version":""}\n'
+                server_state["requests"] = []
+                bad_version = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_version.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+                self.assertEqual(
+                    server_state["requests"], [("/api/v1/version", alias_host)]
+                )
+
+                # Subcase 5e: prover passes and /api/v1/version accepts Host: host.openshell.internal:<port> -> deletion proceeds.
+                server_state["allowed_hosts"] = {alias_host}
+                server_state["status"] = 200
+                server_state["body"] = b'{"service":"vss","version":"3.3.0"}\n'
+                server_state["requests"] = []
+                ok_result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    ok_result.returncode, 0, ok_result.stderr or ok_result.stdout
+                )
+                self.assertTrue(delete_marker.exists())
+                self.assertEqual(
+                    server_state["requests"], [("/api/v1/version", alias_host)]
+                )
+
+                # Subcase 5f: non-alias VSS_PUBLIC_URL with trailing slash also sends its exact Host header -> deletion proceeds.
+                delete_marker.unlink()
+                direct_host = f"127.0.0.1:{port}"
+                server_state["allowed_hosts"] = {direct_host}
+                server_state["requests"] = []
+                direct_env = {
+                    **delete_env,
+                    "VSS_PUBLIC_URL": f"http://{direct_host}/",
+                }
+                direct_ok = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=direct_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    direct_ok.returncode, 0, direct_ok.stderr or direct_ok.stdout
+                )
+                self.assertTrue(delete_marker.exists())
+                self.assertEqual(
+                    server_state["requests"], [("/api/v1/version", direct_host)]
+                )
+            finally:
+                server.shutdown()
+                server.server_close()
 
         teardown_snippet = _bash_block(ROOT / "docs/openshell.mdx", "## Teardown")
         self.assertIn(
