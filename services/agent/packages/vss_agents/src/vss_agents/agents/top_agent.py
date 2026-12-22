@@ -488,8 +488,8 @@ def _plan_update_user_question(state: "TopAgentState") -> str:
     return str(state.current_message.content)
 
 
-def _plan_update_system_content(llm: BaseChatModel, llm_reasoning: bool | None, tool_catalog: str = "") -> str:
-    """Build the plan-tracking system prompt, including the tool catalog and an optional thinking tag."""
+def _plan_update_system_content(llm: BaseChatModel, llm_reasoning: bool | None, tool_names: str = "") -> str:
+    """Build the plan-tracking system prompt, including the tool names and an optional thinking tag."""
     system_content = (
         "You are a plan-tracking assistant. You will be given the user's question, an execution plan and "
         "a scratchpad of previous tool calls and their results.\n\n"
@@ -500,9 +500,9 @@ def _plan_update_system_content(llm: BaseChatModel, llm_reasoning: bool | None, 
         "- If `vst_video_list` identifies the target as `media_type='video'`, use `video_understanding` for a specific content question; use `lvs_video_understanding` only for whole-video summarization.\n"
         "- Return ONLY the updated plan — no commentary, no preamble.\n"
     )
-    if tool_catalog:
+    if tool_names:
         system_content += (
-            f"\nAvailable tools:\n{tool_catalog}\n"
+            f"\nAvailable tools:\n{tool_names}\n"
             "Use only these exact tool names in plan steps. "
             "If no tool fits a step, mark the step UNAVAILABLE instead of inventing a tool.\n"
         )
@@ -521,7 +521,7 @@ async def _rewrite_or_preserve_plan(
     user_question: str,
     completed_tools: list[str],
     has_tool_failure: bool,
-    tool_catalog: str = "",
+    tool_names: str = "",
 ) -> str:
     """Rewrite the plan with the LLM, or keep it when a tool failure must not be marked done."""
     if has_tool_failure:
@@ -534,7 +534,7 @@ async def _rewrite_or_preserve_plan(
         logger.warning("Tool failure detected; preserving the current plan without marking steps complete")
         return clean_plan
 
-    system_content = _plan_update_system_content(llm, llm_reasoning, tool_catalog)
+    system_content = _plan_update_system_content(llm, llm_reasoning, tool_names)
     messages: list[BaseMessage] = [
         SystemMessage(content=system_content),
         HumanMessage(
@@ -811,10 +811,6 @@ class TopAgent(AsyncMixin):
             logger.error("Tool not found: %s. Available tools: %s", tool_name, list(self.tools_dict.keys()))
         return tool
 
-    def _tool_catalog(self) -> str:
-        """One line per registered tool: name and description."""
-        return "\n".join(f"- {t.name}: {t.description}" for t in self.tools_dict.values())
-
     async def _plan_update_node(self, state: TopAgentState) -> TopAgentState:
         """
         Plan-update node: uses the LLM to dynamically update the execution plan
@@ -842,7 +838,7 @@ class TopAgent(AsyncMixin):
             _plan_update_user_question(state),
             completed_tools,
             has_tool_failure,
-            self._tool_catalog(),
+            "\n".join(f"- {name}" for name in self.tools_dict),
         )
         updated_plan = _append_tool_results(updated_plan, previous_tool_results, tool_results_lines)
 
@@ -1041,7 +1037,8 @@ class TopAgent(AsyncMixin):
             return state
 
         # Build one-line description per tool
-        tool_descriptions_block = f"\n\nAvailable tools:\n{self._tool_catalog()}"
+        tool_descriptions = "\n".join(f"- {t.name}: {t.description}" for t in self.tools_dict.values())
+        tool_descriptions_block = f"\n\nAvailable tools:\n{tool_descriptions}"
         previous_exec_feedback = ""
         if state.agent_scratchpad:
             previous_exec_feedback = "\n\nPrevious execution feedback:\n" + "\n".join(

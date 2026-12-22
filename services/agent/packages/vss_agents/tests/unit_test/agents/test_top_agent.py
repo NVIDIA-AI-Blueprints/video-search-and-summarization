@@ -736,7 +736,7 @@ class TestRequestOptionsContext:
 
     @pytest.mark.asyncio
     async def test_plan_update_prompt_lists_registered_tools(self, monkeypatch):
-        """The rewrite call must see the tool catalog, or it can invent tool names in plan steps."""
+        """The rewrite call must see the tool names, or it can invent tool names in plan steps."""
         monkeypatch.setattr("vss_agents.agents.top_agent.get_stream_writer", lambda: lambda _chunk: None)
 
         agent = TopAgent.__new__(TopAgent)
@@ -763,8 +763,8 @@ class TestRequestOptionsContext:
 
         system_prompt = agent.llm.ainvoke.await_args.args[0][0].content
         assert "Available tools:" in system_prompt
-        assert "- vst_video_list: List videos." in system_prompt
-        assert "- video_understanding: Answer video questions." in system_prompt
+        assert "- vst_video_list\n- video_understanding\n" in system_prompt
+        assert "List videos." not in system_prompt
         assert "mark the step UNAVAILABLE" in system_prompt
 
     @pytest.mark.asyncio
