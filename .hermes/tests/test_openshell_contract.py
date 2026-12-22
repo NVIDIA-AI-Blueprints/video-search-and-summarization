@@ -505,6 +505,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn("within_boundary", pre_delete_prose)
             self.assertIn("HAPROXY_PORT", pre_delete_prose)
             self.assertIn("HAPROXY_HOST_PORT", pre_delete_prose)
+            self.assertIn("resolved.yml", pre_delete_prose)
             self.assertIn("haproxy.cfg.template", pre_delete_prose)
             self.assertIn("known_host", pre_delete_prose)
             self.assertIn("h_main", pre_delete_prose)
