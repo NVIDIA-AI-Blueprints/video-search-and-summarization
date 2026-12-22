@@ -480,11 +480,13 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "VSS_PUBLIC_URL=http://host.openshell.internal:8777", vss_url_args
             )
 
-            # Case 5: deployment URL host/port rotation documents the policy,
-            # boundary, and HAProxy Host-header prerequisites before deletion and
-            # gates `openshell sandbox delete` on both `openshell-prover check`
-            # reporting `within_boundary` and `/api/v1/version` succeeding with
-            # the exact HTTP `Host` header from `VSS_PUBLIC_URL`.
+            # Case 5: deployment URL host/port rotation requires matching Compose
+            # ports for `${HOST_INTERNAL_ALIAS}`, documents the policy/boundary,
+            # headless ingress fallback, and model-network clip prerequisites,
+            # and gates `openshell sandbox delete` on `openshell-prover check`,
+            # Host-header ingress verification (`/api/v1/version` or HTTP-404
+            # fallback `/vst/api/v1/sensor/version`), and model-network clip
+            # download when `CLIP_URL` is set.
             recreate_section = rotation_section.split(
                 "**Deployment URL host or port prerequisite**", 1
             )[1]
@@ -510,6 +512,17 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn("known_host", pre_delete_prose)
             self.assertIn("h_main", pre_delete_prose)
             self.assertIn("/api/v1/version", pre_delete_prose)
+            self.assertIn("/vst/api/v1/sensor/version", pre_delete_prose)
+            self.assertIn("CLIP_URL", pre_delete_prose)
+            self.assertIn("vss-rtvi-vlm", pre_delete_prose)
+            self.assertNotIn(
+                "If `HAPROXY_PORT` and `HAPROXY_HOST_PORT` cannot match",
+                pre_delete_prose,
+            )
+            troubleshooting_section = docs_text.split("## Troubleshooting", 1)[1]
+            self.assertIn("missing route", troubleshooting_section)
+            self.assertIn("rejected `Host` header", troubleshooting_section)
+            self.assertIn("/vst/api/v1/sensor/version", troubleshooting_section)
             delete_block = textwrap.dedent(delete_match.group(1))
 
             delete_marker = tmp_path / "sandbox_deleted.marker"
@@ -522,6 +535,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
             fake_os.chmod(0o755)
 
+            docker_exec_log = tmp_path / "docker_exec.log"
             fake_docker = versioned_bin / "docker"
             fake_docker.write_text(
                 "#!/bin/sh\n"
@@ -529,6 +543,12 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "  ps) echo 'img123' ;;\n"
                 "  images) echo 'img123 openshell-hermes-vss:test' ;;\n"
                 "  image) exit 0 ;;\n"
+                "  exec)\n"
+                f'    printf "%s\\0" "$@" > "{docker_exec_log}"\n'
+                '    if [ -n "${FAKE_DOCKER_EXEC_FAIL:-}" ]; then exit "$FAKE_DOCKER_EXEC_FAIL"; fi\n'
+                "    shift 2\n"
+                '    exec "$@"\n'
+                "    ;;\n"
                 "esac\n",
                 encoding="utf-8",
             )
@@ -536,35 +556,27 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
 
             fake_prover = versioned_bin / "openshell-prover"
 
-            server_state: dict[str, object] = {
-                "allowed_hosts": set(),
-                "status": 200,
-                "body": b'{"service":"vss","version":"3.3.0"}\n',
-                "requests": [],
-            }
+            allowed_hosts: set[str] = set()
+            routes: dict[str, tuple[int, str, bytes, dict[str, str]]] = {}
+            requests_log: list[tuple[str, str | None]] = []
 
             class _VersionHandler(BaseHTTPRequestHandler):
                 def do_GET(self) -> None:
                     host = self.headers.get("Host")
-                    requests_log = server_state["requests"]
-                    assert isinstance(requests_log, list)
                     requests_log.append((self.path, host))
-                    allowed_hosts = server_state["allowed_hosts"]
-                    assert isinstance(allowed_hosts, set)
                     if (
-                        self.path != "/api/v1/version"
-                        or host is None
+                        host is None
                         or host.lower() not in allowed_hosts
+                        or self.path not in routes
                     ):
                         self.send_response(404)
                         self.end_headers()
                         return
-                    status = server_state["status"]
-                    body = server_state["body"]
-                    assert isinstance(status, int)
-                    assert isinstance(body, bytes)
+                    status, content_type, body, extra_headers = routes[self.path]
                     self.send_response(status)
-                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Type", content_type)
+                    for header_name, header_val in extra_headers.items():
+                        self.send_header(header_name, header_val)
                     self.end_headers()
                     self.wfile.write(body)
 
@@ -578,6 +590,19 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 port = server.server_address[1]
                 other_port = 7777 if port != 7777 else 7778
                 alias_host = f"host.openshell.internal:{port}"
+                direct_host = f"127.0.0.1:{port}"
+                valid_version: tuple[int, str, bytes, dict[str, str]] = (
+                    200,
+                    "application/json",
+                    b'{"service":"vss","version":"3.3.0"}\n',
+                    {},
+                )
+                valid_vst: tuple[int, str, bytes, dict[str, str]] = (
+                    200,
+                    "application/json",
+                    b'{"type":"vst","version":"2.1.0"}\n',
+                    {},
+                )
                 delete_env = {
                     "PATH": f"{versioned_bin}:/usr/bin:/bin",
                     "HOME": tmp,
@@ -586,10 +611,11 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
 
                 # Subcase 5a: prover prints within_boundary but exits non-zero -> deletion must not run.
                 # Keep /api/v1/version healthy so only the prover exit status fails.
-                server_state["allowed_hosts"] = {alias_host}
-                server_state["status"] = 200
-                server_state["body"] = b'{"service":"vss","version":"3.3.0"}\n'
-                server_state["requests"] = []
+                allowed_hosts.clear()
+                allowed_hosts.add(alias_host)
+                routes.clear()
+                routes["/api/v1/version"] = valid_version
+                requests_log.clear()
                 fake_prover.write_text(
                     "#!/bin/sh\necho 'result: within_boundary'\nexit 1\n",
                     encoding="utf-8",
@@ -623,22 +649,30 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertNotEqual(bad_result.returncode, 0)
                 self.assertFalse(delete_marker.exists())
 
-                # Configure passing prover for the ingress Host-header and version checks.
+                # Configure passing prover for ingress Host-header, headless, and clip checks.
                 fake_prover.write_text(
                     "#!/bin/sh\necho 'result: within_boundary'\nexit 0\n",
                     encoding="utf-8",
                 )
                 fake_prover.chmod(0o755)
 
-                # Subcase 5c: HAProxy rejects Host: host.openshell.internal:<port> with 404
-                # (for example, HAPROXY_HOST_PORT changed while HAPROXY_PORT remained 7777) -> deletion must not run.
-                server_state["allowed_hosts"] = {
-                    "host.openshell.internal",
-                    f"host.openshell.internal:{other_port}",
-                }
-                server_state["status"] = 200
-                server_state["body"] = b'{"service":"vss","version":"3.3.0"}\n'
-                server_state["requests"] = []
+                # Subcase 5c: HAProxy rejects Host: host.openshell.internal:<port> with 404 across
+                # all routes -> both probes fail and deletion must not run.
+                allowed_hosts.clear()
+                allowed_hosts.update(
+                    {
+                        "host.openshell.internal",
+                        f"host.openshell.internal:{other_port}",
+                    }
+                )
+                routes.clear()
+                routes.update(
+                    {
+                        "/api/v1/version": valid_version,
+                        "/vst/api/v1/sensor/version": valid_vst,
+                    }
+                )
+                requests_log.clear()
                 rejected_host = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
@@ -650,14 +684,30 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertNotEqual(rejected_host.returncode, 0)
                 self.assertFalse(delete_marker.exists())
                 self.assertEqual(
-                    server_state["requests"], [("/api/v1/version", alias_host)]
+                    requests_log,
+                    [
+                        ("/api/v1/version", alias_host),
+                        ("/vst/api/v1/sensor/version", alias_host),
+                    ],
                 )
 
-                # Subcase 5d: /api/v1/version answers 200 for the Host header but without a non-empty version -> deletion must not run.
-                server_state["allowed_hosts"] = {alias_host}
-                server_state["status"] = 200
-                server_state["body"] = b'{"service":"vss","version":""}\n'
-                server_state["requests"] = []
+                # Subcase 5d: /api/v1/version answers 200 without a non-empty version -> must fail
+                # without falling back to /vst/api/v1/sensor/version.
+                allowed_hosts.clear()
+                allowed_hosts.add(alias_host)
+                routes.clear()
+                routes.update(
+                    {
+                        "/api/v1/version": (
+                            200,
+                            "application/json",
+                            b'{"service":"vss","version":""}\n',
+                            {},
+                        ),
+                        "/vst/api/v1/sensor/version": valid_vst,
+                    }
+                )
+                requests_log.clear()
                 bad_version = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
@@ -668,15 +718,85 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 )
                 self.assertNotEqual(bad_version.returncode, 0)
                 self.assertFalse(delete_marker.exists())
+                self.assertEqual(requests_log, [("/api/v1/version", alias_host)])
+
+                # Subcase 5e: /api/v1/version answers 503 (VSS_VERSION unset on edge) -> must fail
+                # without falling back to /vst/api/v1/sensor/version.
+                routes.clear()
+                routes.update(
+                    {
+                        "/api/v1/version": (
+                            503,
+                            "application/json",
+                            b'{"detail":"VSS_VERSION is not set"}\n',
+                            {},
+                        ),
+                        "/vst/api/v1/sensor/version": valid_vst,
+                    }
+                )
+                requests_log.clear()
+                unset_version = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(unset_version.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+                self.assertEqual(requests_log, [("/api/v1/version", alias_host)])
+
+                # Subcase 5f: headless deployment omits /api/v1/version (404) but routes /vst ->
+                # /vst/api/v1/sensor/version succeeds with exact Host header and deletion proceeds.
+                routes.clear()
+                routes["/vst/api/v1/sensor/version"] = valid_vst
+                requests_log.clear()
+                headless_ok = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 self.assertEqual(
-                    server_state["requests"], [("/api/v1/version", alias_host)]
+                    headless_ok.returncode, 0, headless_ok.stderr or headless_ok.stdout
+                )
+                self.assertTrue(delete_marker.exists())
+                self.assertEqual(
+                    requests_log,
+                    [
+                        ("/api/v1/version", alias_host),
+                        ("/vst/api/v1/sensor/version", alias_host),
+                    ],
                 )
 
-                # Subcase 5e: prover passes and /api/v1/version accepts Host: host.openshell.internal:<port> -> deletion proceeds.
-                server_state["allowed_hosts"] = {alias_host}
-                server_state["status"] = 200
-                server_state["body"] = b'{"service":"vss","version":"3.3.0"}\n'
-                server_state["requests"] = []
+                # Subcase 5g: headless /vst/api/v1/sensor/version returns wrong type -> deletion must not run.
+                delete_marker.unlink()
+                routes.clear()
+                routes["/vst/api/v1/sensor/version"] = (
+                    200,
+                    "application/json",
+                    b'{"type":"streamer","version":"2.1.0"}\n',
+                    {},
+                )
+                requests_log.clear()
+                bad_vst = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env=delete_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_vst.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+
+                # Subcase 5h: standard deployment passes on /api/v1/version with Host: host.openshell.internal:<port>.
+                routes.clear()
+                routes["/api/v1/version"] = valid_version
+                requests_log.clear()
                 ok_result = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
@@ -689,15 +809,15 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     ok_result.returncode, 0, ok_result.stderr or ok_result.stdout
                 )
                 self.assertTrue(delete_marker.exists())
-                self.assertEqual(
-                    server_state["requests"], [("/api/v1/version", alias_host)]
-                )
+                self.assertEqual(requests_log, [("/api/v1/version", alias_host)])
 
-                # Subcase 5f: non-alias VSS_PUBLIC_URL with trailing slash also sends its exact Host header -> deletion proceeds.
+                # Subcase 5i: non-alias VSS_PUBLIC_URL with trailing slash also sends its exact Host header.
                 delete_marker.unlink()
-                direct_host = f"127.0.0.1:{port}"
-                server_state["allowed_hosts"] = {direct_host}
-                server_state["requests"] = []
+                allowed_hosts.clear()
+                allowed_hosts.add(direct_host)
+                routes.clear()
+                routes["/api/v1/version"] = valid_version
+                requests_log.clear()
                 direct_env = {
                     **delete_env,
                     "VSS_PUBLIC_URL": f"http://{direct_host}/",
@@ -714,9 +834,125 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     direct_ok.returncode, 0, direct_ok.stderr or direct_ok.stdout
                 )
                 self.assertTrue(delete_marker.exists())
-                self.assertEqual(
-                    server_state["requests"], [("/api/v1/version", direct_host)]
+                self.assertEqual(requests_log, [("/api/v1/version", direct_host)])
+
+                # Subcase 5j: model-network clip download gate when CLIP_URL is set.
+                # 5j-1: CLIP_URL on a different origin/port -> blocked before docker exec.
+                delete_marker.unlink()
+                allowed_hosts.clear()
+                allowed_hosts.add(alias_host)
+                routes.clear()
+                routes["/api/v1/version"] = valid_version
+                wrong_clip_origin = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env={
+                        **delete_env,
+                        "CLIP_URL": f"http://host.openshell.internal:{other_port}/vst/storage/clip.mp4",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
+                self.assertNotEqual(wrong_clip_origin.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+                self.assertFalse(docker_exec_log.exists())
+
+                # 5j-2: model container cannot reach alias port (unequal HAPROXY_HOST_PORT/HAPROXY_PORT) ->
+                # docker exec targets vss-rtvi-vlm without --connect-to and blocks deletion.
+                clip_alias_url = f"http://{alias_host}/vst/storage/clip.mp4"
+                refused_clip = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env={
+                        **delete_env,
+                        "CLIP_URL": clip_alias_url,
+                        "FAKE_DOCKER_EXEC_FAIL": "7",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(refused_clip.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+                exec_argv = [
+                    arg
+                    for arg in docker_exec_log.read_text(encoding="utf-8").split("\0")
+                    if arg
+                ]
+                self.assertEqual(exec_argv[:2], ["exec", "vss-rtvi-vlm"])
+                self.assertEqual(exec_argv[-1], clip_alias_url)
+                self.assertNotIn("--connect-to", " ".join(exec_argv))
+
+                # 5j-3: real inner curl receives 0-byte 200 or 302 redirect on CLIP_URL -> blocks deletion.
+                allowed_hosts.clear()
+                allowed_hosts.add(direct_host)
+                clip_direct_url = f"http://{direct_host}/vst/storage/clip.mp4"
+                bad_clip_routes: tuple[tuple[int, str, bytes, dict[str, str]], ...] = (
+                    (200, "video/mp4", b"", {}),
+                    (302, "text/plain", b"redirect", {"Location": "/kibana/"}),
+                )
+                for bad_clip_route in bad_clip_routes:
+                    routes.clear()
+                    routes.update(
+                        {
+                            "/api/v1/version": valid_version,
+                            "/vst/storage/clip.mp4": bad_clip_route,
+                        }
+                    )
+                    bad_clip = subprocess.run(
+                        ["bash", "--noprofile", "--norc", "-c", delete_block],
+                        cwd=tmp_path,
+                        env={
+                            **direct_env,
+                            "CLIP_URL": clip_direct_url,
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(bad_clip.returncode, 0)
+                    self.assertFalse(delete_marker.exists())
+
+                # 5j-4: real inner curl downloads non-empty clip bytes from custom MODEL_CONTAINER -> deletion proceeds.
+                docker_exec_log.write_text("", encoding="utf-8")
+                routes.clear()
+                routes.update(
+                    {
+                        "/api/v1/version": valid_version,
+                        "/vst/storage/clip.mp4": (
+                            200,
+                            "video/mp4",
+                            b"\x00\x00\x00\x18ftypmp42",
+                            {},
+                        ),
+                    }
+                )
+                requests_log.clear()
+                good_clip = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env={
+                        **direct_env,
+                        "MODEL_CONTAINER": "vss-lvs",
+                        "CLIP_URL": clip_direct_url,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    good_clip.returncode, 0, good_clip.stderr or good_clip.stdout
+                )
+                self.assertTrue(delete_marker.exists())
+                self.assertIn(("/vst/storage/clip.mp4", direct_host), requests_log)
+                lvs_argv = [
+                    arg
+                    for arg in docker_exec_log.read_text(encoding="utf-8").split("\0")
+                    if arg
+                ]
+                self.assertEqual(lvs_argv[:2], ["exec", "vss-lvs"])
+                self.assertEqual(lvs_argv[-1], clip_direct_url)
             finally:
                 server.shutdown()
                 server.server_close()
