@@ -16,6 +16,7 @@ import tempfile
 import textwrap
 import threading
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -270,6 +271,13 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
         self,
     ) -> None:
         docs_text = (ROOT / "docs/openshell.mdx").read_text(encoding="utf-8")
+        prereq_section = docs_text.split("## Prerequisites and Configuration", 1)[
+            1
+        ].split("### ", 1)[0]
+        self.assertIn("`curl`", prereq_section)
+        self.assertIn("`jq`", prereq_section)
+        self.assertIn("Python 3", prereq_section)
+        self.assertIn("`python3`", prereq_section)
         self.assertIn(
             "ghcr.io/nvidia-ai-blueprints/vss/openshell-hermes-vss:${VSS_DOCS_IMAGE_TAG:-develop-latest}",
             docs_text,
@@ -309,6 +317,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'case "$*" in\n'
                 "  *printenv*HARNESS_BASE_URL*) echo 'https://integrate.api.nvidia.com/v1' ;;\n"
+                "  *printenv*VSS_PUBLIC_URL*) echo 'http://host.openshell.internal:8777' ;;\n"
                 '  *) echo \'{"policy":{"network_policies":{"_provider_agent_inference_build":{}}}}\' ;;\n'
                 "esac\n",
                 encoding="utf-8",
@@ -324,7 +333,8 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             env_base = {"PATH": f"{local_bin}:/usr/bin:/bin", "HOME": tmp}
 
             # Case 1: model-only rotation from a fresh shell finds versioned openshell
-            # and preserves RUNNING_PROVIDER and RUNNING_BASE_URL when harness.env omits them.
+            # and preserves RUNNING_PROVIDER, RUNNING_BASE_URL, and RUNNING_VSS_PUBLIC_URL
+            # when harness.env omits them.
             (tmp_path / "harness.env").write_text(
                 "export HARNESS_MODEL=x\n", encoding="utf-8"
             )
@@ -334,7 +344,8 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     "--noprofile",
                     "--norc",
                     "-c",
-                    snippet + '\nprintf "%s|%s" "$HARNESS_PROVIDER" "$HARNESS_BASE_URL"',
+                    snippet
+                    + '\nprintf "%s|%s|%s" "$HARNESS_PROVIDER" "$HARNESS_BASE_URL" "$VSS_PUBLIC_URL"',
                 ],
                 cwd=tmp_path,
                 env=env_base,
@@ -344,13 +355,15 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
             self.assertEqual(
                 preserved.stdout,
-                "agent-inference-build|https://integrate.api.nvidia.com/v1",
+                "agent-inference-build|https://integrate.api.nvidia.com/v1|http://host.openshell.internal:8777",
             )
 
-            # Case 2: explicit HARNESS_PROVIDER and HARNESS_BASE_URL in harness.env override running values.
+            # Case 2: explicit HARNESS_PROVIDER, HARNESS_BASE_URL, and VSS_PUBLIC_URL in
+            # harness.env override running values.
             (tmp_path / "harness.env").write_text(
                 "export HARNESS_PROVIDER=agent-inference-local\n"  # pragma: allowlist secret
-                "export HARNESS_BASE_URL=http://host.openshell.internal:8000/v1\n",
+                "export HARNESS_BASE_URL=http://host.openshell.internal:8000/v1\n"
+                "export VSS_PUBLIC_URL=http://host.openshell.internal:9777\n",
                 encoding="utf-8",
             )
             overridden = subprocess.run(
@@ -359,7 +372,8 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     "--noprofile",
                     "--norc",
                     "-c",
-                    snippet + '\nprintf "%s|%s" "$HARNESS_PROVIDER" "$HARNESS_BASE_URL"',
+                    snippet
+                    + '\nprintf "%s|%s|%s" "$HARNESS_PROVIDER" "$HARNESS_BASE_URL" "$VSS_PUBLIC_URL"',
                 ],
                 cwd=tmp_path,
                 env=env_base,
@@ -369,7 +383,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
             self.assertEqual(
                 overridden.stdout,
-                "agent-inference-local|http://host.openshell.internal:8000/v1",
+                "agent-inference-local|http://host.openshell.internal:8000/v1|http://host.openshell.internal:9777",
             )
 
             # Case 3: stopped sandbox where `sandbox exec ... printenv HARNESS_BASE_URL`
@@ -408,7 +422,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             fake_os.write_text(
                 "#!/bin/sh\n"
                 'case "$*" in\n'
-                "  *printenv*HARNESS_BASE_URL*) exit 1 ;;\n"
+                "  *printenv*HARNESS_BASE_URL*|*printenv*VSS_PUBLIC_URL*) exit 1 ;;\n"
                 '  "sandbox create"*) printf "%s\\n" "$@" > ' + f"'{argv_log}' ;;\n"
                 '  *) echo \'{"policy":{"network_policies":{"_provider_agent_inference_build":{}}}}\' ;;\n'
                 "esac\n",
@@ -432,7 +446,9 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     "--noprofile",
                     "--norc",
                     "-c",
-                    snippet + '\nHARNESS_IMAGE=openshell-hermes-vss:test\n' + create_cmd,
+                    snippet
+                    + "\nHARNESS_IMAGE=openshell-hermes-vss:test\n"
+                    + create_cmd,
                 ],
                 cwd=tmp_path,
                 env=env_base,
@@ -445,9 +461,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn(
                 "HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1", create_args
             )
-            self.assertIn(
-                "HARNESS_MODEL=nvidia/llama-3.3-nemotron", create_args
-            )
+            self.assertIn("HARNESS_MODEL=nvidia/llama-3.3-nemotron", create_args)
 
             # Case 4: stopped sandbox recreated for a VSS_PUBLIC_URL-only change still
             # preserves the selected inference provider and HARNESS_BASE_URL while
@@ -463,7 +477,9 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     "--noprofile",
                     "--norc",
                     "-c",
-                    snippet + '\nHARNESS_IMAGE=openshell-hermes-vss:test\n' + create_cmd,
+                    snippet
+                    + "\nHARNESS_IMAGE=openshell-hermes-vss:test\n"
+                    + create_cmd,
                 ],
                 cwd=tmp_path,
                 env=env_base,
@@ -509,6 +525,17 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 1,
                 "rotation section must contain one clip-URL minting bash block using vss vios timeline and clip",
             )
+            stopped_clip_matches = [
+                m
+                for m in bash_blocks
+                if "/vst/api/v1/storage/timelines" in m.group(1)
+                and "/vst/api/v1/storage/file/" in m.group(1)
+            ]
+            self.assertEqual(
+                len(stopped_clip_matches),
+                1,
+                "rotation section must contain one stopped-sandbox clip-URL bash block using host curl requests",
+            )
             delete_matches = [
                 m
                 for m in bash_blocks
@@ -520,16 +547,22 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "rotation section must contain one sandbox deletion bash block after the policy prerequisite",
             )
             clip_match = clip_matches[0]
+            stopped_clip_match = stopped_clip_matches[0]
             delete_match = delete_matches[0]
             self.assertLess(
                 clip_match.end(),
-                delete_match.start(),
-                "clip-URL minting block must appear before the sandbox deletion block",
+                stopped_clip_match.start(),
+                "stopped-sandbox clip-URL block must appear after the running-sandbox clip-URL block",
             )
             self.assertLess(
-                clip_match.end(),
+                stopped_clip_match.end(),
+                delete_match.start(),
+                "stopped-sandbox clip-URL block must appear before the sandbox deletion block",
+            )
+            self.assertLess(
+                stopped_clip_match.end(),
                 recreate_section.index("**Configure HAProxy"),
-                "clip-URL minting block must appear before changing HAProxy ports",
+                "clip-URL minting blocks must appear before changing HAProxy ports",
             )
             pre_delete_prose = recreate_section[: delete_match.start()]
             self.assertIn(".hermes/policy.yaml", pre_delete_prose)
@@ -559,6 +592,19 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn("rejected `Host` header", troubleshooting_section)
             self.assertIn("/vst/api/v1/sensor/version", troubleshooting_section)
             clip_block = textwrap.dedent(clip_match.group(1))
+            stopped_clip_block = textwrap.dedent(stopped_clip_match.group(1))
+            self.assertGreaterEqual(
+                stopped_clip_block.count("--noproxy"),
+                2,
+                "both stopped-sandbox curl requests must pass --noproxy",
+            )
+            self.assertGreaterEqual(
+                stopped_clip_block.count(
+                    "--connect-to host.openshell.internal::127.0.0.1:"
+                ),
+                2,
+                "both stopped-sandbox curl requests must pass --connect-to host.openshell.internal::127.0.0.1:",
+            )
             delete_block = textwrap.dedent(delete_match.group(1))
 
             delete_marker = tmp_path / "sandbox_deleted.marker"
@@ -566,11 +612,28 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'case "$*" in\n'
                 f'  "sandbox delete hermes"*) touch "{delete_marker}" ;;\n'
+                '  "sandbox get hermes -o json")\n'
+                '    echo \'{"policy":{"network_policies":{"_provider_agent_inference":{}}}}\'\n'
+                "    ;;\n"
+                '  "sandbox exec -n hermes --no-tty -- printenv HARNESS_BASE_URL")\n'
+                '    if [ -n "${FAKE_RUNNING_BASE_URL:-}" ]; then\n'
+                '      printf "%s\\n" "$FAKE_RUNNING_BASE_URL"\n'
+                "    else\n"
+                "      exit 1\n"
+                "    fi\n"
+                "    ;;\n"
+                '  "sandbox exec -n hermes --no-tty -- printenv VSS_PUBLIC_URL")\n'
+                '    if [ -n "${FAKE_RUNNING_VSS_PUBLIC_URL:-}" ]; then\n'
+                '      printf "%s\\n" "$FAKE_RUNNING_VSS_PUBLIC_URL"\n'
+                "    else\n"
+                "      exit 1\n"
+                "    fi\n"
+                "    ;;\n"
                 '  "sandbox exec -n hermes --no-tty -- vss vios timeline --sensor dock-cam")\n'
                 '    if [ -n "${FAKE_NO_RECORDINGS:-}" ]; then\n'
-                "      printf '%s\\n' '{\"recorded\":false,\"type\":\"stream\",\"name\":\"dock-cam\",\"segments\":[]}'\n"
+                '      printf \'%s\\n\' \'{"recorded":false,"type":"stream","name":"dock-cam","segments":[]}\'\n'
                 "    else\n"
-                "      printf '%s\\n' '{\"recorded\":true,\"type\":\"stream\",\"name\":\"dock-cam\",\"segments\":[{\"start_time\":\"2026-08-01T12:00:00.000Z\",\"end_time\":\"2026-08-01T12:00:10.000Z\"}]}'\n"
+                '      printf \'%s\\n\' \'{"recorded":true,"type":"stream","name":"dock-cam","segments":[{"start_time":"2026-08-01T12:00:00.000Z","end_time":"2026-08-01T12:00:10.000Z"}]}\'\n'
                 "    fi\n"
                 "    ;;\n"
                 '  "sandbox exec -n hermes --no-tty -- vss vios clip --sensor dock-cam --start-time 2026-08-01T12:00:00.000Z --end-time 2026-08-01T12:00:10.000Z")\n'
@@ -618,21 +681,34 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
 
             allowed_hosts: set[str] = set()
             routes: dict[str, tuple[int, str, bytes, dict[str, str]]] = {}
+            query_routes: dict[
+                str,
+                tuple[dict[str, list[str]], tuple[int, str, bytes, dict[str, str]]],
+            ] = {}
             requests_log: list[tuple[str, str | None]] = []
 
             class _VersionHandler(BaseHTTPRequestHandler):
                 def do_GET(self) -> None:
                     host = self.headers.get("Host")
                     requests_log.append((self.path, host))
+                    parsed = urllib.parse.urlsplit(self.path)
+                    route = routes.get(self.path)
+                    if route is None and parsed.path in query_routes:
+                        expected_qs, candidate = query_routes[parsed.path]
+                        if (
+                            urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                            == expected_qs
+                        ):
+                            route = candidate
                     if (
                         host is None
                         or host.lower() not in allowed_hosts
-                        or self.path not in routes
+                        or route is None
                     ):
                         self.send_response(404)
                         self.end_headers()
                         return
-                    status, content_type, body, extra_headers = routes[self.path]
+                    status, content_type, body, extra_headers = route
                     self.send_response(status)
                     self.send_header("Content-Type", content_type)
                     for header_name, header_val in extra_headers.items():
@@ -902,15 +978,84 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertTrue(delete_marker.exists())
                 self.assertEqual(requests_log, [("/api/v1/version", direct_host)])
 
-                # Subcase 5j: fail-closed model-network clip gate and camera-stream URL generation.
-                # 5j-0: default REQUIRE_CLIP_CHECK stops before deletion when CLIP_URL is unset or empty.
+                # Subcase 5j: fail-closed model-network clip gate, unchanged-URL provider/model
+                # rotation without recordings, and camera-stream URL generation.
+                # 5j-unchanged: changing HARNESS_PROVIDER + HARNESS_BASE_URL (or HARNESS_MODEL)
+                # on a vss-lvs deployment with NO recordings succeeds automatically when the
+                # running sandbox's VSS_PUBLIC_URL matches target VSS_PUBLIC_URL.
                 delete_marker.unlink()
                 allowed_hosts.clear()
                 allowed_hosts.add(alias_host)
                 routes.clear()
                 routes["/api/v1/version"] = valid_version
+                (tmp_path / "harness.env").write_text(
+                    "export HARNESS_PROVIDER=agent-inference-build\n"  # pragma: allowlist secret
+                    "export HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1\n"
+                    "export HARNESS_MODEL=nvidia/llama-3.3-nemotron\n",
+                    encoding="utf-8",
+                )
+                for target_url in (f"http://{alias_host}", f"http://{alias_host}/"):
+                    if delete_marker.exists():
+                        delete_marker.unlink()
+                    unchanged_provider = subprocess.run(
+                        [
+                            "bash",
+                            "--noprofile",
+                            "--norc",
+                            "-c",
+                            snippet
+                            + f'\nVSS_PUBLIC_URL="{target_url}"\n'
+                            + delete_block,
+                        ],
+                        cwd=tmp_path,
+                        env={
+                            "PATH": f"{versioned_bin}:/usr/bin:/bin",
+                            "HOME": tmp,
+                            "MODEL_CONTAINER": "vss-lvs",
+                            "FAKE_RUNNING_BASE_URL": "https://inference-api.nvidia.com/v1",
+                            "FAKE_RUNNING_VSS_PUBLIC_URL": f"http://{alias_host}",
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        unchanged_provider.returncode,
+                        0,
+                        unchanged_provider.stderr or unchanged_provider.stdout,
+                    )
+                    self.assertTrue(delete_marker.exists())
+                    self.assertFalse(docker_exec_log.exists())
+
+                # Explicit REQUIRE_CLIP_CHECK=1 still enforces CLIP_URL even when VSS_PUBLIC_URL matches.
+                delete_marker.unlink()
+                forced_clip_check = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env={
+                        **clip_delete_env,
+                        "FAKE_RUNNING_VSS_PUBLIC_URL": f"http://{alias_host}",
+                        "REQUIRE_CLIP_CHECK": "1",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(forced_clip_check.returncode, 0)
+                self.assertFalse(delete_marker.exists())
+                self.assertFalse(docker_exec_log.exists())
+
+                # 5j-0: when VSS_PUBLIC_URL changes (or cannot be read from a stopped sandbox),
+                # the clip check stays mandatory and stops before deletion when CLIP_URL is unset or empty.
+                url_changed_env = {
+                    **clip_delete_env,
+                    "FAKE_RUNNING_VSS_PUBLIC_URL": f"http://host.openshell.internal:{other_port}",
+                }
                 for missing_clip_env in (
-                    clip_delete_env,
+                    url_changed_env,
+                    {**url_changed_env, "CLIP_URL": ""},
+                    {**url_changed_env, "MODEL_CONTAINER": "vss-lvs"},
+                    clip_delete_env,  # stopped sandbox: FAKE_RUNNING_VSS_PUBLIC_URL unset
                     {**clip_delete_env, "CLIP_URL": ""},
                 ):
                     missing_clip = subprocess.run(
@@ -925,19 +1070,43 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     self.assertFalse(delete_marker.exists())
                     self.assertFalse(docker_exec_log.exists())
 
+                # Stopped sandbox with unchanged VSS_PUBLIC_URL explicitly allows REQUIRE_CLIP_CHECK=0.
+                stopped_unchanged = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", delete_block],
+                    cwd=tmp_path,
+                    env={
+                        **clip_delete_env,
+                        "MODEL_CONTAINER": "vss-lvs",
+                        "REQUIRE_CLIP_CHECK": "0",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    stopped_unchanged.returncode,
+                    0,
+                    stopped_unchanged.stderr or stopped_unchanged.stdout,
+                )
+                self.assertTrue(delete_marker.exists())
+                self.assertFalse(docker_exec_log.exists())
+                delete_marker.unlink()
+
                 # 5j-1: recorded camera stream URL generation from timeline + clip preserves path and query,
-                # and an unrecorded stream leaves CLIP_URL empty so deletion is blocked.
+                # and an unrecorded stream leaves CLIP_URL empty so deletion is blocked on a URL change.
                 no_rec_result = subprocess.run(
                     [
                         "bash",
                         "--noprofile",
                         "--norc",
                         "-c",
-                        clip_block + '\nprintf "CLIP=%s\\n" "${CLIP_URL:-}"\n' + delete_block,
+                        clip_block
+                        + '\nprintf "CLIP=%s\\n" "${CLIP_URL:-}"\n'
+                        + delete_block,
                     ],
                     cwd=tmp_path,
                     env={
-                        **clip_delete_env,
+                        **url_changed_env,
                         "SENSOR": "dock-cam",
                         "FAKE_OLD_PORT": str(other_port),
                         "FAKE_NO_RECORDINGS": "1",
@@ -962,7 +1131,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     ],
                     cwd=tmp_path,
                     env={
-                        **clip_delete_env,
+                        **url_changed_env,
                         "SENSOR": "dock-cam",
                         "FAKE_OLD_PORT": str(other_port),
                     },
@@ -980,7 +1149,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 self.assertEqual(mint_alias.stdout, clip_alias_url)
 
                 clip_direct_env = {
-                    **clip_delete_env,
+                    **url_changed_env,
                     "VSS_PUBLIC_URL": f"http://{direct_host}/",
                 }
                 mint_direct = subprocess.run(
@@ -1012,7 +1181,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
                     env={
-                        **clip_delete_env,
+                        **url_changed_env,
                         "CLIP_URL": f"http://host.openshell.internal:{other_port}{clip_path_and_query}",
                     },
                     capture_output=True,
@@ -1029,7 +1198,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                     ["bash", "--noprofile", "--norc", "-c", delete_block],
                     cwd=tmp_path,
                     env={
-                        **clip_delete_env,
+                        **url_changed_env,
                         "CLIP_URL": clip_alias_url,
                         "FAKE_DOCKER_EXEC_FAIL": "7",
                     },
@@ -1117,6 +1286,151 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 ]
                 self.assertEqual(lvs_argv[:3], ["exec", "vss-lvs", "python3"])
                 self.assertEqual(lvs_argv[-1], clip_direct_url)
+
+                # Subcase 5k: stopped-sandbox host curl clip-URL minting works without a
+                # host DNS / /etc/hosts entry for host.openshell.internal by passing
+                # --noproxy and --connect-to host.openshell.internal::127.0.0.1: on both
+                # requests while preserving Host: host.openshell.internal:<port>.
+                delete_marker.unlink()
+                docker_exec_log.unlink()
+                allowed_hosts.clear()
+                allowed_hosts.add(alias_host)
+                routes.clear()
+                query_routes.clear()
+                routes["/vst/api/v1/storage/timelines"] = (
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "empty-cam": [],
+                            "cam-02": [
+                                {
+                                    "startTime": "2026-08-01T12:00:00.000Z",
+                                    "endTime": "2026-08-01T12:00:10.000Z",
+                                }
+                            ],
+                        }
+                    ).encode("utf-8"),
+                    {},
+                )
+                expected_clip_qs = {
+                    "startTime": ["2026-08-01T12:00:00.000Z"],
+                    "endTime": ["2026-08-01T12:00:10.000Z"],
+                    "blocking": ["true"],
+                }
+                query_routes["/vst/api/v1/storage/file/cam-02/url"] = (
+                    expected_clip_qs,
+                    (
+                        200,
+                        "application/json",
+                        b'{"videoUrl":"http://vst-ingress:30888/vst/storage/temp_files/cam-02.mp4?token=stop123&expires=999"}\n',
+                        {},
+                    ),
+                )
+                requests_log.clear()
+                stopped_mint_env = {
+                    **clip_delete_env,
+                    "http_proxy": "http://127.0.0.1:1",
+                    "HTTP_PROXY": "http://127.0.0.1:1",
+                }
+                stopped_mint = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        stopped_clip_block + '\nprintf "%s" "$CLIP_URL"',
+                    ],
+                    cwd=tmp_path,
+                    env=stopped_mint_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    stopped_mint.returncode,
+                    0,
+                    stopped_mint.stderr or stopped_mint.stdout,
+                )
+                self.assertEqual(
+                    stopped_mint.stdout,
+                    f"http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=stop123&expires=999",
+                )
+                self.assertEqual(len(requests_log), 2)
+                self.assertEqual(
+                    requests_log[0], ("/vst/api/v1/storage/timelines", alias_host)
+                )
+                self.assertEqual(requests_log[1][1], alias_host)
+                self.assertEqual(
+                    urllib.parse.urlsplit(requests_log[1][0]).path,
+                    "/vst/api/v1/storage/file/cam-02/url",
+                )
+
+                # Relative /storage/... videoUrl from VST is re-anchored under /vst/ on VSS_PUBLIC_URL.
+                query_routes["/vst/api/v1/storage/file/cam-02/url"] = (
+                    expected_clip_qs,
+                    (
+                        200,
+                        "application/json",
+                        b'{"videoUrl":"/storage/temp_files/cam-02.mp4?token=rel123"}\n',
+                        {},
+                    ),
+                )
+                stopped_mint_rel = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        stopped_clip_block + '\nprintf "%s" "$CLIP_URL"',
+                    ],
+                    cwd=tmp_path,
+                    env=stopped_mint_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    stopped_mint_rel.returncode,
+                    0,
+                    stopped_mint_rel.stderr or stopped_mint_rel.stdout,
+                )
+                self.assertEqual(
+                    stopped_mint_rel.stdout,
+                    f"http://{alias_host}/vst/storage/temp_files/cam-02.mp4?token=rel123",
+                )
+
+                # Empty timelines from VST leave CLIP_URL empty and fail closed before deletion.
+                routes["/api/v1/version"] = valid_version
+                routes["/vst/api/v1/storage/timelines"] = (
+                    200,
+                    "application/json",
+                    b"{}\n",
+                    {},
+                )
+                stopped_empty = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        stopped_clip_block
+                        + '\nprintf "CLIP=%s\\n" "${CLIP_URL:-}"\n'
+                        + delete_block,
+                    ],
+                    cwd=tmp_path,
+                    env={
+                        **stopped_mint_env,
+                        "CLIP_URL": f"http://{alias_host}/vst/storage/stale.mp4",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(stopped_empty.returncode, 0)
+                self.assertIn("CLIP=\n", stopped_empty.stdout)
+                self.assertFalse(delete_marker.exists())
+                self.assertFalse(docker_exec_log.exists())
             finally:
                 server.shutdown()
                 server.server_close()
