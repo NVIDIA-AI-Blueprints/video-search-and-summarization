@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from pathlib import Path
@@ -370,20 +371,35 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             )
 
             # Case 3: stopped sandbox where `sandbox exec ... printenv HARNESS_BASE_URL`
-            # fails. Following the pre-reload instruction in docs/openshell.mdx (setting
-            # HARNESS_BASE_URL in harness.env before reload) ensures Step 4's
-            # `openshell sandbox create` receives the intended non-default URL.
+            # fails. Extract the specific paragraph containing "already stopped" before
+            # the reload commands and verify it covers both VSS_PUBLIC_URL and the
+            # required HARNESS_BASE_URL override in harness.env.
             rotation_section = docs_text.split(rotation_heading, 1)[1]
             pre_reload_text = rotation_section.split("```bash", 1)[0]
-            self.assertIn(
-                "already stopped",
-                pre_reload_text,
-                "stopped-sandbox HARNESS_BASE_URL guidance must appear before the reload block",
+            stopped_paragraphs = [
+                p.strip()
+                for p in re.split(r"\n\s*\n", pre_reload_text)
+                if "already stopped" in p
+            ]
+            self.assertEqual(
+                len(stopped_paragraphs),
+                1,
+                "stopped-sandbox HARNESS_BASE_URL guidance paragraph must appear before the reload block",
+            )
+            stopped_paragraph = stopped_paragraphs[0]
+            self.assertFalse(
+                stopped_paragraph.startswith("|"),
+                "stopped-sandbox guidance must be a prose paragraph, not a table row",
             )
             self.assertIn(
                 "VSS_PUBLIC_URL",
-                pre_reload_text,
-                "stopped-sandbox HARNESS_BASE_URL guidance must also cover VSS_PUBLIC_URL recreation",
+                stopped_paragraph,
+                "stopped-sandbox guidance paragraph must cover VSS_PUBLIC_URL recreation",
+            )
+            self.assertRegex(
+                stopped_paragraph,
+                r"(?i)(?:put|set)\s+`?HARNESS_BASE_URL`?\s+in(?:to)?\s+`?harness\.env`?",
+                "stopped-sandbox guidance paragraph must require setting HARNESS_BASE_URL in harness.env",
             )
 
             argv_log = tmp_path / "sandbox_create_argv.txt"
@@ -461,6 +477,107 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             self.assertIn(
                 "VSS_PUBLIC_URL=http://host.openshell.internal:8777", vss_url_args
             )
+
+            # Case 5: deployment URL host/port rotation documents the policy and
+            # boundary prerequisite before deletion and gates `openshell sandbox delete`
+            # on `openshell-prover check` reporting `within_boundary`.
+            recreate_section = rotation_section.split(
+                "**Deployment URL host or port prerequisite**", 1
+            )[1]
+            delete_match = re.search(
+                r"```bash\n(.*?openshell sandbox delete hermes.*?)\n[ \t]*```",
+                recreate_section,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(
+                delete_match,
+                "rotation section must contain a sandbox deletion bash block after the policy prerequisite",
+            )
+            assert delete_match is not None
+            pre_delete_prose = recreate_section[: delete_match.start()]
+            self.assertIn(".hermes/policy.yaml", pre_delete_prose)
+            self.assertIn(".hermes/boundary.yaml", pre_delete_prose)
+            self.assertIn("openshell-prover check", pre_delete_prose)
+            self.assertIn("within_boundary", pre_delete_prose)
+            delete_block = textwrap.dedent(delete_match.group(1))
+
+            delete_marker = tmp_path / "sandbox_deleted.marker"
+            fake_os.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                f'  "sandbox delete hermes"*) touch "{delete_marker}" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_os.chmod(0o755)
+
+            fake_docker = versioned_bin / "docker"
+            fake_docker.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                "  ps) echo 'img123' ;;\n"
+                "  images) echo 'img123 openshell-hermes-vss:test' ;;\n"
+                "  image) exit 0 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+
+            fake_prover = versioned_bin / "openshell-prover"
+            delete_env = {"PATH": f"{versioned_bin}:/usr/bin:/bin", "HOME": tmp}
+
+            # Subcase 5a: prover exits non-zero -> deletion must not run.
+            fake_prover.write_text(
+                "#!/bin/sh\necho 'result: exceeds_boundary'\nexit 1\n",
+                encoding="utf-8",
+            )
+            fake_prover.chmod(0o755)
+            failed_prover = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", delete_block],
+                cwd=tmp_path,
+                env=delete_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(failed_prover.returncode, 0)
+            self.assertFalse(delete_marker.exists())
+
+            # Subcase 5b: prover exits 0 but does not report within_boundary -> deletion must not run.
+            fake_prover.write_text(
+                "#!/bin/sh\necho 'result: not_within_boundary'\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_prover.chmod(0o755)
+            bad_result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", delete_block],
+                cwd=tmp_path,
+                env=delete_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_result.returncode, 0)
+            self.assertFalse(delete_marker.exists())
+
+            # Subcase 5c: prover exits 0 with result: within_boundary -> deletion proceeds.
+            fake_prover.write_text(
+                "#!/bin/sh\necho 'result: within_boundary'\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_prover.chmod(0o755)
+            ok_result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", delete_block],
+                cwd=tmp_path,
+                env=delete_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                ok_result.returncode, 0, ok_result.stderr or ok_result.stdout
+            )
+            self.assertTrue(delete_marker.exists())
 
         teardown_snippet = _bash_block(ROOT / "docs/openshell.mdx", "## Teardown")
         self.assertIn(

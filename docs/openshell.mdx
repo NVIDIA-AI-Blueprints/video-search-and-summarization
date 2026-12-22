@@ -215,7 +215,7 @@ vss-manage-video-io-storage, vss-summarize-video; inactive: vss-manage-alerts
 unavailable), vss-search-archive (vss command group 'search' unavailable)
 ```
 
-To add videos or camera streams, use the VSS UI's [Video Management Tab](/system-components/user-interface#4-video-management-tab), or copy a host video file directly into the sandbox workspace with `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`. Changing `VSS_PUBLIC_URL` away from `http://host.openshell.internal:7777` also requires updating the `vss-backend` endpoint in `.hermes/policy.yaml`.
+To add videos or camera streams, use the VSS UI's [Video Management Tab](/system-components/user-interface#4-video-management-tab), or copy a host video file directly into the sandbox workspace with `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`. If `VSS_PUBLIC_URL` moves to a different host or port, update `vss-backend` in `.hermes/policy.yaml` against a matching boundary and verify `within_boundary` with `openshell-prover check` first (see [Optional: Rotating Keys, Models, or Endpoints](#optional-rotating-keys-models-or-endpoints)).
 
 ## Optional: Connect the VSS Web UI Chat
 
@@ -306,10 +306,10 @@ Pick the single change you are making — key rotation updates the running provi
 |---|---|---|
 | **Key** (current provider) | `HARNESS_API_KEY` | `provider update` + sandbox `stop`/`start` (no recreate) |
 | **Model** (same endpoint) | `HARNESS_MODEL` | Recreate sandbox (keep current provider and endpoint) |
-| **Deployment URL** (same endpoint) | `VSS_PUBLIC_URL` | Recreate sandbox (keep current provider and endpoint) |
+| **Deployment URL** (same endpoint) | `VSS_PUBLIC_URL` | Update policy and matching boundary if host or port changed, prove `within_boundary`, then recreate sandbox (keep current provider and endpoint) |
 | **Endpoint** (another host) | `HARNESS_PROVIDER`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY` | Import/create provider if new (or `provider update` if its key changed) + recreate sandbox |
 
-Before **any** sandbox recreation (changing `HARNESS_MODEL`, `HARNESS_BASE_URL`/`HARNESS_PROVIDER`, or `VSS_PUBLIC_URL` alone), if the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, put `HARNESS_BASE_URL` into `harness.env` **before** running the reload block below — otherwise the stopped sandbox lookup cannot recover the URL and `openshell sandbox create` falls back to the default in `openshell.env`.
+Before **any** sandbox recreation (changing `HARNESS_MODEL`, `HARNESS_BASE_URL`/`HARNESS_PROVIDER`, or `VSS_PUBLIC_URL` alone), if the sandbox is already stopped and you originally supplied `HARNESS_BASE_URL` outside `harness.env`, put `HARNESS_BASE_URL` into `harness.env` **before** running the reload block below. Otherwise the stopped sandbox lookup cannot recover the URL and `openshell sandbox create` falls back to the default in `openshell.env`.
 
 Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox for its active provider and `HARNESS_BASE_URL`, and sourcing `harness.env` last so explicit overrides win):
 
@@ -332,16 +332,28 @@ set +a
   openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait
   openshell sandbox stop hermes && openshell sandbox start hermes
   ```
-- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command). Resolve the running image if `HARNESS_IMAGE` is unset, delete the sandbox, re-run `openshell sandbox create` from Step 4, wait for `/health`, then **re-run Step 5 (`vss configure --base-url` + `vss-hermes-sync`) and re-fetch `API_SERVER_KEY` to update the UI forward + `AGENT_BACKEND_TOKEN`** (recreating the sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
-  ```bash
-  ID=$(docker ps -a --format '{{.Image}}' \
-    --filter label=openshell.ai/sandbox-name=hermes \
-    --filter label=openshell.ai/isolation-role=sandbox)
-  HARNESS_IMAGE="${HARNESS_IMAGE:-$(docker images --format '{{.ID}} {{.Repository}}:{{.Tag}}' |
-    awk -v id="$ID" '$1 == id || $2 == id {print $2; exit}')}"
-  : "${HARNESS_IMAGE:?set HARNESS_IMAGE to an openshell-hermes-vss:<tag> image}"
-  docker image inspect "$HARNESS_IMAGE" >/dev/null && openshell sandbox delete hermes
-  ```
+- **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**:
+  - **Provider prerequisite**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command).
+  - **Deployment URL host or port prerequisite** (see [Policy and boundary](#policy-and-boundary) and [Step 5](#5-verify-and-connect-to-a-running-vss-deployment)): Both `.hermes/policy.yaml` (`vss-backend`) and `.hermes/boundary.yaml` (`vss-backend-max`) allow only `host.openshell.internal:7777`. [Step 4](#4-register-the-inference-provider-and-create-the-sandbox) passes `--policy .hermes/policy.yaml`. If `VSS_PUBLIC_URL` moves to a different host or port, complete these steps **before** you delete the sandbox:
+    1. Update `vss-backend` in `.hermes/policy.yaml` or in a local policy copy set in `POLICY_FILE`. A policy edit needs no image rebuild.
+    2. Get a matching boundary whose `vss-backend-max` endpoint allows that host and port. In a managed or policy-reviewed environment, request an approved boundary file from your security or platform owner instead of changing `.hermes/boundary.yaml` yourself. On a self-managed single-user host, copy `.hermes/boundary.yaml` or edit a local boundary copy set in `BOUNDARY_FILE` so `vss-backend-max` allows the target host and port.
+    3. Repeat the [Step 1](#1-install-cli-tools-load-settings-and-verify-the-policy) `openshell-prover check` command below before you delete the sandbox. Stop unless it exits `0` and reports `result: within_boundary`.
+  - **Verify policy, resolve image, delete, and recreate**: Run the Step 1 policy check against your policy and boundary before you delete the sandbox. If you edited local copies instead of the tracked `.hermes/` files, set `POLICY_FILE` and `BOUNDARY_FILE` first. Stop unless `openshell-prover check` reports `within_boundary`. After you delete the sandbox, run `openshell sandbox create` from [Step 4](#4-register-the-inference-provider-and-create-the-sandbox) (pass `--policy "$POLICY_FILE"` if you used a custom policy copy) and wait for `/health`. Then **re-run [Step 5](#5-verify-and-connect-to-a-running-vss-deployment) (`vss configure --base-url` + `vss-hermes-sync`) and fetch the new `API_SERVER_KEY` to update the UI forward and `AGENT_BACKEND_TOKEN`** (a new sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
+    ```bash
+    POLICY_FILE="${POLICY_FILE:-.hermes/policy.yaml}"
+    BOUNDARY_FILE="${BOUNDARY_FILE:-.hermes/boundary.yaml}"
+    ID=$(docker ps -a --format '{{.Image}}' \
+      --filter label=openshell.ai/sandbox-name=hermes \
+      --filter label=openshell.ai/isolation-role=sandbox)
+    HARNESS_IMAGE="${HARNESS_IMAGE:-$(docker images --format '{{.ID}} {{.Repository}}:{{.Tag}}' |
+      awk -v id="$ID" '$1 == id || $2 == id {print $2; exit}')}"
+    : "${HARNESS_IMAGE:?set HARNESS_IMAGE to an openshell-hermes-vss:<tag> image}"
+    PROVER_OUT="$(openshell-prover check "$POLICY_FILE" --boundary "$BOUNDARY_FILE")" &&
+      printf '%s\n' "$PROVER_OUT" &&
+      printf '%s\n' "$PROVER_OUT" | grep -Eq 'result:[[:space:]]*within_boundary([[:space:]]|$)' &&
+      docker image inspect "$HARNESS_IMAGE" >/dev/null &&
+      openshell sandbox delete hermes
+    ```
 - **Same-origin VSS redeploy / profile swap**: Re-run discovery and skill sync so newly added services at the same `VSS_PUBLIC_URL` origin are discovered:
   ```bash
   openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
@@ -364,7 +376,7 @@ set -a; [ ! -f harness.env ] || . ./harness.env; set +a
     --filter label=openshell.ai/isolation-role=sandbox \
     --filter label=openshell.ai/sandbox-name=hermes)"
   ```
-- **VSS commands missing or unreachable**: `vss: not found` means the sandbox was created from the wrong image; a connection error means the wrong `--policy`. Always reach VSS as `host.openshell.internal`, never `127.0.0.1` (the sandbox has its own loopback). A `403` means the deployment port is not `7777` (`.hermes/policy.yaml` pins `host.openshell.internal:7777`).
+- **VSS commands missing or unreachable**: `vss: not found` means the sandbox was created from the wrong image; a connection error means the wrong `--policy`. Always reach VSS as `host.openshell.internal`, never `127.0.0.1` (the sandbox has its own loopback). A `403` means the deployment host or port does not match the policy (by default, `.hermes/policy.yaml` and `.hermes/boundary.yaml` pin `host.openshell.internal:7777`).
 - **Gateway exits or never answers**: Check `address already in use` — the gateway health listener is on `:8082` specifically because VSS publishes Video Analytics on `:8081` (and NemoClaw defaults to `:8080`). Because `docker compose up -d` returns before the listener binds, wait on `http://127.0.0.1:8082/health` before running `openshell gateway add`. When a developer profile runs the gateway, inspect logs through that profile's Compose project (`COMPOSE_PROJECT_NAME`), since the profile renames the container:
   ```bash
   docker compose --env-file deploy/docker/services/openshell/openshell.env \
