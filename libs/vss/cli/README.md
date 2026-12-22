@@ -85,6 +85,7 @@ rather than a typed-in value.
 | `rt_embed` | `/rtvi-embed` | URL + model ids |
 | `rtvi_cv` | `/rtvi-cv` | URL only (no introspection endpoint) |
 | `rt_vlm` | `/rtvi-vlm` | URL + model ids — the default model for `vss vlm` and introspection follow-ups |
+| `llm` | `/llm` | URL + model ids (deployed text model service) |
 | `lvs` | `/lvs` | URL + model ids (long-video summarization) |
 
 When no `/rtvi-vlm` route answers, `configure` also tries the origin as an

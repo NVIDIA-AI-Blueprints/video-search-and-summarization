@@ -110,7 +110,11 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL}
       VLM_NAME: ${VLM_NAME}
       VLM_BASE_URL: ${VLM_BASE_URL}
-      RTVI_VLM_BASE_URL: ${RTVI_VLM_BASE_URL}
+      # Standard Compose includes services/rtvi/rtvi.env for vss-agent, which
+      # sets this URL. The :- fallback matches services/alert/compose.yml and
+      # handles an explicitly empty override or standalone agent compose run,
+      # preventing base_url: ${RTVI_VLM_BASE_URL}/v1 from rendering as /v1.
+      RTVI_VLM_BASE_URL: ${RTVI_VLM_BASE_URL:-http://rtvi-vlm:8000}
       ALERT_BRIDGE_URL: ${ALERT_BRIDGE_URL:-http://alert-bridge:${ALERT_BRIDGE_PORT:-9080}}
 
       # Audio Configuration
