@@ -274,7 +274,7 @@ class OpenAIVLMAnalyzer:
 
 def _extract_chat_content(payload: dict[str, Any]) -> str:
     message = payload["choices"][0]["message"]
-    content = message.get("content", "")
+    content = message.get("content") or ""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
