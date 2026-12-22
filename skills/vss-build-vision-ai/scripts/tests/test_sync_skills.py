@@ -71,8 +71,8 @@ def test_query_analytics_declares_cli_capability() -> None:
 
 # --- `vss configure check` parsing -------------------------------------------
 
-CHECK_OUT = """checking against http://vss.example:31000
-commands:
+CHECK_ERR = "configured 2026-09-18T00:00:00+00:00 against http://vss.example:31000\n"
+CHECK_OUT = """commands:
   vlm       available
   search    unavailable
   analytics available
@@ -80,7 +80,9 @@ commands:
 
 
 def test_command_availability_parses_groups_and_base_url():
-    av = sync_skills.command_availability("vss", run=lambda cmd, timeout: completed(stdout=CHECK_OUT))
+    av = sync_skills.command_availability(
+        "vss", run=lambda cmd, timeout: completed(stdout=CHECK_OUT, stderr=CHECK_ERR)
+    )
     assert av.configured and av.available == {"vlm", "analytics"}
     assert av.base_url == "http://vss.example:31000"
 
@@ -96,7 +98,7 @@ def test_command_availability_ignores_unconfigured_phrase_when_commands_table_pr
         "  agent          ok           https://vss.example:31000/api  HTTP 200\n"
         "  lvs            ok           https://vss.example:31000/lvs  HTTP 200\n"
         "  lvs ready      not ready    https://vss.example:31000/lvs/v1/ready"
-        "  HTTP 503 (no deployment configured)\n"
+        "  HTTP 503 (no deployment configured against https://old.example for this tenant)\n"
         "commands:\n"
         "  vlm       available\n"
         "  search    unavailable\n"
@@ -111,6 +113,24 @@ def test_command_availability_ignores_unconfigured_phrase_when_commands_table_pr
     )
     assert av.configured and av.available == {"vlm", "analytics"}
     assert av.base_url == "https://vss.example:31000"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected_base_url"),
+    [
+        ("configured unknown against https://vss.example:31000\n", "https://vss.example:31000"),
+        ("configured 2026-09-18T00:00:00+00:00 against https://old.example for this tenant\n", ""),
+        ("", ""),
+    ],
+)
+def test_command_availability_reads_base_url_only_from_complete_stderr_banner(stderr, expected_base_url):
+    stdout = f"configured 2026-09-18T00:00:00+00:00 against https://old.example\n{CHECK_OUT}"
+    av = sync_skills.command_availability(
+        "vss",
+        run=lambda *_args, **_kwargs: completed(stdout=stdout, stderr=stderr),
+    )
+    assert av.configured and av.available == {"vlm", "analytics"}
+    assert av.base_url == expected_base_url
 
 
 def test_command_availability_error_is_first_line():
@@ -135,7 +155,7 @@ def test_alert_probe_hits_health_on_ingress_route_then_9080():
         if cmd[0] == "curl":
             urls.append(cmd[-1])
             return completed(stdout="404")
-        return completed(stdout=CHECK_OUT)
+        return completed(stdout=CHECK_OUT, stderr=CHECK_ERR)
 
     assert sync_skills.alerts_available("http://vss.example:31000/", run) is False
     assert urls == [
@@ -180,7 +200,7 @@ def test_select_matches_groups_and_reports_missing():
     def run(cmd, timeout):
         if cmd[0] == "curl":
             return completed(stdout="200")
-        return completed(stdout=CHECK_OUT)
+        return completed(stdout=CHECK_OUT, stderr=CHECK_ERR)
     sel = sync_skills.select(specs(), run=run)
     assert sel.active == [
         "vss-ask-video",
@@ -196,7 +216,9 @@ def test_select_any_of_holds_when_one_alternative_is_available():
     # vss-summarize-video runs on LVS or, without it, on `vss vlm run`.
     either = [sync_skills.SkillSpec("vss-summarize-video", ["summarize|vlm"]),
               sync_skills.SkillSpec("needs-neither", ["summarize|search"])]
-    sel = sync_skills.select(either, run=lambda cmd, timeout: completed(stdout=CHECK_OUT))
+    sel = sync_skills.select(
+        either, run=lambda cmd, timeout: completed(stdout=CHECK_OUT, stderr=CHECK_ERR)
+    )
     assert sel.active == ["vss-summarize-video"]
     assert sel.inactive == {
         "needs-neither": "none of vss command groups 'summarize|search' available"}
@@ -205,7 +227,7 @@ def test_select_any_of_holds_when_one_alternative_is_available():
 def test_select_skips_alert_probe_when_no_skill_needs_it():
     def run(cmd, timeout):
         assert cmd[0] != "curl", "no skill declares alerts; probe must not run"
-        return completed(stdout=CHECK_OUT)
+        return completed(stdout=CHECK_OUT, stderr=CHECK_ERR)
     plain = [s for s in specs() if "alerts" not in s.needs]
     sel = sync_skills.select(plain, run=run)
     assert "vss-ask-video" in sel.active
@@ -214,26 +236,35 @@ def test_select_skips_alert_probe_when_no_skill_needs_it():
 def test_select_preserves_available_groups_when_lvs_503_mentions_no_deployment():
     report = (
         "  lvs ready      not ready    https://vss.example:31000/lvs/v1/ready"
-        "  HTTP 503 (no deployment configured)\n"
+        "  HTTP 503 (no deployment configured against https://old.example for this tenant)\n"
         "commands:\n"
         "  vlm       available\n"
         "  search    unavailable\n"
         "  analytics available\n"
     )
-    plain = [s for s in specs() if "alerts" not in s.needs]
-    sel = sync_skills.select(
-        plain,
-        run=lambda *_args, **_kwargs: completed(
+    probed_urls = []
+
+    def run(cmd, timeout):
+        if cmd[0] == "curl":
+            probed_urls.append(cmd[-1])
+            return completed(
+                stdout="200" if cmd[-1] == "https://vss.example:31000/alert-bridge/health" else "000"
+            )
+        return completed(
             stdout=report,
             stderr="configured 2026-09-18T00:00:00+00:00 against https://vss.example:31000\n",
-        ),
-    )
+        )
+
+    sel = sync_skills.select(specs(), run=run)
+    assert probed_urls == ["https://vss.example:31000/alert-bridge/health"]
     assert sel.active == [
         "vss-ask-video",
+        "vss-manage-alerts",
         "vss-manage-video-io-storage",
         "vss-query-analytics",
     ]
     assert sel.inactive == {"vss-search-archive": "vss command group 'search' unavailable"}
+    assert "deployment https://vss.example:31000:" in sel.reason
 
 
 # --- application --------------------------------------------------------------

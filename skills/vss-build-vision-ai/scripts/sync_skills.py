@@ -101,7 +101,9 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
         r = run([vss_bin, "configure", "check"], timeout=CLI_TIMEOUT_SEC)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return Availability(configured=False, error=f"{vss_bin}: {exc}")
-    out = f"{r.stdout or ''}\n{r.stderr or ''}"
+    stdout = r.stdout or ""
+    stderr = r.stderr or ""
+    out = f"{stdout}\n{stderr}"
     if not re.search(r"^commands:", out, re.M):
         # The CLI's exact wording for "vss configure never ran".
         if re.search(r"no deployment configured", out, re.I):
@@ -119,7 +121,7 @@ def command_availability(vss_bin: str, run: Runner = _default_run) -> Availabili
         m = re.match(r"^\s+(\S+)\s+(available|unavailable)\b", line)
         if m and m.group(2) == "available":
             available.add(m.group(1))
-    base = re.search(r"against (\S+)", out)
+    base = re.search(r"^configured \S[^\r\n]*? against (\S+)[ \t\r]*$", stderr, re.M)
     return Availability(configured=True, available=available, base_url=base.group(1) if base else "")
 
 

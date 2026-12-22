@@ -272,6 +272,55 @@ def test_invalid_lvs_endpoint_reports_error_and_preserves_route_result(
     assert "commands:" in result.output.splitlines()
 
 
+@pytest.mark.parametrize(
+    ("lvs_route_ok", "expected_exit"),
+    [
+        (True, 0),
+        (False, int(Exit.BACKEND_UNREACHABLE)),
+    ],
+)
+def test_malformed_lvs_url_reports_not_ready_and_preserves_route_result(
+    tmp_path: Path,
+    monkeypatch: Any,
+    lvs_route_ok: bool,
+    expected_exit: int,
+) -> None:
+    monkeypatch.setenv(config_mod.CONFIG_HOME_ENV, str(tmp_path))
+    config_mod.save(
+        config_mod.Deployment(
+            base_url="http://example",
+            services={
+                "agent": config_mod.Service(url="http://example/api"),
+                "lvs": config_mod.Service(url="http://example:bad/lvs"),
+            },
+            written_at="2026-09-18T00:00:00+00:00",
+        )
+    )
+
+    def probe(_base_url: str, probe_path: str, _timeout: float) -> tuple[bool, str]:
+        if probe_path == "/lvs/v1/live" and not lvs_route_ok:
+            return False, "HTTP 404"
+        return True, "HTTP 200"
+
+    monkeypatch.setattr(configure_mod, "_probe", probe)
+    monkeypatch.setattr(configure_mod, "_deployment_version", lambda *_: ("3.3.0", ""))
+
+    result = CliRunner().invoke(configure_mod.configure, ["check"])
+
+    assert result.exit_code == expected_exit, result.output
+    expected_route_status = "ok" if lvs_route_ok else "UNREACHABLE"
+    expected_route_http = "HTTP 200" if lvs_route_ok else "HTTP 404"
+    assert (
+        f"  lvs            {expected_route_status:<12} http://example:bad/lvs  {expected_route_http}"
+        in result.output.splitlines()
+    )
+    assert (
+        _lvs_ready_row(result.output)
+        == "  lvs ready      not ready    http://example:bad/lvs/v1/ready  InvalidURL: Invalid port: 'bad'"
+    )
+    assert "commands:" in result.output.splitlines()
+
+
 def test_unreachable_lvs_live_route_still_reports_ready_and_exits_3(tmp_path: Path, monkeypatch: Any) -> None:
     _configured(tmp_path, monkeypatch, lvs=True)
 

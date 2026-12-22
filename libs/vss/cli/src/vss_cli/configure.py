@@ -88,7 +88,7 @@ def _lvs_readiness(endpoint: str, timeout: float) -> tuple[str, str]:
     url = f"{endpoint.rstrip('/')}/v1/ready"
     try:
         response = httpx.get(url, timeout=timeout, follow_redirects=False)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         return "not ready", f"{type(exc).__name__}: {exc}"
     if response.status_code == 200:
         return "ready", "HTTP 200"
