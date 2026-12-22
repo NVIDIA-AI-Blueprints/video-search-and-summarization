@@ -131,8 +131,8 @@ sys.modules['metrics'].PROMETHEUS_ENABLED = False
 for name in (
     "inc_events_after_dedup", "inc_events_dropped", "inc_events_skipped_confirmed",
     "observe_pipeline_latency", "observe_video_length", "observe_vlm_duration",
-    "observe_vst_duration", "record_event_complete", "set_per_sensor_labels",
-    "warm_startup_labels",
+    "observe_vst_duration", "record_event_complete", "set_max_sensor_ids",
+    "set_per_sensor_labels", "warm_startup_labels",
 ):
     setattr(sys.modules['metrics.recorder'], name, Mock())
 

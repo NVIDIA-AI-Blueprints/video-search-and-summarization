@@ -141,20 +141,46 @@ def per_sensor_labels_enabled() -> bool:
 # identifier format (UUIDs, path-style IDs, camera-name-plus-location).
 _SENSOR_ID_MAX_LEN = 128
 
-# Hard cap on the number of distinct sensorId label values this process
-# will ever mint. Each new distinct ID adds ~90 Prometheus series
+# Cap on the number of distinct sensorId label values this process will
+# ever mint. Each new distinct ID adds ~90 Prometheus series
 # (9 histograms × ~10 buckets each); at the default cap of 128 sensors
 # the per-sensor surface is ~10k series — right at the guideline budget.
 # Once the cap is reached every new unseen ID folds to "unknown_overflow"
 # so excess traffic remains visible without growing the registry further.
 # Prometheus does not garbage-collect label values, so recovery from a
 # runaway fleet requires a process restart — the cap makes that a
-# deliberate choice rather than an accident.
-_MAX_SENSOR_IDS = 128
+# deliberate choice rather than an accident. Larger fleets raise it with
+# ``alert_agent.metrics.per_sensor_labels_max_sensors`` (see
+# ``set_max_sensor_ids``) and accept the matching series budget.
+DEFAULT_MAX_SENSOR_IDS = 128
+_MAX_SENSOR_IDS = DEFAULT_MAX_SENSOR_IDS
 _KNOWN_SENSOR_IDS: set = set()
 # Protects the check-then-add sequence in _sanitize_sensor_id so the cap
 # cannot be violated when worker threads call it concurrently.
 _KNOWN_SENSOR_IDS_LOCK = threading.Lock()
+
+
+def set_max_sensor_ids(limit: int) -> None:
+    """Set the distinct-sensorId label cap.
+
+    Called once from ``AnomalyEnhancer.__init__`` with
+    ``alert_agent.metrics.per_sensor_labels_max_sensors``. Anything but a
+    positive integer raises ``ValueError`` so a typo fails startup instead
+    of silently capping or uncapping the label set.
+    """
+    global _MAX_SENSOR_IDS
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(
+            "alert_agent.metrics.per_sensor_labels_max_sensors must be a "
+            f"positive integer, got {limit!r}"
+        )
+    _MAX_SENSOR_IDS = limit
+    logger.info("Per-sensor metric labels capped at %d distinct sensor IDs", limit)
+
+
+def max_sensor_ids() -> int:
+    """Introspection helper for tests."""
+    return _MAX_SENSOR_IDS
 
 
 def _sanitize_sensor_id(raw) -> str:
@@ -188,7 +214,7 @@ def _sanitize_sensor_id(raw) -> str:
             logger.warning(
                 "_sanitize_sensor_id: distinct sensorId cap (%d) reached; "
                 "%r will be recorded as 'unknown_overflow'. To raise the cap "
-                "increase _MAX_SENSOR_IDS in metrics/recorder.py.",
+                "set alert_agent.metrics.per_sensor_labels_max_sensors.",
                 _MAX_SENSOR_IDS,
                 stripped,
             )
