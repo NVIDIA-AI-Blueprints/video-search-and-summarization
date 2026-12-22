@@ -1301,21 +1301,6 @@ class TopAgent(AsyncMixin):
                 return state
             requested_tool_names = [tool_call["name"] for tool_call in tool_calls]
             requested_tools = [self._get_tool(tool_name) for tool_name in requested_tool_names]
-            if not requested_tools:
-                configured_tool_names = list(self.tools_dict.keys())
-                logger.warning(
-                    "Some requested tools not found: %s. Available: %s",
-                    requested_tool_names,
-                    configured_tool_names,
-                )
-                error_message = HumanMessage(
-                    content=TOOL_NOT_FOUND_ERROR_MESSAGE.format(
-                        tool_name=requested_tool_names,
-                        tools=configured_tool_names,
-                    ),
-                )
-                state.agent_scratchpad.append(error_message)
-                return state
 
             # Reserve identical (name, args) slots sequentially so parallel calls cannot exceed the cap.
             skipped_tool_call_ids: set[str] = set()
