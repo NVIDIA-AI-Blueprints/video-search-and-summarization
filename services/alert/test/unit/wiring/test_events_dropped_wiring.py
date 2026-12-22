@@ -135,6 +135,7 @@ for _recorder_attr in (
     "observe_vlm_duration",
     "observe_vst_duration",
     "record_event_complete",
+    "set_max_sensor_ids",
     "set_per_sensor_labels",
     "warm_startup_labels",
 ):
