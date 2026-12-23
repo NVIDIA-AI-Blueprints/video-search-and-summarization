@@ -49,6 +49,22 @@ class ModelRevisionTest(unittest.TestCase):
                     "https://huggingface.co/nvidia/Cosmos3-Edge@main", cache
                 )
 
+    def test_git_url_suffix_removal_keeps_trailing_name_characters(self):
+        cases = {
+            "https://example.com/org/llama-vit.git": "llama-vit",
+            "https://example.com/org/llama-vit": "llama-vit",
+            "https://example.com/org/model.git": "model",
+        }
+        for url, expected in cases.items():
+            with (
+                tempfile.TemporaryDirectory() as cache,
+                patch.object(downloader.subprocess, "run"),
+            ):
+                self.assertEqual(
+                    downloader.download_model_git(url, cache),
+                    str(Path(cache) / expected),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
