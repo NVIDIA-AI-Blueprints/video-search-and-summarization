@@ -123,6 +123,9 @@ alert_agent:
     end_time_in_dedup_key_categories: []
   metrics:
     per_sensor_labels: false
+    # Distinct sensor IDs that get their own label; later IDs are recorded as "unknown_overflow".
+    # max(128, global.numSensors), so a deployment sized for more sensors labels all of them.
+    per_sensor_labels_max_sensors: {{ $g := .Values.global | default dict }}{{ max 128 (int (index $g "numSensors" | default 0)) }}
   # Pipeline mode: sync | thread_bridge | event_loop (invalid value fails startup).
   # For A/B perf arms flip only this key; thread_bridge reproduces the legacy
   # async path, sync is the reference arm. See services/alert/README.md

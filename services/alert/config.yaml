@@ -242,6 +242,9 @@ alert_agent:
     # additional Prometheus series per histogram — only enable for deployments
     # with a bounded sensor fleet and a known series budget (~10k per target).
     per_sensor_labels: false
+    # Distinct sensor IDs that get their own label (~90 series each); later IDs
+    # are recorded as "unknown_overflow". Must be a positive integer.
+    per_sensor_labels_max_sensors: 128
 
   # OpenTelemetry tracing. The ENABLE_OTEL_MONITORING env var is the on/off
   # switch; this block is the tuning, mirroring how metrics.per_sensor_labels

@@ -151,6 +151,7 @@ from metrics.recorder import (
     observe_vlm_duration,
     observe_vst_duration,
     record_event_complete,
+    set_max_sensor_ids,
     set_per_sensor_labels,
     warm_startup_labels,
 )
@@ -498,12 +499,11 @@ class AnomalyEnhancer(
         # counters. Off by default so large deployments stay below the
         # ~10k-series-per-target Prometheus guideline; small
         # deployments / eval setups flip it on for GT triage.
-        per_sensor_labels = (
-            self.config.get('alert_agent', {})
-            .get('metrics', {})
-            .get('per_sensor_labels', False)
-        )
+        metrics_cfg = self.config.get('alert_agent', {}).get('metrics', {}) or {}
+        per_sensor_labels = metrics_cfg.get('per_sensor_labels', False)
         set_per_sensor_labels(bool(per_sensor_labels))
+        if 'per_sensor_labels_max_sensors' in metrics_cfg:
+            set_max_sensor_ids(metrics_cfg['per_sensor_labels_max_sensors'])
         if per_sensor_labels and not PROMETHEUS_ENABLED:
             logger.warning(
                 "alert_agent.metrics.per_sensor_labels is true but "

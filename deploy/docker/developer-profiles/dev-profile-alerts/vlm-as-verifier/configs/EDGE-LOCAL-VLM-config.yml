@@ -137,6 +137,10 @@ alert_agent:
     # additional Prometheus series per histogram — only enable for deployments
     # with a bounded sensor fleet and a known series budget (~10k per target).
     per_sensor_labels: false
+    # Distinct sensor IDs that get their own label (~90 series each); later IDs
+    # are recorded as "unknown_overflow". Must be a positive integer, even when
+    # per_sensor_labels is false. Raise it above 128 for larger sensor fleets.
+    per_sensor_labels_max_sensors: 128
   # Pipeline mode: sync | thread_bridge | event_loop (invalid value fails startup).
   # For A/B perf arms flip only this key; thread_bridge reproduces the legacy
   # async path, sync is the reference arm. See services/alert/README.md

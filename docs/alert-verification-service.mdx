@@ -762,6 +762,7 @@ Metric shape and coverage are affected by these `config.yml` keys:
 | Key | Default | Effect |
 | --- | --- | --- |
 | `alert_agent.metrics.per_sensor_labels` | `false` | Emits the opt-in `sensorId` histogram and counter variants listed below. |
+| `alert_agent.metrics.per_sensor_labels_max_sensors` | `128` (Helm: `max(128, global.numSensors)`) | Maximum number of distinct sensor IDs that get their own `sensorId` label. Later IDs are recorded as `unknown_overflow`. Set it to at least the number of sensors when `per_sensor_labels` is `true`. Must be a positive integer even when per-sensor labels are off; otherwise startup fails. |
 | `alert_agent.event_filters.end_time_delta_filter.enabled` | `false` | When enabled, dropped events increment `alert_bridge_events_dropped_total{reason="end_time_delta"}`. |
 | `vlm_rate_limit_enabled` | `false` | When enabled, VLM rate-limit drops increment `alert_bridge_events_dropped_total{reason="rate_limit"}`. |
 | `alert_agent.event_filters.protect_confirmed_verdicts.enabled` | `false` | When enabled, confirmed-verdict short-circuits increment `alert_bridge_events_skipped_confirmed_total` instead of `alert_bridge_events_total`. |
@@ -1146,6 +1147,7 @@ VLM warmup runs automatically at startup by default and sends 3 inference rounds
 | `alert_agent.vst_pass_through_mode` | `false` | Skip VIOS lookup; use local media files directly. |
 | `alert_agent.enrichment.enabled` | `false` | Enable alert enrichment for generating detailed event descriptions after verification. |
 | `alert_agent.metrics.per_sensor_labels` | `false` | When `true`, emits the opt-in `sensorId` histogram and counter variants documented under [Metrics](#metrics). |
+| `alert_agent.metrics.per_sensor_labels_max_sensors` | `128` | Distinct sensor IDs labelled before later IDs fold to `unknown_overflow`. The Helm chart sets `max(128, global.numSensors)`. |
 
 When always-on alerts are enabled, `ALWAYS_ON_RULES_CONFIG` must point to a
 valid YAML file containing `always_on_rules`. There is no implicit file lookup

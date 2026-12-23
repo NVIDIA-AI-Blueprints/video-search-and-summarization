@@ -40,9 +40,10 @@ Edit `config.yaml` to also emit per-`sensorId` histograms and counters:
 alert_agent:
   metrics:
     per_sensor_labels: true  # default: false
+    per_sensor_labels_max_sensors: 300  # default: 128
 ```
 
-When enabled, every aggregate Kafka pipeline metric (e.g. `alert_bridge_vst_duration_seconds`) also has a `*_by_sensor` variant labelled with `sensorId`. Each distinct sensor ID mints roughly 80 additional Prometheus series; the recorder caps distinct IDs at 128 (≈10k series total) and folds any overflow to `unknown_overflow`.
+When enabled, every aggregate Kafka pipeline metric (e.g. `alert_bridge_vst_duration_seconds`) also has a `*_by_sensor` variant labelled with `sensorId`. Each distinct sensor ID mints roughly 80 additional Prometheus series; the recorder caps distinct IDs at `per_sensor_labels_max_sensors` (default 128, ≈10k series total) and folds any overflow to `unknown_overflow`, which the latency reports count as missing data. Set the cap to at least the number of sensors under test. The Helm chart sets it to `max(128, global.numSensors)`.
 
 > **Note:** `per_sensor_labels` has no effect unless `PROMETHEUS_METRICS_ENABLED=true`. Only enable it for deployments with a bounded sensor fleet and a known series budget. On-demand metrics are always aggregate-only and are not affected by this setting.
 
