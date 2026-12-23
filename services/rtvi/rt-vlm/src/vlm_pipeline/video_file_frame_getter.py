@@ -982,6 +982,13 @@ def _can_use_completed_frames_after_qtdemux_not_linked(
     )
 
 
+def _fit_frame_size(width, height, max_width, max_height, pixel_aspect=(1, 1)):
+    """Fit a decoded frame to square-pixel encoder caps without stretching it."""
+    display_width = width * pixel_aspect[0] / pixel_aspect[1]
+    scale = min(1.0, (max_width or display_width) / display_width, (max_height or height) / height)
+    return max(2, int(display_width * scale / 2 + 1e-9) * 2), max(2, int(height * scale / 2 + 1e-9) * 2)
+
+
 class VideoFileFrameGetter:
     """Get frames from a video file as a list of tensors."""
 
@@ -1004,6 +1011,7 @@ class VideoFileFrameGetter:
         audio_support=False,
         cv_pipeline_configs={},
         vlm_model_type=None,
+        fit_live_frame=False,
     ) -> None:
         self._selected_pts_array = deque()
         self._last_gst_buffer = None
@@ -1015,6 +1023,7 @@ class VideoFileFrameGetter:
         self._sei_base_time = None
         self._frame_width = self._frame_width_orig = frame_width
         self._frame_height = self._frame_height_orig = frame_height
+        self._fit_live_frame = fit_live_frame
         self._uridecodebin = None
         self._image_mean = image_mean
         self._rescale_factor = rescale_factor
@@ -2107,7 +2116,12 @@ class VideoFileFrameGetter:
         # For audio: uridecodebin -> probe -> audioconvert ->
         # resample -> asr -> appsink -> add text_to cache
         self._is_live = file_or_rtsp.startswith("rtsp://")
-        output_width, output_height = self._configure_reference_resize(file_or_rtsp)
+        fit_live_frame = self._is_live and self._fit_live_frame
+        if fit_live_frame:
+            self._reference_resize_target = None
+            output_width, output_height = None, None
+        else:
+            output_width, output_height = self._configure_reference_resize(file_or_rtsp)
         use_ipc_live_source = self._is_live and self._ipc_frame_copy_enabled
         pipeline = self._pipeline if create_source_elems_only else Gst.Pipeline()
 
@@ -3202,6 +3216,22 @@ class VideoFileFrameGetter:
             _, width = struct.get_int("width")
             _, height = struct.get_int("height")
 
+            if fit_live_frame:
+                if width <= 0 or height <= 0:
+                    return Gst.PadProbeReturn.OK
+                has_aspect, numerator, denominator = struct.get_fraction("pixel-aspect-ratio")
+                pixel_aspect = (numerator, denominator) if has_aspect and numerator > 0 and denominator > 0 else (1, 1)
+                out_width, out_height = _fit_frame_size(
+                    width, height, self._frame_width, self._frame_height, pixel_aspect
+                )
+                output_caps = Gst.Caps.from_string(
+                    f"video/x-raw(memory:NVMM), format={format},"
+                    f" width={out_width}, height={out_height}, pixel-aspect-ratio=1/1"
+                )
+                if not output_caps.is_equal(capsfilter.get_property("caps")):
+                    capsfilter.set_property("caps", output_caps)
+                return Gst.PadProbeReturn.OK
+
             out_pad_width = 0
             out_pad_height = 0
 
@@ -3242,8 +3272,8 @@ class VideoFileFrameGetter:
 
             return Gst.PadProbeReturn.OK
 
-        if self._do_preprocess:
-            # Event probe to calculate and set pre-processing params based on file resolution
+        if self._do_preprocess or fit_live_frame:
+            # Derive output geometry from the negotiated source resolution.
             self._add_gst_pad_probe(
                 pad, Gst.PadProbeType.EVENT_DOWNSTREAM, buffer_probe_event, self
             )
