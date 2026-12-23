@@ -118,7 +118,7 @@ def test_nim_streaming_session_preserves_openai_mode_and_frame_contract():
     model._endpoint = "http://localhost:9999/v1/"
     calls = []
 
-    def request(method, path, payload=None):
+    def request(method, path, payload=None, *, forward_headers=None):
         calls.append((method, path, payload))
         if path == "sessions":
             return {"session_id": "sess-test"}
@@ -170,7 +170,7 @@ def test_nim_streaming_sends_all_frames_and_preserves_chunk_order():
     release = threading.Event()
     requests = []
 
-    def request(method, path, payload=None):
+    def request(method, path, payload=None, *, forward_headers=None):
         if path == "sessions":
             assert payload["retention"] == {"max_video_segments": 8}
             return {"session_id": "sess-test"}
@@ -221,7 +221,7 @@ def test_nim_streaming_cancelled_chunk_does_not_break_order():
     following_started = threading.Event()
     sent = []
 
-    def request(method, path, payload=None):
+    def request(method, path, payload=None, *, forward_headers=None):
         if path == "sessions":
             return {"session_id": "sess-test"}
         frame = base64.b64decode(payload["image_b64"])[2]
@@ -264,7 +264,7 @@ def test_nim_streaming_keeps_completed_frames_after_transport_error(failing_fram
     model = _make_model()
     sent = []
 
-    def request(method, path, payload=None):
+    def request(method, path, payload=None, *, forward_headers=None):
         if path == "sessions":
             return {"session_id": "sess-test"}
         frame = base64.b64decode(payload["image_b64"])[2]
@@ -325,7 +325,7 @@ def test_nim_streaming_close_does_not_wait_for_stalled_frame(num_frames):
     deletes = []
     sent_frames = []
 
-    def request(method, path, payload=None):
+    def request(method, path, payload=None, *, forward_headers=None):
         if path == "sessions":
             return {"session_id": "stalled-session"}
         if method == "DELETE":

@@ -115,6 +115,7 @@ from common.logger import (
     sanitize_data_for_logging,
     sanitize_url_for_logging,
 )
+from common.relay import forwarded_headers
 from common.service_exception import ServiceException
 from common.version import VERSION
 from utils.asset_manager import Asset, AssetManager
@@ -582,6 +583,8 @@ class RTVIServer:
         request_body,
         system_prompt: str,
         user_prompt: str,
+        *,
+        forward_headers: Optional[dict[str, str]] = None,
     ):
         """Handle text-only chat completion (no video/image input).
 
@@ -634,6 +637,7 @@ class RTVIServer:
             vlm_query_dict["ignore_eos"] = request_body.ignore_eos
 
         vlm_query = _create_vlm_query(vlm_query_dict)
+        vlm_query._forward_headers = dict(forward_headers) if forward_headers else None
         vlm_query._prompt_driven_reasoning = _prompt_requests_reasoning(request_body)
 
         request_id = str(uuid4())
@@ -2839,6 +2843,7 @@ class RTVIServer:
 
             from server.rtvi_stream_handler import RequestInfo
 
+            query._forward_headers = forwarded_headers(request.headers)
             videoIdListUUID = query.id_list
             videoIdList = [str(uuid_obj) for uuid_obj in videoIdListUUID]
 
@@ -3384,7 +3389,12 @@ class RTVIServer:
                 asset_uuid = UUID(asset_id_from_url)
             else:
                 # Text-only request — no media provided, bypass VLM pipeline
-                return await self._handle_text_only_chat(request_body, system_prompt, user_prompt)
+                return await self._handle_text_only_chat(
+                    request_body,
+                    system_prompt,
+                    user_prompt,
+                    forward_headers=forwarded_headers(request.headers),
+                )
 
             # Convert ID to list format
             videoIdListUUID = [asset_uuid] if isinstance(asset_uuid, UUID) else asset_uuid
@@ -3481,6 +3491,7 @@ class RTVIServer:
                     ) from e
             try:
                 vlm_query = _create_vlm_query(vlm_query_dict)
+                vlm_query._forward_headers = forwarded_headers(request.headers)
                 vlm_query._prompt_driven_reasoning = _prompt_requests_reasoning(request_body)
             except Exception:
                 await self._cleanup_temporary_chat_assets(temp_asset_ids)

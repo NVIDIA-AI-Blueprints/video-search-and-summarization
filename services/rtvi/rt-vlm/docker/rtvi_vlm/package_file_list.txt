@@ -24,6 +24,7 @@ api_models/nim_compat.py
 common/chunk_info.py
 common/health_status.py
 common/logger.py
+common/relay.py
 common/service_exception.py
 common/version.py
 cli/rtvi_client_cli.py
