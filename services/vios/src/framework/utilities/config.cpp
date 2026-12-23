@@ -701,6 +701,7 @@ VmsConfigManager::VmsConfigManager()
         m_vmsConfig.cloud_storage_bucket = data.get("cloud_storage_bucket", "videos").asString();
         m_vmsConfig.cloud_storage_region = data.get("cloud_storage_region", "").asString();
         m_vmsConfig.cloud_storage_use_ssl = data.get("cloud_storage_use_ssl", false).asBool();
+        m_vmsConfig.cloud_storage_object_metadata = data.get("cloud_storage_object_metadata", false).asBool();
         m_vmsConfig.download_files_timeout_secs = data.get("download_files_timeout_secs", DEFAULT_DOWNLOAD_FILES_TIMEOUT_SECS).asInt();
         m_vmsConfig.picture_api_timeout_secs = data.get("picture_api_timeout_secs", DEFAULT_PICTURE_API_TIMEOUT_SECS).asInt();
     }

@@ -350,6 +350,7 @@ struct DeviceConfig
     std::string cloud_storage_bucket;
     std::string cloud_storage_region;
     bool cloud_storage_use_ssl;
+    bool cloud_storage_object_metadata = false;
     int download_files_timeout_secs;
     int picture_api_timeout_secs;
     int halo_safety_udp_port;
@@ -443,6 +444,9 @@ public:
     bool getSensorIdFromStreamId(const std::string& streamId, std::string &sensorId);
     std::string getDeviceURL();
     std::shared_ptr<SensorInfo> getSensorInfo(const std::string& sensor_id, bool fetchFromDB = false);
+    // The sensor's name copied under m_sensorsMutex (updateSensorInfo renames it under that lock); empty when the
+    // sensor is unknown. Takes no other lock while m_sensorsMutex is held.
+    [[nodiscard]] std::string getSensorName(const std::string& sensor_id);
     std::shared_ptr<SensorInfo> searchSensor(const std::string& id);
     void removeStreamsFromSensor(const std::string &sensor_id);
     void updateSensorStatus(const SensorStatus& status);

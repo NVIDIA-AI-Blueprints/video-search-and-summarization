@@ -46,6 +46,9 @@ public:
     bool fileExists(const std::string& remote_path) const override;
     size_t getFileSize(const std::string& remote_path) const override;
 
+    void setObjectMetadata(const ObjectMetadata& metadata) override;
+    void setObjectTags(const std::string& session_id, const ObjectMetadata& tags) override;
+
 protected:
     // UnifiedStorageWriter interface
     bool initializeStorage() override;
@@ -65,6 +68,8 @@ private:
     // Cloud writer integration
     std::shared_ptr<StorageWriter> m_cloud_writer;
     mutable std::mutex m_cloud_writer_mutex;
+    // User metadata handed to the cloud writer before each session starts (guarded by m_cloud_writer_mutex)
+    ObjectMetadata m_object_metadata;
 
     // Session tracking
     std::map<std::string, std::string, std::less<>> m_active_sessions;      // session_id -> stream_id
