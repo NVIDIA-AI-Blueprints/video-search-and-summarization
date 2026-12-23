@@ -502,9 +502,8 @@ class AnomalyEnhancer(
         metrics_cfg = self.config.get('alert_agent', {}).get('metrics', {}) or {}
         per_sensor_labels = metrics_cfg.get('per_sensor_labels', False)
         set_per_sensor_labels(bool(per_sensor_labels))
-        max_sensors = metrics_cfg.get('per_sensor_labels_max_sensors')
-        if max_sensors is not None:
-            set_max_sensor_ids(max_sensors)
+        if 'per_sensor_labels_max_sensors' in metrics_cfg:
+            set_max_sensor_ids(metrics_cfg['per_sensor_labels_max_sensors'])
         if per_sensor_labels and not PROMETHEUS_ENABLED:
             logger.warning(
                 "alert_agent.metrics.per_sensor_labels is true but "
