@@ -85,8 +85,9 @@ class VlmAdapter(LifecycleAdapter):
         media_url: str | None,
         intent: str | None,
         completion_id: str | None,
+        frame_evidence: dict[str, Any],
     ) -> MemoryOutput:
-        ext: dict[str, Any] = {"model": model}
+        ext: dict[str, Any] = {"model": model, **frame_evidence}
         if intent:
             ext["intent"] = intent
         if completion_id:
