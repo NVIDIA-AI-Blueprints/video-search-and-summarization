@@ -156,7 +156,7 @@ with no harness, or name the in-stack agent instead, and deploy nothing until
 that is answered. Discovering it after the readiness gate means a deployed build
 with no way to drive it.
 
-- **`docker`, `curl`, `tar` and `sha256sum` on `PATH`**, and outbound reach to
+- **`docker`, `curl`, `jq`, `tar` and `sha256sum` on `PATH`**, and outbound reach to
   GitHub releases. **Do not require the `openshell` CLI here**: a fresh host is
   a supported starting point, and Setup step 1 installs `openshell` and
   `openshell-prover` under `~/.local/share/openshell-$OPENSHELL_TAG/bin` at the
@@ -188,11 +188,11 @@ reach — see the provider table below.
 
 ### Sandbox names on a shared host
 
-`openshell sandbox list` shows every name on the shared gateway; `create`
-replaces an existing holder and discards its sessions. Record the name in
-`_builds/<name>/sandbox` **before** bring-up. At Q3, ask before replacing any
-name another build or a hand-run OpenShell setup holds — `hermes` included — unless
-this build's own `_builds/*/sandbox` record already claims it.
+At Q3, select a name in the `default` workspace. Use `hermes` only if it is free
+or belongs to this build. If another build uses it, choose a free name such as
+`hermes-b`. Do not replace another sandbox without explicit approval.
+Deletion discards its sessions. Set `export SANDBOX_NAME=hermes-b` for that
+choice before Setup step 1. Keep the name out of the shared `harness.env`.
 
 ## Harness model and provider
 
@@ -254,8 +254,8 @@ This section says only what a *build* changes about them.
 
 **OpenShell v0.1.6 PATH and detached forward:** Setup step 1 installs
 `openshell` into `$HOME/.local/share/openshell-$OPENSHELL_TAG/bin`, so every
-fresh shell invocation that runs `openshell` must source
-`deploy/docker/services/openshell/openshell.env` and prepend
+fresh shell invocation that runs `openshell` must load the endpoint with
+`set -a; . deploy/docker/services/openshell/openshell.env || exit 1; set +a` and prepend
 `export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"` first.
 When starting the Web UI forward (`openshell forward start -d "$HG:8642" "$SANDBOX_NAME"`),
 run it **unpiped** (never pipe through `tee`, because `-d` holds stdout open —
@@ -267,8 +267,8 @@ a shared host. If `provider create` reports already-exists, reuse it unchanged
 when the key matches, create a build-scoped provider (`--name
 "<build>-$HARNESS_PROVIDER" --type "$HARNESS_PROVIDER"` and pass that name to
 `--provider`), or get explicit approval before `openshell provider update`.
-Before `sandbox create` on an approved replacement name, `openshell sandbox
-delete` first.
+For an approved replacement, delete only the selected sandbox.
+Stop on a deletion error. Wait until the name disappears before you record it.
 
 **Explicit NemoClaw evaluation requests:** only when the caller's prompt
 explicitly asks to attach **NemoClaw** (for example, operational Harbor
@@ -281,26 +281,47 @@ instead of this OpenShell `hermes` sandbox. Ignore an ambient
 `SKILLS_EVAL_OPERATIONAL_HARNESS` variable when the prompt asks for the default
 harness or OpenShell (`run_leg.py` exports it on build evaluations too).
 
-Write build overrides into gitignored `harness.env` (or export them only after
-sourcing `openshell.env`) so step 1 never clobbers build values. The commands
-source `openshell.env`, then `harness.env` when it exists, then apply shell
-overrides:
+Export `SANDBOX_NAME` before Step 1. Put only the model, credential and origin
+overrides in gitignored `harness.env` or export them after sourcing `openshell.env`.
 
 | Value | For a build | Why |
 |---|---|---|
 | `VSS_PUBLIC_URL` | `http://host.openshell.internal:7777` — the `openshell.env` default, unchanged for a Compose build | the origin as **the sandbox** sees it, not `HOST_IP`. Set it only for a Kubernetes deployment, to that cluster's Ingress origin, which then also needs a policy entry |
 | `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_PROVIDER` | the Q3a answers | the model values and the profile that authorizes them; a model change is a re-create, not a rebuild |
 | `HARNESS_API_KEY` | from the environment or the secret store | the selected provider's credential, unquoted. Never into `openshell.env`, `override.env`, a transcript, or a summary |
-| sandbox name | `hermes`, the guide's own default, unless this host already holds that name | the handle `sandbox create`, `sandbox delete` and `sandbox exec` take; settled at Q3, per [Sandbox names on a shared host](#sandbox-names-on-a-shared-host) |
+| `SANDBOX_NAME` | The name selected at Q3, default `hermes` | Use the same name for creation, verification, forwarding, rotation and deletion. |
 
-Record the name before the run, not on success — `create` is not the last step,
-and a failure in a later one still leaves a live sandbox that teardown reaches
-only through this file:
+After Setup steps 1–3, confirm that `SANDBOX_NAME` matches the Q3 choice.
+Before `sandbox create`, verify that the name is free and record it.
+If the list is incomplete or the record names a different sandbox, stop.
+Do not overwrite another build's record.
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)"
-SANDBOX_NAME="${SANDBOX_NAME:-hermes}"
-printf '%s\n' "$SANDBOX_NAME" > "$REPO/_builds/<name>/sandbox"
+REPO="$(git rev-parse --show-toplevel)" || exit 1
+RECORD="$REPO/_builds/<name>/sandbox"
+: "${SANDBOX_NAME:?use the name selected at Q3}"
+[[ $SANDBOX_NAME =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX_NAME} -le 19 ]] || exit 1
+export OPENSHELL_WORKSPACE=default
+PAGE=$(openshell sandbox list -o json) || exit 1
+jq -es --arg name "$SANDBOX_NAME" '
+  length == 1 and .[0].next_page_token == "" and (.[0].sandboxes | type == "array") and
+  all(.[0].sandboxes[]; .workspace == "default" and (.name | type == "string" and length > 0) and .name != $name)
+' <<<"$PAGE" >/dev/null || exit 1
+if [ -e "$RECORD" ]; then
+  [ "$(cat "$RECORD")" = "$SANDBOX_NAME" ] || exit 1
+else
+  (set -C; printf '%s\n' "$SANDBOX_NAME" > "$RECORD") || exit 1
+fi
+```
+
+In each new shell, load the CLI settings above and restore this build's name.
+Do this before verification, forwarding, restart or rotation. Never default a missing record to `hermes`.
+
+```bash
+SANDBOX_NAME=$(cat "_builds/<name>/sandbox") || exit 1
+: "${SANDBOX_NAME:?empty sandbox record}"
+[[ $SANDBOX_NAME =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX_NAME} -le 19 ]] || exit 1
+export SANDBOX_NAME OPENSHELL_WORKSPACE=default
 ```
 
 Capture the run: `… 2>&1 | tee "$REPO/_builds/<name>/harness-setup.log"`, with
@@ -391,9 +412,9 @@ them, then confirm the two things a build adds:
 
 ### Name the sandbox in the summary
 
-Report the sandbox name next to the harness link. It is the handle every later
-command takes — `openshell sandbox exec -n <name>`, `openshell policy get
-<name>`, and the [Teardown](#teardown) delete. The sandbox lives outside the
+Report the sandbox name next to `http://default--${SANDBOX_NAME}.openshell.localhost:8080`.
+Use that name for `openshell sandbox exec -n "$SANDBOX_NAME"`, `openshell policy get
+"$SANDBOX_NAME"`, and the [Teardown](#teardown) delete. The sandbox lives outside the
 Compose project, so nothing that lists the build reveals it, and a second build
 under the same name replaces it. Say with it whether the bring-up **replaced** an
 existing sandbox of that name, discarding its agent sessions; nothing else in the
@@ -401,7 +422,7 @@ run tells the user that happened.
 
 The harness API server is authenticated with the per-sandbox `API_SERVER_KEY`,
 so report its URL and hand over the recipe rather than the value:
-`openshell sandbox exec -n <name> --no-tty -- sh -c '. /sandbox/.hermes/.env;
+`openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- sh -c '. /sandbox/.hermes/.env;
 printf %s "$API_SERVER_KEY"'`. Never copy the key itself into the response or
 into `override.env`.
 

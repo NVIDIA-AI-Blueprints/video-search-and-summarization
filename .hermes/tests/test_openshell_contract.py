@@ -51,7 +51,7 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 
 def _bash_block(path: Path, heading: str) -> str:
     section = path.read_text(encoding="utf-8").split(heading, 1)[1]
-    match = re.search(r"```bash\n(.*?)\n```", section, re.DOTALL)
+    match = re.search(r"```bash\n(.*?)\n[ \t]*```", section, re.DOTALL)
     assert match, f"missing bash block under {heading} in {path}"
     return match.group(1)
 
@@ -330,7 +330,11 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             old_os.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             old_os.chmod(0o755)
 
-            env_base = {"PATH": f"{local_bin}:/usr/bin:/bin", "HOME": tmp}
+            env_base = {
+                "PATH": f"{local_bin}:/usr/bin:/bin",
+                "HOME": tmp,
+                "SANDBOX_NAME": "hermes-b",
+            }
 
             # Case 1: model-only rotation from a fresh shell finds versioned openshell
             # and preserves RUNNING_PROVIDER, RUNNING_BASE_URL, and RUNNING_VSS_PUBLIC_URL
@@ -457,6 +461,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 check=True,
             )
             create_args = argv_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(create_args[create_args.index("--name") + 1], "hermes-b")
             self.assertIn("agent-inference-build", create_args)
             self.assertIn(
                 "HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1", create_args
@@ -560,9 +565,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 "rotation section must contain one stopped-sandbox clip-generation bash block",
             )
             delete_matches = [
-                m
-                for m in bash_blocks
-                if "openshell sandbox delete hermes" in m.group(1)
+                m for m in bash_blocks if "openshell sandbox delete " in m.group(1)
             ]
             self.assertEqual(
                 len(delete_matches),
@@ -662,32 +665,32 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             fake_os.write_text(
                 "#!/bin/sh\n"
                 'case "$*" in\n'
-                f'  "sandbox delete hermes"*) touch "{delete_marker}" ;;\n'
-                '  "sandbox get hermes -o json")\n'
+                f'  "sandbox delete hermes-b"*) touch "{delete_marker}" ;;\n'
+                '  "sandbox get hermes-b -o json")\n'
                 '    echo \'{"policy":{"network_policies":{"_provider_agent_inference":{}}}}\'\n'
                 "    ;;\n"
-                '  "sandbox exec -n hermes --no-tty -- printenv HARNESS_BASE_URL")\n'
+                '  "sandbox exec -n hermes-b --no-tty -- printenv HARNESS_BASE_URL")\n'
                 '    if [ -n "${FAKE_RUNNING_BASE_URL:-}" ]; then\n'
                 '      printf "%s\\n" "$FAKE_RUNNING_BASE_URL"\n'
                 "    else\n"
                 "      exit 1\n"
                 "    fi\n"
                 "    ;;\n"
-                '  "sandbox exec -n hermes --no-tty -- printenv VSS_PUBLIC_URL")\n'
+                '  "sandbox exec -n hermes-b --no-tty -- printenv VSS_PUBLIC_URL")\n'
                 '    if [ -n "${FAKE_RUNNING_VSS_PUBLIC_URL:-}" ]; then\n'
                 '      printf "%s\\n" "$FAKE_RUNNING_VSS_PUBLIC_URL"\n'
                 "    else\n"
                 "      exit 1\n"
                 "    fi\n"
                 "    ;;\n"
-                '  "sandbox exec -n hermes --no-tty -- vss vios timeline --sensor dock-cam")\n'
+                '  "sandbox exec -n hermes-b --no-tty -- vss vios timeline --sensor dock-cam")\n'
                 '    if [ -n "${FAKE_NO_RECORDINGS:-}" ]; then\n'
                 '      printf \'%s\\n\' \'{"recorded":false,"type":"stream","name":"dock-cam","segments":[]}\'\n'
                 "    else\n"
                 '      printf \'%s\\n\' \'{"recorded":true,"type":"stream","name":"dock-cam","segments":[{"start_time":"2026-08-01T12:00:00.000Z","end_time":"2026-08-01T18:00:00.000Z"}]}\'\n'
                 "    fi\n"
                 "    ;;\n"
-                '  "sandbox exec -n hermes --no-tty -- vss vios clip --sensor dock-cam --start-time 2026-08-01T12:00:00.000Z --end-time 2026-08-01T12:00:10.000Z")\n'
+                '  "sandbox exec -n hermes-b --no-tty -- vss vios clip --sensor dock-cam --start-time 2026-08-01T12:00:00.000Z --end-time 2026-08-01T12:00:10.000Z")\n'
                 '    printf \'{"media_url":"http://host.openshell.internal:%s/vst/storage/temp_files/dock-cam.mp4?token=cam123&expires=999","type":"stream","kind":"clip"}\\n\' "${FAKE_OLD_PORT:?}"\n'
                 "    ;;\n"
                 "  *)\n"
@@ -793,6 +796,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                 clip_delete_env = {
                     "PATH": f"{versioned_bin}:/usr/bin:/bin",
                     "HOME": tmp,
+                    "SANDBOX_NAME": "hermes-b",
                     "VSS_PUBLIC_URL": f"http://{alias_host}",
                 }
                 # Isolate prover and ingress subcases (5a-5i) from the default
@@ -1060,8 +1064,7 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
                         ],
                         cwd=tmp_path,
                         env={
-                            "PATH": f"{versioned_bin}:/usr/bin:/bin",
-                            "HOME": tmp,
+                            **clip_delete_env,
                             "MODEL_CONTAINER": "vss-lvs",
                             "FAKE_RUNNING_BASE_URL": "https://inference-api.nvidia.com/v1",
                             "FAKE_RUNNING_VSS_PUBLIC_URL": f"http://{alias_host}",
@@ -1605,6 +1608,183 @@ class ConfigAndPolicyContractTests(unittest.TestCase):
             'export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"',
             teardown_snippet,
         )
+
+
+class SandboxLifecycleTests(unittest.TestCase):
+    """Run the guide and BVAI snippets against a disposable checkout and fake CLIs."""
+
+    guide = ROOT / "docs/openshell.mdx"
+    skill = Path("skills/vss-build-vision-ai")
+    harness = ROOT / skill / "references/agent-harness.md"
+    teardown = ROOT / skill / "references/teardown.md"
+    empty = '{"sandboxes":[],"next_page_token":""}'
+    occupied = (
+        '{"sandboxes":[{"workspace":"default","name":"hermes"}],"next_page_token":""}'
+    )
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.record = self.root / "_builds/demo/sandbox"
+        self.record.parent.mkdir(parents=True)
+        for path in (
+            Path("deploy/docker/services/openshell/openshell.env"),
+            self.skill / "scripts/check_openshell_gateway.sh",
+        ):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, self.root / path)
+        for name, body in {
+            "git": 'echo "$PWD"',
+            "pgrep": "exit 1",
+            "curl": ":",
+            "docker": """
+                case "$1" in
+                  compose) exit 0 ;;
+                  network) echo 172.17.0.1 ;;
+                  ps) echo "${STATE-running}"; exit "${PS_RC:-0}" ;;
+                  volume) echo "${VOLUME:-}"; exit "${VOLUME_RC:-0}" ;;
+                  *) exit 99 ;;
+                esac""",
+            "openshell": """
+                case "$*" in
+                  "gateway list -o json") echo "$GATEWAYS" ;;
+                  "sandbox list -o json"|"sandbox list --all-workspaces -o json")
+                    echo "$PAGE"; exit "${LIST_RC:-0}" ;;
+                  "sandbox delete "*)
+                    echo "$DELETE_MESSAGE"; exit "${DELETE_RC:-0}" ;;
+                esac""",
+        }.items():
+            stub = self.root / name
+            stub.write_text('#!/bin/sh\necho "${0##*/} $*" >> "$HOME/log"\n' + body)
+            stub.chmod(0o755)
+
+    def execute(self, code: str, **env: str) -> subprocess.CompletedProcess:
+        (self.root / "log").write_text("")
+        return subprocess.run(
+            ["bash", "-c", code.replace("<name>", "demo")],
+            cwd=self.root,
+            env={
+                "HOME": str(self.root),
+                "PATH": f"{self.root}:/usr/bin:/bin",
+                "PAGE": self.empty,
+                "GATEWAYS": '[{"endpoint":"http://127.0.0.1:8080","name":"local"}]',
+                **env,
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+
+    def test_selected_name_reaches_setup_api_and_forward(self) -> None:
+        # Skip the installer; run the real selection, registration and create commands.
+        setup = _bash_block(self.guide, "### 1. Install")
+        selection = setup[setup.index("SELECTED_SANDBOX=") : setup.index("case ")]
+        record = _bash_block(self.harness, "## Bring-up")
+        restore = _bash_block(self.harness, "In each new shell")
+        for name in ("hermes", "hermes-b"):
+            with self.subTest(name=name):
+                env = (
+                    {}
+                    if name == "hermes"
+                    else {"SANDBOX_NAME": name, "PAGE": self.occupied}
+                )
+                (self.root / "harness.env").write_text("SANDBOX_NAME=hermes\n")
+                code = "\n".join(
+                    [
+                        selection,
+                        _bash_block(self.guide, "### 2. Start"),
+                        record,
+                        _bash_block(self.guide, "### 4. Register"),
+                        "unset SANDBOX_NAME",
+                        restore,
+                        _bash_block(self.guide, "### 5. Verify"),
+                        _bash_block(self.guide, "## Optional: Rotating"),
+                        _bash_block(self.guide, "**Rotate `HARNESS_API_KEY` only**"),
+                        _bash_block(self.guide, "## Optional: Connect"),
+                    ]
+                )
+                result = self.execute("set -e\n" + code, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.record.read_text(), name + "\n")
+                calls = (self.root / "log").read_text()
+                self.assertIn(f"sandbox create --name {name} ", calls)
+                self.assertIn(f"sandbox exec -n {name} -- vss configure check", calls)
+                self.assertIn(f"sandbox stop {name}\n", calls)
+                self.assertIn(f"sandbox start {name}\n", calls)
+                self.assertIn(f"forward start -d 172.17.0.1:8642 {name}\n", calls)
+                for path in ("health", "v1/chat/completions"):
+                    self.assertIn(
+                        f"http://default--{name}.openshell.localhost:8080/{path}", calls
+                    )
+                self.record.unlink()
+        self.assertNotEqual(
+            self.execute(selection + record, PAGE=self.occupied).returncode, 0
+        )
+        self.assertFalse(self.record.exists())
+        self.assertNotEqual(self.execute(restore).returncode, 0)
+        self.record.write_text("hermes-b\n")
+        self.assertNotEqual(self.execute(selection + record).returncode, 0)
+        self.assertEqual(self.record.read_text(), "hermes-b\n")
+        step2 = _bash_block(self.guide, "### 2. Start")
+        gateway = '{"endpoint":"http://127.0.0.1:8080","name":"local"}'
+        for output in ("", "[{}]", f"[{gateway},{gateway}]"):
+            self.assertNotEqual(
+                self.execute(selection + step2, GATEWAYS=output).returncode, 0
+            )
+
+    def test_delete_propagates_errors_and_confirms_absence(self) -> None:
+        self.record.write_text("hermes-b\n")
+        code = _bash_block(self.teardown, "## Harness sandbox")
+        failed = self.execute(code, DELETE_RC="7", DELETE_MESSAGE="gateway not found")
+        self.assertEqual(failed.returncode, 7)
+        self.assertNotIn("sandbox list", (self.root / "log").read_text())
+        for message in ("Deleted sandbox hermes-b", "Sandbox hermes-b already deleted"):
+            result = self.execute(code, DELETE_MESSAGE=message, PAGE=self.occupied)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (self.root / "log").read_text()
+            self.assertIn("forward stop 8642 hermes-b\n", calls)
+            self.assertIn("sandbox delete hermes-b\n", calls)
+        for env in (
+            {"LIST_RC": "1"},
+            {"PAGE": self.occupied.replace("hermes", "hermes-b")},
+        ):
+            self.assertNotEqual(self.execute(code, **env).returncode, 0)
+        guide = _bash_block(self.guide, "## Teardown")
+        self.assertNotEqual(self.execute(guide).returncode, 0)
+        self.assertEqual(self.execute(guide, SANDBOX_NAME="hermes-b").returncode, 0)
+        self.assertIn("sandbox delete hermes-b\n", (self.root / "log").read_text())
+
+    def test_gateway_requires_one_complete_empty_page(self) -> None:
+        self.record.write_text("hermes\n")
+        gate = _bash_block(self.teardown, "## Shared gateway")
+        for env in (
+            {"PAGE": self.occupied},
+            {"PAGE": self.occupied.replace("default", "other")},
+            {"PAGE": self.empty.replace('""', '"more"')},
+            {"PAGE": self.occupied + "\n" + self.empty},
+            {"PAGE": ""},
+            {"PAGE": "not json"},
+            {"PAGE": "{}"},
+            {"LIST_RC": "1"},
+            {"PS_RC": "1"},
+            {"STATE": "running\nrunning"},
+            {"STATE": "exited"},
+            {"STATE": "", "VOLUME": "vss_openshell-data"},
+            {"STATE": "", "VOLUME_RC": "1"},
+        ):
+            with self.subTest(env=env):
+                self.assertNotEqual(self.execute(gate, **env).returncode, 0)
+        self.assertEqual(self.execute(gate, STATE="").returncode, 0)
+        self.assertEqual(self.execute(gate).returncode, 0)
+        self.assertIn(
+            "sandbox list --all-workspaces -o json", (self.root / "log").read_text()
+        )
+        for heading in ("## Default teardown", "### Tear down while preserving"):
+            code = _bash_block(self.teardown, heading)
+            self.assertNotEqual(self.execute(code, PAGE=self.occupied).returncode, 0)
+            self.assertNotIn("docker compose", (self.root / "log").read_text())
 
 
 @unittest.skipUnless(

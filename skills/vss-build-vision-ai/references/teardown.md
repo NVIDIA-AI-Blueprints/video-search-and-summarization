@@ -41,10 +41,11 @@ does not keep running `nemoclaw recover`), and stop the relay after (so it
 releases `NEMOCLAW_DASHBOARD_RELAY_PORT`, default `18790`).
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
-if [ -s "$BUILD_DIR/sandbox" ]; then
-  SANDBOX="$(cat "$BUILD_DIR/sandbox")"
+if [ -e "$BUILD_DIR/sandbox" ]; then
+  SANDBOX="$(cat "$BUILD_DIR/sandbox")" || exit 1
+  : "${SANDBOX:?empty sandbox record; verify ownership before teardown}"
 else  # a NemoClaw build harnessed before the skill wrote the sandbox file
   SANDBOX="$(sed -n 's/^Sandbox: //p' "$BUILD_DIR/nemoclaw-setup.log" \
     2>/dev/null | tail -1)"
@@ -71,7 +72,7 @@ if [ -f "$BUILD_DIR/nemoclaw-setup.log" ] \
     || pgrep -f -- "[d]ashboard-(relay|forward-watchdog)\\.py .*--sandbox ${SANDBOX_RE}( |$)" >/dev/null; then
   # NemoClaw build: stop watchdog -> destroy sandbox -> stop relay.
   stop_sandbox_process 'dashboard-forward-watchdog\.py' "dashboard-forward watchdog"
-  nemoclaw "$SANDBOX" destroy --yes --cleanup-gateway
+  nemoclaw "$SANDBOX" destroy --yes --cleanup-gateway || exit $?
   stop_sandbox_process 'dashboard-relay\.py' "dashboard relay"
   if ! pgrep -u "$(id -u)" -f '[d]ashboard-(relay|forward-watchdog)\.py .*--sandbox ' >/dev/null; then
     for log in /tmp/nemoclaw-dashboard-relay.log /tmp/nemoclaw-dashboard-watchdog.log; do
@@ -82,15 +83,19 @@ else
   # OpenShell Hermes build: stop optional Web UI forward, then delete sandbox.
   # Load openshell.env and prepend the versioned OpenShell CLI directory so
   # teardown works from a fresh shell without hitting NemoClaw's older binary.
-  set -a; . "$REPO/deploy/docker/services/openshell/openshell.env"; set +a
+  [[ $SANDBOX =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX} -le 19 ]] || exit 1
+  set -a; . "$REPO/deploy/docker/services/openshell/openshell.env" || exit 1; set +a
   export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
-  # The registration naming the endpoint, as setup resolves it; a reused
-  # registration carries whatever name it already had.
-  GW="$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep{print $(NF-4)}')"
-
-  # Only a build that wired the Web UI has a forward; `|| true` covers the rest.
-  openshell -g "$GW" forward stop 8642 "$SANDBOX" 2>/dev/null || true
-  openshell -g "$GW" sandbox delete "$SANDBOX"
+  export OPENSHELL_WORKSPACE=default
+  unset OPENSHELL_GATEWAY  # use OPENSHELL_GATEWAY_ENDPOINT from openshell.env
+  openshell forward stop 8642 "$SANDBOX" 2>/dev/null || true
+  openshell sandbox delete "$SANDBOX" || exit $?
+  # An accepted deletion can still be pending. Verify absence in this workspace.
+  PAGE=$(openshell sandbox list -o json) || exit 1
+  jq -es --arg name "$SANDBOX" '
+    length == 1 and .[0].next_page_token == "" and (.[0].sandboxes | type == "array") and
+    all(.[0].sandboxes[]; .workspace == "default" and (.name | type == "string" and length > 0) and .name != $name)
+  ' <<<"$PAGE" >/dev/null || exit 1
 fi
 
 # A harness built from a harness source ref left a detached worktree under the
@@ -100,10 +105,10 @@ if [ -d "$BUILD_DIR/harness-src" ]; then
 fi
 ```
 
-`delete` removes both of the sandbox's containers and their volumes. A name
-recorded by a run that failed *before* `sandbox create` belongs to a sandbox
-that was never created, so `delete` reports it as not found. That is the one
-non-zero here to accept and move on from; any other failure is a blocker.
+OpenShell 0.1.6 returns success if the sandbox is already absent or deletion is pending.
+Stop on any nonzero exit from `delete`. Do not infer absence from an error message.
+If the list still contains the sandbox, wait for cleanup and repeat this block.
+If the list fails or is incomplete, keep the deployment and investigate.
 
 The harness image survives.
 
@@ -134,39 +139,14 @@ build with no `sandbox` file, which can still own the gateway another build's
 sandbox runs on.
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)"
-BUILD_DIR="$REPO/_builds/<name>"
-COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-vss}"
-if [ -n "$(docker ps -aq \
-      --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
-      --filter "label=com.docker.compose.service=openshell-gateway")" ]; then
-  # Load openshell.env and prepend the versioned OpenShell CLI directory so
-  # fresh shells resolve the 0.1.6 binary instead of NemoClaw's older CLI.
-  set -a; . "$REPO/deploy/docker/services/openshell/openshell.env"; set +a
-  export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
-  # The same registration the sandbox section deletes through; no registration
-  # for the endpoint leaves it empty, and `list` then fails into the gate below.
-  GW="$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep{print $(NF-4)}')"
-  # -g and --all-workspaces, so the gate asks this gateway rather than
-  # whichever is active, and sees every workspace's sandboxes, not `default`'s.
-  # --all-workspaces prints `<workspace>/<name>`.
-  NAMES="$(openshell -g "$GW" sandbox list --names --all-workspaces)" \
-    || { echo "cannot list the gateway's sandboxes; keeping it" >&2; exit 1; }
-  # A deleted sandbox stays listed while its cleanup finishes.
-  OTHERS="$(printf '%s\n' "$NAMES" | grep -vxF -e "default/$(cat "$BUILD_DIR/sandbox" 2>/dev/null)" -e '' || true)"
-  if [ -n "$OTHERS" ]; then
-    printf 'other sandboxes remain on the gateway:\n%s\n' "$OTHERS" >&2
-    exit 1
-  fi
-fi
+REPO="$(git rev-parse --show-toplevel)" || exit 1
+bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "${COMPOSE_PROJECT_NAME:-vss}" || exit 1
 ```
 
-A non-zero exit stops the teardown. Run neither path below. Name the remaining
-sandboxes to the user, and say that tearing down deletes their gateway records
-and the provider settings, leaving their containers running with nothing to
-manage them. Continue only on the user's explicit approval to delete that
-state; without it, leave the deployment up. After a teardown, the next
-bring-up starts the gateway and provider again.
+Stop on a nonzero exit. Run neither path below. Report any remaining sandboxes.
+The helper requires a complete, empty list across all workspaces, including the recorded name.
+If only the volume remains, restore the gateway before you retry.
+Both teardown paths repeat this check immediately before Compose stops the project.
 
 ## Default teardown — clean project volumes
 
@@ -174,11 +154,12 @@ Removes containers, the project network, **and all named volumes** (including
 multi-GB NIM/RTVI model caches).
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-vss}"
+bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "$COMPOSE_PROJECT_NAME" || exit 1
 docker compose -p "${COMPOSE_PROJECT_NAME}" -f "$BUILD_DIR/resolved.yml" \
-  down -v --remove-orphans
+  down -v --remove-orphans || exit 1
 
 # Remove same-project volumes left by an older resolved model.
 docker volume ls -q \
@@ -226,11 +207,12 @@ services; they do not stop services from a previous deployment.
 # NO -v here — the cache-preserving
 # path keeps NIM/RTVI model caches; stale DATA volumes are removed explicitly
 # below. --remove-orphans frees + deletes the project network.
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-vss}"
+bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "$COMPOSE_PROJECT_NAME" || exit 1
 docker compose -p "${COMPOSE_PROJECT_NAME}" -f "$BUILD_DIR/resolved.yml" \
-  down --remove-orphans
+  down --remove-orphans || exit 1
 
 # Catch-all: remove every VSS-stack container the dev-profile compose
 # files bring up. Without this, leftovers from a prior deploy linger
@@ -243,7 +225,7 @@ docker compose -p "${COMPOSE_PROJECT_NAME}" -f "$BUILD_DIR/resolved.yml" \
 # The patterns below cover everything declared under
 # deploy/docker/services/ (agent, vios, rtvi, infra, nim, video-summarization, …)
 # and deploy/docker/developer-profiles/dev-profile-*/compose files.
-docker ps -a --format '{{.Names}}' \
+docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --format '{{.Names}}' \
   | grep -E '^(vss-|mdx-|perception-|rtvi-|alert-|nvstreamer-|sensor-ms-|vst-ingress-|vst-mcp-|vst-file-proxy|centralizedb-|storage-ms-|streamprocessing-ms-|sdr-(http|streamprocessing)-|envoy-(http|streamprocessing)-|rtspserver-ms-|recorder-ms-|replaystream-ms-|livestream-ms-|metropolis-vss-ui|phoenix)' \
   | xargs -r docker rm -f
 
