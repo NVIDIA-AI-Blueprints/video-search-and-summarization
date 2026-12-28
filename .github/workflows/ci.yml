@@ -476,6 +476,7 @@ jobs:
             deploy/docker/scripts/tests/test_run_setup_notebook.py \
             deploy/docker/scripts/tests/test_dashboard_relay.py \
             deploy/docker/scripts/tests/test_dashboard_forward_watchdog.py \
+            .hermes/tests/test_openshell_contract.py \
             .openclaw/tests/test_runtime_instructions.py \
             skills/vss-build-vision-ai/scripts/tests/test_sync_skills.py \
             skills/vss-build-vision-ai/scripts/tests/test_stage_vss_src.py \
@@ -504,6 +505,7 @@ jobs:
             .github/skill-eval/tests/test_nv_codex.py \
             .github/skill-eval/tests/test_nemoclaw.py \
             .github/skill-eval/tests/test_vss_ask_video_adapter.py \
+            .github/skill-eval/tests/test_vss_build_vision_ai_adapter.py \
             .github/skill-eval/tests/test_vss_manage_alerts_adapter.py \
             .github/skill-eval/tests/test_python_runtime_contract.py \
             .github/skill-eval/tests/test_plan_matrix.py \
