@@ -43,10 +43,7 @@ These counters preserve the reconciliation rules documented in
 Set `alert_agent.metrics.per_sensor_labels: true` to emit the corresponding
 Kafka `*_by_sensor*` variants. This is opt-in because histogram buckets
 multiplied by sensor IDs create substantial series cardinality. On-demand
-metrics are not affected by this setting. At most
-`alert_agent.metrics.per_sensor_labels_max_sensors` distinct sensor IDs
-(default 128) get their own label; later IDs are recorded as
-`unknown_overflow`.
+metrics are not affected by this setting.
 
 ## On-demand API metrics
 
