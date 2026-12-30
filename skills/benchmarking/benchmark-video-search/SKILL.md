@@ -36,7 +36,8 @@ Searches go through `vss`. To know when ingestion is done and when a wipe has
 finished, the runner also reads Elasticsearch and RT-CV's stream list directly,
 read-only, through the deployment's `:7777` ingress (derived from
 `--endpoint`). It never writes to either. It changes deployment state only
-through VST: it deletes file sources and uploads videos.
+through VST (or the agent, on the agent ingest flows): it deletes file
+sources and uploads videos.
 
 ## When not to use this skill
 

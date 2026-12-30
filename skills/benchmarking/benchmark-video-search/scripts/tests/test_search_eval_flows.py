@@ -1893,6 +1893,31 @@ def test_the_wipe_refuses_a_file_whose_timeline_it_cannot_read(monkeypatch: Any)
     assert out["deleted"] == 0 and out["failed"] == ["1219"]
 
 
+def test_the_agent_flows_wipe_through_the_agent(monkeypatch: Any) -> None:
+    """With an agent, its DELETE clears the documents too, so webhooks may be off."""
+    from flows import cleanup
+
+    monkeypatch.setattr(
+        cleanup,
+        "list_sensor_sources",
+        lambda _u: {"f1": {"name": "1219", "url": ""}, "c1": {"name": "dock_cam", "url": "rtsp://cam/1"}},
+    )
+    calls: list[str] = []
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr(cleanup.requests, "get", lambda *_a, **_k: pytest.fail("must not read VST timelines"))
+    monkeypatch.setattr(cleanup.requests, "delete", lambda url, **_k: calls.append(url) or _Resp())
+    out = cleanup.clear_all_videos("https://h:30888", "https://h:8000")
+
+    assert calls == ["https://h:8000/api/v1/videos/f1"]
+    assert out["deleted"] == 1 and out["kept_rtsp"] == ["dock_cam"]
+
+
 def test_wipe_refuses_endpoints_on_different_hosts() -> None:
     from flows import cleanup
 

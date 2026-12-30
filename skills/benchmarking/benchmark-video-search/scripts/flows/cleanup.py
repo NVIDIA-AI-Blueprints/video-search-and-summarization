@@ -114,11 +114,14 @@ def delete_file_source(vst_url: str, stream_id: str) -> int:
     return status
 
 
-def clear_all_videos(vst_url: str) -> dict[str, Any]:
+def clear_all_videos(vst_url: str, agent_endpoint: str | None = None) -> dict[str, Any]:
     """Delete every uploaded video file registered on the deployment; RTSP cameras stay.
 
-    Lists and deletes against the SAME resolved VST origin the rest of the run
-    uses, so the wipe cannot list one host and delete from another.
+    Lists against the SAME resolved VST origin the rest of the run uses, so the
+    wipe cannot list one host and delete from another. With ``agent_endpoint``
+    (the agent ingest flows) each video is deleted through the agent, which
+    also clears its Elasticsearch documents, so the wipe works with VIOS
+    webhooks off; without one it is deleted through VST.
     Prints the full inventory first, so the log shows what the wipe removed.
     """
     streams, rtsp = file_sources(vst_url)
@@ -129,14 +132,19 @@ def clear_all_videos(vst_url: str) -> dict[str, Any]:
         print("  No videos found to delete.")
         return {"found": 0, "deleted": 0, "names": [], "kept_rtsp": rtsp}
 
-    print(f"  Deleting {len(streams)} video(s) from {vst_url}:")
+    print(f"  Deleting {len(streams)} video(s) from {agent_endpoint or vst_url}:")
     for stream_id, name in streams.items():
         print(f"    - {name}  ({stream_id})")
 
     deleted, failed = 0, []
     for stream_id, name in streams.items():
         try:
-            status = delete_file_source(vst_url, stream_id)
+            if agent_endpoint:
+                resp = requests.delete(f"{agent_endpoint.rstrip('/')}/api/v1/videos/{stream_id}", timeout=60)
+                resp.raise_for_status()
+                status = resp.status_code
+            else:
+                status = delete_file_source(vst_url, stream_id)
             deleted += 1
             print(f"    deleted {name} -> {status}")
         except Exception as e:  # noqa: BLE001
@@ -196,6 +204,7 @@ def _index_state(vst_url: str, ingress_url: str) -> tuple[dict[str, str], dict[s
 def wipe_index(
     vst_url: str,
     ingress_url: str,
+    agent_endpoint: str | None = None,
     timeout_s: float = WIPE_TIMEOUT_S,
     poll_s: float = WIPE_POLL_S,
     clock: Any = time.monotonic,
@@ -223,7 +232,7 @@ def wipe_index(
         raise SystemExit(_orphans_message(counts, "no VST file source owns them"))
 
     print(f"  Not clean: {len(sources)} file source(s); documents {detail}. Deleting every file source.")
-    cleared = clear_all_videos(vst_url)
+    cleared = clear_all_videos(vst_url, agent_endpoint)
     if cleared.get("failed"):
         raise SystemExit(
             f"ABORTED: {len(cleared['failed'])} source(s) could not be deleted: {cleared['failed'][:10]}\n"

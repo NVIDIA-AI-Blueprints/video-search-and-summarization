@@ -135,7 +135,7 @@ upload to it during an eval.
 | Abort | Cause | Fix |
 |---|---|---|
 | `... are on different hosts` | `--vst-url` or `--ingress-url` points at another host than `--endpoint` | pass URLs on the endpoint's host |
-| `source(s) could not be deleted` | VST refused a delete, or listed a file with no usable timeline | delete them by hand and rerun |
+| `source(s) could not be deleted` | VST (or, on the agent ingest flows, the agent) refused a delete, or VST listed a file with no usable timeline | delete them by hand and rerun |
 | `could not count documents through the ingress` | `:7777` unreachable, or no `/elasticsearch` route | pass `--ingress-url` |
 | `documents with no source are left in the searched indexes` | a file source was deleted without its cleanup webhook emptying its documents, or an upload is still being processed, so no webhook will clean them up. With no sources at all this fires at once; otherwise after 180 s | if something is still writing, wait and rerun; otherwise run `_delete_by_query` with `match_all` on the Elasticsearch host for the indexes named |
 | `file source(s) still registered 180s after deleting every file source` | something keeps uploading videos (another run, a script) | stop it and rerun |
