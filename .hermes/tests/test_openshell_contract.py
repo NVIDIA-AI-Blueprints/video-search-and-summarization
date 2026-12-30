@@ -1654,11 +1654,11 @@ class SandboxLifecycleTests(unittest.TestCase):
             "git": 'echo "$PWD"',
             "pgrep": "exit 1",
             "sleep": ":",
-            "curl": ":",
+            "curl": 'exit "${CURL_RC:-0}"',
             "docker": """
                 case "$1" in
                   compose) exit 0 ;;
-                  network) echo 172.17.0.1 ;;
+                  network) echo "${BRIDGE-172.17.0.1}"; exit "${INSPECT_RC:-0}" ;;
                   ps) echo "${STATE-running}"; exit "${PS_RC:-0}" ;;
                   volume) echo "${VOLUME:-}"; exit "${VOLUME_RC:-0}" ;;
                   *) exit 99 ;;
@@ -1789,6 +1789,33 @@ class SandboxLifecycleTests(unittest.TestCase):
             self.assertNotEqual(
                 self.execute(selection + step2, GATEWAYS=output).returncode, 0
             )
+
+    def test_bridge_readiness_resolves_gateway_in_a_fresh_shell(self) -> None:
+        start = _bash_block(self.guide, "## Optional: Connect")
+        probe = _bash_block(self.guide, "**Verify the bridge forward**")
+        for env in ({}, {"HG": "192.0.2.1"}):
+            result = self.execute(
+                start + "\n" + probe,
+                SANDBOX_NAME="hermes-b",
+                BRIDGE="172.30.0.1",
+                **env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (self.root / "log").read_text()
+            self.assertIn("forward start -d 172.30.0.1:8642 hermes-b\n", calls)
+            self.assertIn("openshell forward list\n", calls)
+            self.assertIn("http://172.30.0.1:8642/health\n", calls)
+
+        for env in ({"INSPECT_RC": "1"}, {"BRIDGE": ""}):
+            self.assertNotEqual(
+                self.execute(probe, HG="192.0.2.1", **env).returncode, 0
+            )
+            self.assertNotIn("curl", (self.root / "log").read_text())
+            self.assertNotEqual(
+                self.execute(start, SANDBOX_NAME="hermes", **env).returncode, 0
+            )
+            self.assertNotIn("forward start", (self.root / "log").read_text())
+        self.assertEqual(self.execute(probe, CURL_RC="22").returncode, 22)
 
     def test_failed_create_cannot_claim_another_build(self) -> None:
         record = _bash_block(self.harness, "## Bring-up")

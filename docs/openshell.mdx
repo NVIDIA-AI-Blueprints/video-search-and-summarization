@@ -269,10 +269,20 @@ The gateway's unauthenticated API stays on host loopback (`127.0.0.1:8080`), so 
 ```bash
 (
 HG=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}') || exit 1
+[[ -n $HG ]] || exit 1
 openshell forward start -d "$HG:8642" "${SANDBOX_NAME:?set the selected sandbox name}" || exit $?  # do not pipe: -d holds stdout open
 openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- \
   sh -c '. /sandbox/.hermes/.env; printf "AGENT_BACKEND_TOKEN: \"%s\"\n" "$API_SERVER_KEY"'
 )
+```
+
+**Verify the bridge forward** before you configure the UI. The setup subshell does not retain `HG` in your shell. Resolve the bridge address again each time you run this check.
+
+```bash
+openshell forward list &&
+  HG=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}') &&
+  [[ -n $HG ]] &&
+  curl -fsS --noproxy "$HG" "http://$HG:8642/health"
 ```
 
 For an already-running `_builds/<build>` stack, create `_builds/<build>/ui-hermes.override.yml` (substituting `<API_SERVER_KEY>`) and recreate `vss-ui`. To pass a fixed Hermes session key header from the UI adapter, add `AGENT_BACKEND_HEADERS_JSON: '{"X-Hermes-Session-Key":"<session-key>"}'` to the environment block:

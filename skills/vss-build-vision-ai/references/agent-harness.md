@@ -257,10 +257,11 @@ This section says only what a *build* changes about them.
 fresh shell invocation that runs `openshell` must load the endpoint with
 `set -a; . deploy/docker/services/openshell/openshell.env; set +a` and prepend
 `export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"` first.
-When starting the Web UI forward (`openshell forward start -d "$HG:8642" "$SANDBOX_NAME"`),
-run it **unpiped** (never pipe through `tee`, because `-d` holds stdout open —
-redirect to a log file if needed, never substitute `setsid` without `-d`), then
-verify with `openshell forward list` and `curl -fs "http://$HG:8642/health"`.
+Run `openshell forward start -d` without a pipe. The detached process keeps
+stdout open. Redirect output to a file if necessary. Do not replace `-d`
+with `setsid`. Then run **Verify the bridge forward** in the
+[Web UI guide](../../../docs/openshell.mdx#optional-connect-the-vss-web-ui-chat).
+This block resolves the bridge address again because `HG` is local to the setup subshell.
 
 **OpenShell v0.1.6 idempotency:** `profile import` may report already-exists on
 a shared host. If `provider create` reports already-exists, reuse it unchanged
@@ -395,12 +396,12 @@ them, then confirm the two things a build adds:
    the service they wanted. A `403 CONNECT tunnel failed` is the egress policy
    (see [Prerequisites](#prerequisites)), not a deployment fault — the two have
    opposite fixes.
-2. **The Web UI reaches the sandbox**, when the adapter was wired: on
-   `responses`, `/api/agent/connection` returns `{"state":"connected"}` without
-   dialing Hermes, so verify both the bridge forward (`curl -fs
-   "http://$HG:8642/health"`) and a real smoke turn through the ingress (`POST
-   /api/agent/runs` and follow its `events_url` to `run.completed`) so a
-   missing forward or mismatched `AGENT_BACKEND_TOKEN` fails readiness.
+2. **The Web UI reaches the sandbox.** If the adapter is active, repeat the
+   [bridge forward check](../../../docs/openshell.mdx#optional-connect-the-vss-web-ui-chat),
+   including the Docker address lookup. Then send a real turn through the ingress
+   (`POST /api/agent/runs`) and follow its `events_url` to `run.completed`.
+   Both checks must pass. On `responses`, `/api/agent/connection` can return
+   `{"state":"connected"}` even with a missing forward or incorrect `AGENT_BACKEND_TOKEN`.
 
 ### Name the sandbox in the summary
 
