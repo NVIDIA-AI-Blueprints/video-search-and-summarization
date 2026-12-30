@@ -98,6 +98,10 @@ the expected file before deployment.
 
 ### Mode-selected Manage Alerts editors
 
+When `alert-bridge` and `vss-ui` are present, set `NEXT_PUBLIC_ENABLE_ALERTS_TAB=true`
+in `override.env`. The `base`, `lvs` and `search` Foundations hide the tab.
+Verify that `vss-ui` receives `true` in `resolved.yml`.
+
 Materialize both Manage Alerts flags in the build's `override.env` using the
 selected `MODE`, matching `set_alerts_ui_rule_kinds_from_mode` in
 `deploy/docker/scripts/dev-profile.sh`. Compose defaults both flags to `true`

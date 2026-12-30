@@ -255,7 +255,7 @@ This section says only what a *build* changes about them.
 **OpenShell v0.1.6 PATH and detached forward:** Setup step 1 installs
 `openshell` into `$HOME/.local/share/openshell-$OPENSHELL_TAG/bin`, so every
 fresh shell invocation that runs `openshell` must load the endpoint with
-`set -a; . deploy/docker/services/openshell/openshell.env || exit 1; set +a` and prepend
+`set -a; . deploy/docker/services/openshell/openshell.env; set +a` and prepend
 `export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"` first.
 When starting the Web UI forward (`openshell forward start -d "$HG:8642" "$SANDBOX_NAME"`),
 run it **unpiped** (never pipe through `tee`, because `-d` holds stdout open —
@@ -292,44 +292,36 @@ overrides in gitignored `harness.env` or export them after sourcing `openshell.e
 | `SANDBOX_NAME` | The name selected at Q3, default `hermes` | Use the same name for creation, verification, forwarding, rotation and deletion. |
 
 After Setup steps 1–3, confirm that `SANDBOX_NAME` matches the Q3 choice.
-Before `sandbox create`, verify that the name is free and record it.
-If the list is incomplete or the record names a different sandbox, stop.
-Do not overwrite another build's record.
+Before Step 4, record the name as a pending claim. The availability check does
+not reserve the name. Run Step 4 in the same shell so `create_hermes` can
+record the ID in `sandbox.id` after it verifies the unique claim label.
+If either block fails, stop. Never adopt a sandbox by name.
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)" || exit 1
-RECORD="$REPO/_builds/<name>/sandbox"
-: "${SANDBOX_NAME:?use the name selected at Q3}"
-[[ $SANDBOX_NAME =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX_NAME} -le 19 ]] || exit 1
-export OPENSHELL_WORKSPACE=default
-PAGE=$(openshell sandbox list -o json) || exit 1
-jq -es --arg name "$SANDBOX_NAME" '
-  length == 1 and .[0].next_page_token == "" and (.[0].sandboxes | type == "array") and
-  all(.[0].sandboxes[]; .workspace == "default" and (.name | type == "string" and length > 0) and .name != $name)
-' <<<"$PAGE" >/dev/null || exit 1
-if [ -e "$RECORD" ]; then
-  [ "$(cat "$RECORD")" = "$SANDBOX_NAME" ] || exit 1
-else
-  (set -C; printf '%s\n' "$SANDBOX_NAME" > "$RECORD") || exit 1
-fi
+SANDBOX_RECORD="$PWD/_builds/<name>/sandbox"
+[[ ! -e ${SANDBOX_RECORD%/*}/nemoclaw-setup.log && ! -e $SANDBOX_RECORD.id && ! -e $SANDBOX_RECORD.deleting ]] &&
+  bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh free "$SANDBOX_NAME" &&
+  (set -C; printf '%s\n' "$SANDBOX_NAME" > "$SANDBOX_RECORD")
 ```
 
-In each new shell, load the CLI settings above and restore this build's name.
-Do this before verification, forwarding, restart or rotation. Never default a missing record to `hermes`.
+In each new shell, load the CLI settings above and restore this build's identity.
+Run this before verification, forwarding, restart or rotation. Stop on failure.
 
 ```bash
-SANDBOX_NAME=$(cat "_builds/<name>/sandbox") || exit 1
-: "${SANDBOX_NAME:?empty sandbox record}"
-[[ $SANDBOX_NAME =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX_NAME} -le 19 ]] || exit 1
+SANDBOX_RECORD="$PWD/_builds/<name>/sandbox"
+unset OPENSHELL_GATEWAY
 export SANDBOX_NAME OPENSHELL_WORKSPACE=default
+SANDBOX_NAME=$(cat "$SANDBOX_RECORD") &&
+  SANDBOX_ID=$(cat "$SANDBOX_RECORD.id") &&
+  bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh verify "$SANDBOX_NAME" "$SANDBOX_ID"
 ```
 
 Capture the run: `… 2>&1 | tee "$REPO/_builds/<name>/harness-setup.log"`, with
 `set -o pipefail` so the status is the command's and not `tee`'s, and `umask 077`
 because the log echoes the settings. A non-zero exit is a blocker: report it with
-the log path and stop, rather than going on to the UI link. Say that the build
-may hold a live sandbox and name it — the claim is on disk, so
-[Teardown](#teardown) removes it like any other build's.
+the log path and stop, rather than going on to the UI link. If a failure leaves
+only a pending claim, inspect the gateway with the owner. Do not delete a
+sandbox without the ID from this build's successful create response.
 
 ### Harness source ref
 

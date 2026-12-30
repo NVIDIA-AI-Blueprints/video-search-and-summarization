@@ -27,20 +27,22 @@ the OpenShell or NemoClaw sandbox, or (for an older NemoClaw build) a
 `nemoclaw-setup.log` naming the sandbox. Run it first, so the sandbox is not
 left pointed at an origin that has stopped answering.
 
-A build whose harness bring-up **failed** has the file too: the name is recorded
-before the run, because `sandbox create` (or NemoClaw onboarding) is not the
-last step and a later one can still fail over a live sandbox. So run this
-section for a failed build as well; skipping it is how a sandbox gets left
-behind.
+Run this section for failed builds too. For OpenShell, `sandbox` alone is a
+pending claim. Only `sandbox.id` from a successful create confirms ownership.
+If the ID is missing, stop and investigate with the owner. Never recover it
+from the current occupant of that name. OpenShell 0.1.6 deletes by name only.
+Do not let another operator replace that name during teardown.
 
-For **NemoClaw** builds (`$BUILD_DIR/nemoclaw-setup.log` present, or a sandbox
-managed by `nemoclaw`), `nemoclaw destroy` does not stop the detached
+For **NemoClaw** builds, verify the build's `nemoclaw-setup.log` before teardown.
+A matching process name alone does not identify the build. If the log is
+missing, stop and confirm ownership with the operator. `nemoclaw destroy` does not stop the detached
 `dashboard-forward-watchdog.py` and `dashboard-relay.py` helpers the setup
 notebook started. Stop the watchdog **before** destroying the sandbox (so it
 does not keep running `nemoclaw recover`), and stop the relay after (so it
 releases `NEMOCLAW_DASHBOARD_RELAY_PORT`, default `18790`).
 
 ```bash
+(
 REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
 if [ -e "$BUILD_DIR/sandbox" ]; then
@@ -68,8 +70,7 @@ stop_sandbox_process() {  # <script> <label>
   exit 1
 }
 
-if [ -f "$BUILD_DIR/nemoclaw-setup.log" ] \
-    || pgrep -f -- "[d]ashboard-(relay|forward-watchdog)\\.py .*--sandbox ${SANDBOX_RE}( |$)" >/dev/null; then
+if [ -f "$BUILD_DIR/nemoclaw-setup.log" ]; then
   # NemoClaw build: stop watchdog -> destroy sandbox -> stop relay.
   stop_sandbox_process 'dashboard-forward-watchdog\.py' "dashboard-forward watchdog"
   nemoclaw "$SANDBOX" destroy --yes --cleanup-gateway || exit $?
@@ -80,22 +81,18 @@ if [ -f "$BUILD_DIR/nemoclaw-setup.log" ] \
     done
   fi
 else
-  # OpenShell Hermes build: stop optional Web UI forward, then delete sandbox.
-  # Load openshell.env and prepend the versioned OpenShell CLI directory so
-  # teardown works from a fresh shell without hitting NemoClaw's older binary.
-  [[ $SANDBOX =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX} -le 19 ]] || exit 1
-  set -a; . "$REPO/deploy/docker/services/openshell/openshell.env" || exit 1; set +a
-  export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
-  export OPENSHELL_WORKSPACE=default
-  unset OPENSHELL_GATEWAY  # use OPENSHELL_GATEWAY_ENDPOINT from openshell.env
-  openshell forward stop 8642 "$SANDBOX" 2>/dev/null || true
-  openshell sandbox delete "$SANDBOX" || exit $?
-  # An accepted deletion can still be pending. Verify absence in this workspace.
-  PAGE=$(openshell sandbox list -o json) || exit 1
-  jq -es --arg name "$SANDBOX" '
-    length == 1 and .[0].next_page_token == "" and (.[0].sandboxes | type == "array") and
-    all(.[0].sandboxes[]; .workspace == "default" and (.name | type == "string" and length > 0) and .name != $name)
-  ' <<<"$PAGE" >/dev/null || exit 1
+  helper="$REPO/skills/vss-build-vision-ai/scripts/openshell_sandbox.sh"
+  if [[ -f $BUILD_DIR/sandbox.id ]]; then
+    id=$(cat "$BUILD_DIR/sandbox.id") || exit 1
+    bash "$helper" delete "$SANDBOX" "$id" || exit $?
+    mv "$BUILD_DIR/sandbox.id" "$BUILD_DIR/sandbox.deleting" || exit 1
+  fi
+  if [[ ! -f $BUILD_DIR/sandbox.deleting ]]; then
+    echo "No confirmed sandbox ID for $SANDBOX. Do not delete by name." >&2
+    exit 1
+  fi
+  id=$(cat "$BUILD_DIR/sandbox.deleting") || exit 1
+  bash "$helper" wait "$SANDBOX" "$id" || exit $?
 fi
 
 # A harness built from a harness source ref left a detached worktree under the
@@ -103,12 +100,18 @@ fi
 if [ -d "$BUILD_DIR/harness-src" ]; then
   git -C "$REPO" worktree remove --force "$BUILD_DIR/harness-src"
 fi
+)
 ```
 
-OpenShell 0.1.6 returns success if the sandbox is already absent or deletion is pending.
-Stop on any nonzero exit from `delete`. Do not infer absence from an error message.
-If the list still contains the sandbox, wait for cleanup and repeat this block.
-If the list fails or is incomplete, keep the deployment and investigate.
+Stop on any delete error. If cleanup is pending after an accepted delete,
+repeat only this read-only check. A replacement with a different ID belongs
+to another build. If the list fails or is incomplete, keep the deployment.
+
+```bash
+BUILD_DIR="_builds/<name>"
+bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh wait \
+  "$(cat "$BUILD_DIR/sandbox")" "$(cat "$BUILD_DIR/sandbox.deleting")"
+```
 
 The harness image survives.
 
@@ -139,8 +142,8 @@ build with no `sandbox` file, which can still own the gateway another build's
 sandbox runs on.
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)" || exit 1
-bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "${COMPOSE_PROJECT_NAME:-vss}" || exit 1
+REPO="$(git rev-parse --show-toplevel)" &&
+  bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "${COMPOSE_PROJECT_NAME:-vss}"
 ```
 
 Stop on a nonzero exit. Run neither path below. Report any remaining sandboxes.
