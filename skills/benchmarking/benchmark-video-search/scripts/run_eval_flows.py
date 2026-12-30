@@ -1944,7 +1944,7 @@ def main() -> None:
         check_inputs_before_wipe(video_dir, args.data_dir, args.dataset, args.subset)
         flows.check_cleanup_hosts(args.endpoint, vst_url, ingress_url)
         print(f"\nChecking the index before ingest (VST {vst_url}, Elasticsearch via {ingress_url})...")
-        cleared = flows.wipe_index(args.endpoint, vst_url, ingress_url)
+        cleared = flows.wipe_index(vst_url, ingress_url)
 
     upload_stats: dict[str, Any] | None = None
     readiness: dict[str, Any] | None = None

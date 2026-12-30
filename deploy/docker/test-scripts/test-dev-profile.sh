@@ -679,8 +679,9 @@ LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
   up -p search -i 127.0.0.1 -H IGX-THOR --use-remote-llm --llm x --use-remote-vlm --vlm y -d
 
 # --- Search on single-GPU edge hardware ---
-# The VLM is always remote. The stock search profile runs no LLM, so it needs no
-# LLM endpoint; a remote LLM is still accepted when one is named.
+# No local VLM fits, and the stock search profile runs no LLM and no agent, so it
+# needs no model endpoint and returns unverified results. Remote endpoints are
+# still accepted when they are named.
 for _edge_hw in DGX-SPARK AGX-THOR; do
   LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
     run_dry_run_test "${_edge_hw} allows search with remote LLM and remote VLM" \
@@ -688,22 +689,19 @@ for _edge_hw in DGX-SPARK AGX-THOR; do
   VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
     run_dry_run_test "${_edge_hw} search needs no LLM endpoint" \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-vlm --vlm y -d
-  EXPECTED_ERROR="uses a remote VLM: set VLM_ENDPOINT_URL" \
-    run_negative_test "${_edge_hw} search requires VLM_ENDPOINT_URL" 1 \
+  run_dry_run_test "${_edge_hw} search needs no model endpoint" \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" -d
   LLM_ENDPOINT_URL=http://127.0.0.1:8000 \
     run_negative_test "${_edge_hw} search rejects a local VLM" 1 \
     up -p search -i 127.0.0.1 -H "${_edge_hw}" --use-remote-llm --llm x --vlm nvidia/cosmos3-reasoner-fp8 -d
 done
-# These boards drop the RT-VLM proxy and point the agent straight at the endpoint,
-# collapsing every GPU placement onto the board's single device.
+# These boards drop rtvi-vlm and collapse every GPU placement onto the board's
+# single device.
 LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 \
-  run_dry_run_up_and_check_generated_env "generated.env search on AGX-THOR routes the VLM directly on GPU 0" "search" \
+  run_dry_run_up_and_check_generated_env "generated.env search on AGX-THOR places everything on GPU 0" "search" \
   -i 127.0.0.1 -H AGX-THOR --use-remote-llm --llm x --use-remote-vlm --vlm y -d -- \
   "LLM_MODE" "remote" \
   "VLM_MODE" "remote" \
-  "VLM_MODEL_TYPE" "nim" \
-  "VLM_AGENT_MEDIA_MODE" "remote" \
   "LLM_DEVICE_ID" "0" \
   "VLM_DEVICE_ID" "0" \
   "RT_CV_DEVICE_ID" "0" \
@@ -2598,7 +2596,8 @@ LLM_ENDPOINT_URL=http://127.0.0.1:9999 VLM_ENDPOINT_URL=http://127.0.0.1:9998 ru
   "LLM_MODEL_TYPE" "nim" "VLM_MODEL_TYPE" "rtvi" "VLM_PORT" "30082" "RTVI_VLM_MODEL_TO_USE" "openai-compat"
 
 # --- Remote: model name from mock API (Python mock server) ---
-gen_env_mock="$(generated_env_path "base")"
+# LVS is the profile that starts an LLM; the others keep their configured LLM name.
+gen_env_mock="$(generated_env_path "lvs")"
 if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   port_file="$(mktemp)"
   cd "${REPO_ROOT}"
@@ -2628,7 +2627,7 @@ if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
     err_mock="$(mktemp)"
     set +e
     # Both modes must be remote; VLM gets name from API too (same mock server)
-    LLM_ENDPOINT_URL="${mock_base}" VLM_ENDPOINT_URL="${mock_base}" timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d > "${out_mock}" 2> "${err_mock}"
+    LLM_ENDPOINT_URL="${mock_base}" VLM_ENDPOINT_URL="${mock_base}" timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p lvs -i 127.0.0.1 --use-remote-llm --use-remote-vlm -d > "${out_mock}" 2> "${err_mock}"
     mock_exit=$?
     set -e
     kill "${mock_pid}" 2>/dev/null || true

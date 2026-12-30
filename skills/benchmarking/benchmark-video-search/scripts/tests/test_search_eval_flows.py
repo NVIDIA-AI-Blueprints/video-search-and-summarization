@@ -1742,7 +1742,7 @@ def test_wipe_deletes_nothing_when_the_index_is_already_clean(monkeypatch: Any) 
     from flows import cleanup
 
     calls = _wipe_fakes(monkeypatch, [({}, dict(_EMPTY_COUNTS))])
-    out = cleanup.wipe_index("https://h:8000", "https://h:30888", "https://h:7777", sleep=lambda _s: None)
+    out = cleanup.wipe_index("https://h:30888", "https://h:7777", sleep=lambda _s: None)
 
     assert out["clean_before"] is True
     assert calls["cleared"] == 0
@@ -1754,7 +1754,7 @@ def test_wipe_aborts_at_once_on_documents_no_source_owns(monkeypatch: Any) -> No
 
     calls = _wipe_fakes(monkeypatch, [({}, {**_EMPTY_COUNTS, "raw": 40})])
     with pytest.raises(SystemExit, match="no source") as exc:
-        cleanup.wipe_index("https://h:8000", "https://h:30888", "https://h:7777", sleep=lambda _s: None)
+        cleanup.wipe_index("https://h:30888", "https://h:7777", sleep=lambda _s: None)
 
     assert "raw=40" in str(exc.value)
     assert "mdx-raw-2025-01-01" in str(exc.value)
@@ -1770,7 +1770,7 @@ def test_wipe_deletes_sources_and_waits_for_their_webhooks(monkeypatch: Any) -> 
     empty = ({}, dict(_EMPTY_COUNTS))
     late = ({}, {**_EMPTY_COUNTS, "tags": 3})
     calls = _wipe_fakes(monkeypatch, [dirty, draining, empty, late, empty, empty])
-    out = cleanup.wipe_index("https://h:8000", "https://h:30888", "https://h:7777", sleep=lambda _s: None)
+    out = cleanup.wipe_index("https://h:30888", "https://h:7777", sleep=lambda _s: None)
 
     assert calls["cleared"] == 1
     assert calls["reads"] == 6
@@ -1786,7 +1786,7 @@ def test_wipe_names_leftover_documents_when_they_never_drain(monkeypatch: Any) -
     clock = _FakeClock()
     with pytest.raises(SystemExit, match="documents with no source"):
         cleanup.wipe_index(
-            "https://h:8000", "https://h:30888", "https://h:7777",
+            "https://h:30888", "https://h:7777",
             timeout_s=30, poll_s=5, clock=clock, sleep=clock.sleep,
         )
 
@@ -1798,7 +1798,7 @@ def test_wipe_aborts_when_sources_keep_registering(monkeypatch: Any) -> None:
     clock = _FakeClock()
     with pytest.raises(SystemExit, match="still registered"):
         cleanup.wipe_index(
-            "https://h:8000", "https://h:30888", "https://h:7777",
+            "https://h:30888", "https://h:7777",
             timeout_s=30, poll_s=5, clock=clock, sleep=clock.sleep,
         )
 
@@ -1811,38 +1811,86 @@ def test_wipe_aborts_when_a_source_will_not_delete(monkeypatch: Any) -> None:
         cleanup, "clear_all_videos", lambda *_a: {"found": 4, "deleted": 3, "failed": ["x"], "names": []}
     )
     with pytest.raises(SystemExit, match="could not be deleted"):
-        cleanup.wipe_index("https://h:8000", "https://h:30888", "https://h:7777", sleep=lambda _s: None)
+        cleanup.wipe_index("https://h:30888", "https://h:7777", sleep=lambda _s: None)
 
 
-def test_the_wipe_deletes_uploaded_files_and_never_an_rtsp_camera(monkeypatch: Any) -> None:
+def test_the_wipe_deletes_uploaded_files_through_vst_and_never_an_rtsp_camera(monkeypatch: Any) -> None:
     """Deleting a camera also deletes its VST storage, and this eval never reads its indexes."""
     from flows import cleanup
 
-    monkeypatch.setattr(cleanup, "list_sensor_sources", lambda _u: {
+    listed = {
         "f1": {"name": "1219", "url": "/storage/1219.mp4"},
         "c1": {"name": "dock_cam", "url": "rtsp://cam/dock"},
         "f2": {"name": "video_00570.mp4", "url": ""},
-    })
-    deleted: list[str] = []
+    }
+    timelines = {
+        "f1": [
+            {"startTime": "2025-01-01T00:00:10.000Z", "endTime": "2025-01-01T00:00:20.000Z"},
+            {"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T00:00:05.000Z"},
+        ],
+        "c1": [{"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T01:00:00.000Z"}],
+    }
+    monkeypatch.setattr(cleanup, "list_sensor_sources", lambda _u: dict(listed))
+    calls: list[tuple[str, dict[str, str] | None]] = []
 
-    class _Ok:
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, body: Any = None) -> None:
+            self._body = body
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> Any:
+            return self._body
+
+    def _get(url: str, **_k: Any) -> _Resp:
+        assert url == "https://h:30888/vst/api/v1/storage/timelines"
+        return _Resp(timelines)
+
+    def _delete(url: str, params: dict[str, str] | None = None, **_k: Any) -> _Resp:
+        calls.append((url, params))
+        stream_id = url.rsplit("/", 1)[-1]
+        listed.pop(stream_id, None)  # the storage delete also deregisters a file
+        return _Resp()
+
+    monkeypatch.setattr(cleanup.requests, "get", _get)
+    monkeypatch.setattr(cleanup.requests, "delete", _delete)
+    out = cleanup.clear_all_videos("https://h:30888")
+
+    assert calls == [
+        (
+            "https://h:30888/vst/api/v1/storage/file/f1",
+            {"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T00:00:20.000Z"},
+        ),
+        ("https://h:30888/vst/api/v1/sensor/f2", None),
+    ]
+    assert out["deleted"] == 2 and out["failed"] == []
+    assert out["kept_rtsp"] == ["dock_cam"]
+    assert "c1" in listed
+
+
+def test_the_wipe_refuses_a_file_whose_timeline_it_cannot_read(monkeypatch: Any) -> None:
+    """A null timeline is not "nothing recorded"; deleting only the sensor would leave the file."""
+    from flows import cleanup
+
+    monkeypatch.setattr(cleanup, "list_sensor_sources", lambda _u: {"f1": {"name": "1219", "url": ""}})
+
+    class _Resp:
         status_code = 200
 
         def raise_for_status(self) -> None:
             return None
 
-    def _delete(url: str, **_k: Any) -> _Ok:
-        deleted.append(url.rsplit("/", 1)[-1])
-        return _Ok()
+        def json(self) -> Any:
+            return {"f1": None}
 
-    monkeypatch.setattr(cleanup.requests, "delete", _delete)
-    out = cleanup.clear_all_videos("https://h:8000", "https://h:30888")
+    monkeypatch.setattr(cleanup.requests, "get", lambda *_a, **_k: _Resp())
+    monkeypatch.setattr(cleanup.requests, "delete", lambda *_a, **_k: pytest.fail("must not delete"))
+    out = cleanup.clear_all_videos("https://h:30888")
 
-    assert sorted(deleted) == ["f1", "f2"]
-    assert out["deleted"] == 2
-    assert out["kept_rtsp"] == ["dock_cam"]
-    files, rtsp = cleanup.file_sources("https://h:30888")
-    assert set(files) == {"f1", "f2"} and rtsp == ["dock_cam"]
+    assert out["deleted"] == 0 and out["failed"] == ["1219"]
 
 
 def test_wipe_refuses_endpoints_on_different_hosts() -> None:

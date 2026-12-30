@@ -36,7 +36,7 @@ Searches go through `vss`. To know when ingestion is done and when a wipe has
 finished, the runner also reads Elasticsearch and RT-CV's stream list directly,
 read-only, through the deployment's `:7777` ingress (derived from
 `--endpoint`). It never writes to either. It changes deployment state only
-through the agent API: it deletes file sources and uploads videos.
+through VST: it deletes file sources and uploads videos.
 
 ## When not to use this skill
 
@@ -85,8 +85,8 @@ Five defaults, each load-bearing:
   runs. For what is checked and the aborts, see "Before ingest: the wipe" in
   `references/troubleshooting.md`.
 
-  > **WARNING:** The wipe is irreversible. Deleting a source through the agent
-  > also deletes its VST storage, including other users' uploaded files on a
+  > **WARNING:** The wipe is irreversible. Deleting a source deletes its VST
+  > storage, including other users' uploaded files on a
   > shared deployment. There is no prompt. Confirm the target host with the
   > user before a run that is not `--skip-ingest`. The runner aborts if
   > `--vst-url`, `--ingress-url` and `--endpoint` are on different hosts; that
@@ -163,8 +163,9 @@ Five defaults, each load-bearing:
   notification config and that `RTVI_EMBED_MODEL` matches the webhook's model
   string — RT-Embed answers a mismatch with HTTP 200 and `inference: false`.
   The Docker and Helm search profiles enable webhooks; generic VIOS chart
-  defaults may not. If the deployed webhooks are disabled, use
-  `--ingest-flow agent-3step`. For a profile without RT-VLM or RT-CV, narrow
+  defaults may not. If the deployed webhooks are disabled, enable them: the
+  stock Search profile ships no agent, so `--ingest-flow agent-3step` does not
+  apply to it. For a profile without RT-VLM or RT-CV, narrow
   `--ingest-require`. Never pass `--skip-index-probe` or `--legacy-index-probe`
   on a run whose numbers you intend to quote.
 - **Concurrency stays at 1** (the script's default). Concurrent queries contend
@@ -250,8 +251,8 @@ empty, go to Step 4.
 The default `vst-direct` flow uploads to VIOS and lets its webhooks trigger
 perception. It does not call the agent's `/complete` endpoint or receive a
 `chunks_processed` count. The runner waits for VST registration, then waits on
-the ingest gate until every index is complete. Use `--ingest-flow agent-3step` only when the
-deployment cannot run the webhook flow; see `references/troubleshooting.md`.
+the ingest gate until every index is complete. The stock Search profile ships
+no agent, so `vst-direct` is its only ingest flow.
 
 ```bash
 uv run --with requests python3 scripts/run_eval_flows.py --endpoint http://HOST:8000 \
@@ -268,8 +269,6 @@ Expect this to be slow while the webhook pipeline indexes the videos:
 - Documents that reappear under a name about to be uploaded abort the run
   before upload (`stale documents for X`): something wrote them after the
   wipe, and they would satisfy the gate instantly.
-- If webhooks are disabled, select `--ingest-flow agent-3step` explicitly. That
-  flow calls `/complete`, which can return a transient 502 and is retried.
 
 Then re-run Step 3. Indices are lazy; they appear after webhook processing,
 not immediately after upload. See `references/flags.md` for ingest options.

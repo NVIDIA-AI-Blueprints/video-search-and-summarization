@@ -50,7 +50,7 @@ can be returned by search and score as false positives. The run warns about
 them and records them in `flow.reused_index.other_sources`.
 
 > **WARNING:** The wipe is irreversible and has no prompt. Deleting a source
-> through the agent also deletes its VST storage, including other users'
+> deletes its VST storage, including other users'
 > uploaded files on a shared deployment. Confirm the target host before any
 > run without `--skip-ingest`, and preserve anything needed first.
 

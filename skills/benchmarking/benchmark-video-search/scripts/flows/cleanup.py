@@ -18,15 +18,16 @@
 A default run deletes every uploaded **file** source on the deployment, then
 waits until the searched indexes are empty, so the fresh ingest is the only
 thing search can return. RTSP cameras are never deleted. ``--skip-ingest`` is
-the only way to run without it. Deletion is irreversible: the agent removes the
-source's VST storage along with it.
+the only way to run without it. Deletion goes to VST, the video storage
+service, and is irreversible: it removes the source's stored file.
 """
 
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -49,8 +50,8 @@ def file_sources(vst_url: str) -> tuple[dict[str, str], list[str]]:
     """``({stream_id: name}`` for every uploaded file source``, [rtsp names])``.
 
     Only file sources are this eval's to delete. An RTSP camera indexes into
-    dated indexes a ``video_file`` search never reads, and deleting one
-    through the agent also deletes its VST storage.
+    dated indexes a ``video_file`` search never reads, and deleting one also
+    deletes its VST storage.
     """
     try:
         sources = list_sensor_sources(vst_url)
@@ -61,11 +62,63 @@ def file_sources(vst_url: str) -> tuple[dict[str, str], list[str]]:
     return files, rtsp
 
 
-def clear_all_videos(agent_endpoint: str, vst_url: str) -> dict[str, Any]:
+def _recorded_span(vst_url: str, stream_id: str) -> tuple[str, str] | None:
+    """The first start and last end across a file's recorded segments, or None.
+
+    A stream that VST lists with no usable segment raises: concluding
+    "nothing to reclaim" from an unreadable timeline would leave the file.
+    """
+    resp = requests.get(f"{vst_url.rstrip('/')}/vst/api/v1/storage/timelines", timeout=60)
+    resp.raise_for_status()
+    timelines = resp.json()
+    if not isinstance(timelines, dict):
+        raise ValueError(f"unexpected timelines response: {type(timelines).__name__}")
+    segments = timelines.get(stream_id)
+    if stream_id not in timelines or segments == []:
+        return None
+    if not isinstance(segments, list) or not all(
+        isinstance(seg, dict) and seg.get("startTime") and seg.get("endTime") for seg in segments
+    ):
+        raise ValueError(f"VST lists {stream_id} without a usable recorded segment")
+
+    def _parsed(value: str) -> datetime:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    start = min((seg["startTime"] for seg in segments), key=_parsed)
+    end = max((seg["endTime"] for seg in segments), key=_parsed)
+    return start, end
+
+
+def delete_file_source(vst_url: str, stream_id: str) -> int:
+    """Delete one uploaded file through VST, as ``vss vios delete --type video`` does.
+
+    The storage delete over the recorded span removes the file and its sensor.
+    A sensor VST still lists afterwards (no timeline yet) is deleted directly.
+    Returns the last HTTP status.
+    """
+    base = vst_url.rstrip("/")
+    status = 0
+    span = _recorded_span(vst_url, stream_id)
+    if span is not None:
+        resp = requests.delete(
+            f"{base}/vst/api/v1/storage/file/{quote(stream_id, safe='')}",
+            params={"startTime": span[0], "endTime": span[1]},
+            timeout=60,
+        )
+        resp.raise_for_status()
+        status = resp.status_code
+    if stream_id in list_sensor_sources(vst_url):
+        resp = requests.delete(f"{base}/vst/api/v1/sensor/{quote(stream_id, safe='')}", timeout=60)
+        resp.raise_for_status()
+        status = resp.status_code
+    return status
+
+
+def clear_all_videos(vst_url: str) -> dict[str, Any]:
     """Delete every uploaded video file registered on the deployment; RTSP cameras stay.
 
-    Lists and deletes against the SAME resolved origins the rest of the run
-    uses, so ``--vst-url`` cannot list one host and delete from another.
+    Lists and deletes against the SAME resolved VST origin the rest of the run
+    uses, so the wipe cannot list one host and delete from another.
     Prints the full inventory first, so the log shows what the wipe removed.
     """
     streams, rtsp = file_sources(vst_url)
@@ -76,17 +129,16 @@ def clear_all_videos(agent_endpoint: str, vst_url: str) -> dict[str, Any]:
         print("  No videos found to delete.")
         return {"found": 0, "deleted": 0, "names": [], "kept_rtsp": rtsp}
 
-    print(f"  Deleting {len(streams)} video(s) from {agent_endpoint}:")
+    print(f"  Deleting {len(streams)} video(s) from {vst_url}:")
     for stream_id, name in streams.items():
         print(f"    - {name}  ({stream_id})")
 
     deleted, failed = 0, []
     for stream_id, name in streams.items():
         try:
-            resp = requests.delete(f"{agent_endpoint.rstrip('/')}/api/v1/videos/{stream_id}", timeout=60)
-            resp.raise_for_status()
+            status = delete_file_source(vst_url, stream_id)
             deleted += 1
-            print(f"    deleted {name} -> {resp.status_code}")
+            print(f"    deleted {name} -> {status}")
         except Exception as e:  # noqa: BLE001
             failed.append(name)
             print(f"    FAILED {name}: {e}")
@@ -104,25 +156,25 @@ def _host(url: str) -> str | None:
     return "localhost" if host in LOOPBACK_HOSTS else host
 
 
-def check_cleanup_hosts(agent_endpoint: str, vst_url: str, ingress_url: str) -> None:
-    """Abort unless VST, the ingress and the agent are on one host.
+def check_cleanup_hosts(endpoint: str, vst_url: str, ingress_url: str) -> None:
+    """Abort unless VST, the ingress and ``--endpoint`` are on one host.
 
-    Sources are listed from VST and deleted through the agent, and the ingress
-    confirms their documents are gone. On two hosts, what was read from one
+    Sources are listed from and deleted through VST, and the ingress confirms
+    their documents are gone. On two hosts, what was read from one
     stack would be deleted from, or checked against, another. Two URLs on one
     host are not proven to be one deployment; this catches only a host mismatch.
     An endpoint with no hostname aborts: two host-less URLs would compare equal.
     """
-    host = _host(agent_endpoint)
+    host = _host(endpoint)
     if not host:
         raise SystemExit(
-            f"ABORTED: --endpoint ({agent_endpoint}) has no hostname, so the wipe cannot check that "
+            f"ABORTED: --endpoint ({endpoint}) has no hostname, so the wipe cannot check that "
             "--vst-url and --ingress-url are on its host. Pass --endpoint as http(s)://HOST:PORT."
         )
     for flag, url in (("--vst-url", vst_url), ("--ingress-url", ingress_url)):
         if _host(url) != host:
             raise SystemExit(
-                f"ABORTED: {flag} ({url}) and --endpoint ({agent_endpoint}) are on different hosts, "
+                f"ABORTED: {flag} ({url}) and --endpoint ({endpoint}) are on different hosts, "
                 "so the wipe could delete from the wrong deployment. Pass a "
                 f"{flag} on the endpoint's host."
             )
@@ -142,7 +194,6 @@ def _index_state(vst_url: str, ingress_url: str) -> tuple[dict[str, str], dict[s
 
 
 def wipe_index(
-    agent_endpoint: str,
     vst_url: str,
     ingress_url: str,
     timeout_s: float = WIPE_TIMEOUT_S,
@@ -172,7 +223,7 @@ def wipe_index(
         raise SystemExit(_orphans_message(counts, "no VST file source owns them"))
 
     print(f"  Not clean: {len(sources)} file source(s); documents {detail}. Deleting every file source.")
-    cleared = clear_all_videos(agent_endpoint, vst_url)
+    cleared = clear_all_videos(vst_url)
     if cleared.get("failed"):
         raise SystemExit(
             f"ABORTED: {len(cleared['failed'])} source(s) could not be deleted: {cleared['failed'][:10]}\n"

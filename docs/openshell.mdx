@@ -248,6 +248,8 @@ services:
       NEXT_PUBLIC_ENABLE_CHAT_TAB: "true"
 ```
 
+On a Search build, also add `NEXT_PUBLIC_ENABLE_SEARCH_TAB: "true"` to the environment block. The build's `resolved.yml` sets it to `false` when the build has no harness, and Compose keeps that value unless the override replaces it. Leave it out on other profiles, so their own Search tab setting stays in effect.
+
 ```bash
 cd _builds/<build>
 docker compose -p "$(docker inspect vss-agent-ui \
@@ -255,7 +257,7 @@ docker compose -p "$(docker inspect vss-agent-ui \
   -f resolved.yml -f ui-hermes.override.yml up -d --no-deps vss-ui
 ```
 
-Before starting a new build, add `VSS_AGENT_ADAPTER_ENABLED=true`, `VSS_AGENT_BACKEND_PROTOCOL=responses`, `VSS_AGENT_BACKEND_URL=http://host.docker.internal:8642`, `VSS_AGENT_BACKEND_MODEL=hermes-agent`, `VSS_AGENT_BACKEND_TOKEN=<API_SERVER_KEY>`, `NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR=true`, and `NEXT_PUBLIC_ENABLE_CHAT_TAB=true` to `_builds/<build>/override.env` instead.
+Before starting a new build, add `VSS_AGENT_ADAPTER_ENABLED=true`, `VSS_AGENT_BACKEND_PROTOCOL=responses`, `VSS_AGENT_BACKEND_URL=http://host.docker.internal:8642`, `VSS_AGENT_BACKEND_MODEL=hermes-agent`, `VSS_AGENT_BACKEND_TOKEN=<API_SERVER_KEY>`, `NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR=true`, and `NEXT_PUBLIC_ENABLE_CHAT_TAB=true` to `_builds/<build>/override.env` instead. On a Search build, also set `NEXT_PUBLIC_ENABLE_SEARCH_TAB=true`, replacing any `false` value the file already has.
 
 Verify the Web UI path through the deployment's HAProxy ingress (on `responses`, `/api/agent/connection` reports `{"state":"connected"}` even with a dead forward or wrong token, so run a real turn and stream its events):
 

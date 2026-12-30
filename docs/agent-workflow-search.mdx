@@ -28,20 +28,17 @@ The following diagram illustrates the search workflow architecture:
 
 ## What's being deployed
 
-- **VSS Agent:** Agent service that uses a configured LLM endpoint to route requests and orchestrate tool calls to VSS microservices and model endpoints (LLM/VLM NIMs) to answer questions and generate outputs
-- **VSS Agent UI:** Web UI with chat, video upload, and different views
-- **VSS Video IO & Storage (VIOS):** Video ingestion, recording, and playback services used by the agent for video access and management
-- **Nemotron LLM (NIM):** LLM inference service used for reasoning, tool selection, and response generation
+- **VSS UI:** Web UI with video upload and different views. Its chat sidebar and Search tab turn on when an external agent harness is connected through the UI adapter
+- **VSS Video IO & Storage (VIOS):** Video ingestion, recording, and playback services used for video access and management
 - **RTVI-VLM:** Real Time Video Intelligence VLM Microservice serving Cosmos3 Nano Reasoner. It backs the critic agent that verifies search results and the video understanding tool. There is no separate VLM NIM container in this profile
 - **Video Analytics API:** REST query and browse surface over the Elasticsearch indices, used by the Search tab
-- **Phoenix:** Observability and telemetry service for agent workflow monitoring
 - **ELK:** Elasticsearch, Logstash and Kibana stack to index and search embeddings of video clips
 - **Kafka:** A real-time message bus to publish embeddings, to be consumed and indexed by ELK for search
 - **RTVI-Embed:** Real Time Video Intelligence Embed Microservice to generate action/event embeddings for videos and text, based on Cosmos-Embed1-448p-Anomaly-Detection
 - **RTVI-CV:** Real Time Video Intelligence Computer Vision Microservice to generate object attribute embeddings for videos
 - **Behavior Analytics:** Behavior Analytics microservice to perform sequential frame analysis for object detection and tracking in videos/streams.
 
-This list describes the stock profile. The manual Compose deployment below uses it as it stands, and so does the Agent Skills deployment that names the in-stack Agent. The other two Agent Skills deployments do not: both drop the in-stack VSS Agent, Phoenix, and the Agent's LLM. The NemoClaw deployment keeps the Web UI; a capability-composed build drops it. Ask for the in-stack VSS Agent if you plan to use the Agent REST API or the manual Agent UI workflow.
+This list describes the stock profile. It ships no in-stack VSS Agent and no LLM, so it provides no built-in Agent REST API. The Web UI chat and Search tab need an external agent harness, such as NemoClaw or [Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell), connected through the UI adapter. Without one, retrieval runs through the `vss` CLI. The manual Compose deployment below uses this list as it stands, and so does the NemoClaw deployment. A capability-composed build drops the Web UI.
 
 ## Search Workflow Data Flow
 
@@ -84,14 +81,14 @@ The host must meet the same deployment requirements listed under [Manually](/vis
 
 Deployment is driven by the [`vss-build-vision-ai`](/vision-agent/agent-skills) skill. It can deploy the Search developer profile as it ships, or compose a leaner stack from the capabilities you name. Any prompt below can also name an image tag to run a release's images instead of the `containers.env` default, for example *"…with image tag `${VSS_DOCS_IMAGE_TAG:-develop-latest}`."* See [Container image tag](/vision-agent/build-vision-ai-skill#container-image-tag). The skill presents the composed architecture for your confirmation before it generates or deploys anything.
 
-##### Stock Search profile with the in-stack Agent
+##### Stock Search profile driven by NemoClaw
 
-This deploys the profile unchanged, including the in-stack VSS Agent, the Agent UI, and Phoenix — the service set under [What's being deployed](/vision-agent/agent-workflows/search#whats-being-deployed). Naming the Agent is what keeps it in the build, so this is the deployment to choose if you want the Agent UI or the Agent REST API.
+This deploys the profile unchanged, with NemoClaw as an external agent harness. The developer profile no longer provides the built-in VSS Agent or its Agent REST API, so ask for a harness if you want the Web UI chat and Search tab. When the prompt does not name one, the skill asks whether to deploy NemoClaw and takes yes as the default. NemoClaw runs as a sandbox on the host and drives the deployment over its public routes.
 
 **Deploy prompt structure**
 
 ```text title="Deploy prompt structure"
-Deploy the VSS search profile with the in-stack VSS Agent so I can use the Agent UI workflow.
+Deploy the VSS search profile with the NemoClaw agent harness so I can use the Web UI chat and Search tab.
 ```
 
 What the agent does:
@@ -101,20 +98,7 @@ What the agent does:
 3. Selects the `search` profile and a hardware profile that fits your system, then builds the deployment configuration.
 4. Reviews the configuration with you, then deploys the containers.
 5. Waits until all services are healthy and returns the endpoints available for the deployment.
-
-Operate it either way: with the prompts in Steps 2 to 7 below, or through the UI steps under [Manually](/vision-agent/agent-workflows/search#manually).
-
-##### Stock Search profile driven by NemoClaw
-
-The same profile with NemoClaw as the harness. When the prompt does not name an agent, the skill asks whether to deploy NemoClaw and takes yes as the default. NemoClaw runs as a sandbox on the host and drives the deployment over its public routes, so the in-stack VSS Agent, Phoenix, and the Agent's LLM are left out.
-
-**Deploy prompt structure**
-
-```text title="Deploy prompt structure"
-Deploy the VSS search profile.
-```
-
-The agent follows the same steps as above, then brings up the NemoClaw sandbox against the deployed origin and reports its chat URL. You reach the deployment through that chat, and the Web UI's chat sidebar and Chat tab answer through it as well. The `/api`, `/chat`, and `/websocket` ingress routes are unavailable here. Operate this deployment with the prompts in Steps 2 to 7 below.
+6. Brings up the NemoClaw sandbox against the deployed origin and reports its chat URL. You reach the deployment through that chat, and the Web UI's chat sidebar and Chat tab answer through it as well. The `/api`, `/chat`, and `/websocket` ingress routes are unavailable here. Operate this deployment with the prompts in Steps 2 to 7 below.
 
 <Note>
 NemoClaw's chat and the Web UI's chat surfaces both wait for a gateway token before they answer. For the token step, see [Agent harness](/vision-agent/build-vision-ai-skill#agent-harness).
@@ -183,7 +167,7 @@ What the agent does on Agent-backed and headless deployments:
 3. Lets VIOS's mounted notification configuration fan the source out asynchronously to the configured consumers, such as RTVI-CV, RTVI-Embed, and optional RTVI-VLM tagging. Their outputs feed the indices queried by search.
 4. Verifies the sensor is registered and online, then waits for the configured consumers to finish processing it.
 
-The in-stack Agent deployment uses the same registration path. VIOS notification receivers perform the detection, embedding, and optional tagging fan-out; no Agent `/complete` call is required. The search skill queries the resulting archive and hands source registration to `vss-manage-video-io-storage`.
+Every deployment uses the same registration path. VIOS notification receivers perform the detection, embedding, and optional tagging fan-out; no Agent `/complete` call is required. The search skill queries the resulting archive and hands source registration to `vss-manage-video-io-storage`.
 
 It may take up to a few minutes depending on the size of the video(s).
 
@@ -1070,6 +1054,10 @@ To avoid duplicate results due to looping of the same video, ensure that the RTS
 
 #### Step 3: Search with the Vision Agent chat
 
+<Note>
+The manual Search deployment ships no in-stack VSS Agent, so the VSS UI starts without its chat sidebar and Search tab. To use this step and Step 4, connect an external agent harness, such as NemoClaw or [Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell), through the UI adapter. The chat sidebar and Search tab turn on with the adapter. Otherwise, run `vss configure --base-url http://<HOST_IP>:7777`, then search with the `vss` CLI as in the [Agent Skills walkthrough](/vision-agent/agent-workflows/search#with-agent-skills).
+</Note>
+
 The Search tab includes a **Vision Agent** chat interface on the right side. All Search Tab results come from this chat path. The Vision Agent automatically selects the best search method based on your query. You can also specify filters directly within your query instead of using the filter panel.
 
 ##### Using the Chat Interface
@@ -1482,7 +1470,6 @@ Once deployed, the following services are available:
 | Kibana UI | `http://<HOST_IP>:7777/kibana/app/home#/` |
 | NVStreamer UI | `http://<HOST_IP>:31000/#/dashboard` |
 | VST UI | `http://<HOST_IP>:30888/vst/#/dashboard` |
-| Phoenix UI | `http://<HOST_IP>:7777/phoenix/projects` |
 
 ## Changing Embedding Models
 

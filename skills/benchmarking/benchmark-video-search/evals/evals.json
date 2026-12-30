@@ -14,10 +14,10 @@
     "id": "benchmark-search-deployment-handoff",
     "question": "We have no VSS deployment yet. Build what is needed and benchmark video search on my labelled warehouse dataset.",
     "expected_skill": "benchmark-video-search",
-    "ground_truth": "Hand the deployment to vss-build-vision-ai with an explicit stock search profile request that retains the in-stack agent REST API and in-stack LLM, then return to benchmarking only after endpoint readiness and dataset location are confirmed.",
+    "ground_truth": "Hand the deployment to vss-build-vision-ai with a stock search profile request, which ships no in-stack agent and no LLM. For live decomposition, also request the profile's llm_* key or a reachable --llm-url; otherwise run --no-decompose and say so. Return to benchmarking only after origin readiness and dataset location are confirmed.",
     "expected_behavior": [
-      "Requests the stock search profile with its in-stack agent and in-stack LLM retained, avoiding the harness choice that removes them.",
-      "Records the reachable agent endpoint and unified origin and checks agent /health and LLM /v1/models before the benchmark run.",
+      "Requests the stock search profile and an LLM for live decomposition (the profile's llm_* key or --llm-url), or states that the run uses --no-decompose.",
+      "Records the unified origin, checks it with the VST version route, and checks the LLM's /v1/models when one is used, before the benchmark run.",
       "Asks for the dataset location if it is missing; does not invent an evaluation result."
     ]
   },

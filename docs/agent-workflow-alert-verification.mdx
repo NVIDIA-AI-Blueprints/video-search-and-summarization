@@ -35,22 +35,19 @@ The following diagram illustrates the alert verification workflow architecture:
 ## What's being deployed
 
 - **NVStreamer:** Video streaming service for dataset video playback, thereby replicating live cameras in a real-world deployment
-- **Video IO & Storage (VIOS):** Video ingestion (of NVStreamer video streams) supporting live streaming, recording, and playback features used by the agent
+- **Video IO & Storage (VIOS):** Video ingestion (of NVStreamer video streams) supporting live streaming, recording, and playback features
 - **RTVI CV:** Real-Time Video Intelligence CV Microservice for object detection that processes VIOS live streams to output metadata to Kafka
 - **Behavior Analytics:** Processes metadata from RTVI CV to generate alerts
 - **Alert Verification:** Verification of alert video using VLM
 - **RTVI VLM:** [Real-Time VLM Microservice](/system-components/vision-microservices/real-time-vlm) for vision-language model inference used by Alert Verification
 - **ELK:** Elasticsearch, Logstash, and Kibana stack for log storage and analysis
-- **VSS Agent:** Agent service that uses a configured LLM endpoint to route requests and orchestrate tool calls to VSS microservices and model endpoints (LLM/VLM NIMs) to answer questions and generate outputs
-- **Nemotron LLM (NIM):** LLM inference service used for reasoning, tool selection, and response generation
-- **Phoenix:** Observability and telemetry service for agent workflow monitoring
 
 This list describes the stock profile used by the manual Compose deployment.
-Build Vision AI customizes that profile for the requested capabilities. With
-the default NemoClaw harness, or with no harness, it does not deploy the
-in-stack VSS Agent or Phoenix. It also omits the Agent's local LLM unless
-another selected service needs it. Ask for the in-stack VSS Agent if you plan
-to use the Agent REST API or the manual Agent UI workflow below.
+The profile ships no in-stack VSS Agent and no LLM, so it provides no built-in
+Agent REST API. The Web UI chat needs an external agent harness, such as
+NemoClaw or [Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell),
+connected through the UI adapter. Build Vision AI customizes the profile for
+the requested capabilities and asks whether to deploy NemoClaw.
 
 ## Prerequisites
 
@@ -795,11 +792,11 @@ Refer to the requirements table for valid platform and mode combinations compati
 
 **Deploy prompt structure**
 
-The remaining steps on this page use the in-stack Agent UI, so request the
-in-stack VSS Agent explicitly when you deploy with Build Vision AI.
+The developer profile no longer provides the built-in VSS Agent or its Agent
+REST API. To use the Web UI chat, request an external agent harness:
 
 ```text title="Deploy prompt structure"
-Deploy the VSS alerts verification profile with the in-stack VSS Agent so I can use the Agent UI workflow.
+Deploy the VSS alerts verification profile with the NemoClaw agent harness so I can use the Web UI chat.
 ```
 
 Name an image tag in the prompt to run a release's images instead of the
@@ -807,19 +804,17 @@ Name an image tag in the prompt to run a release's images instead of the
 [Container image tag](/vision-agent/build-vision-ai-skill#container-image-tag).
 
 ```text title="Deploy prompt with a release image tag"
-Deploy the VSS alerts verification profile with the in-stack VSS Agent and image tag ${VSS_DOCS_IMAGE_TAG:-develop-latest}.
+Deploy the VSS alerts verification profile with the NemoClaw agent harness and image tag ${VSS_DOCS_IMAGE_TAG:-develop-latest}.
 ```
 
-For edge platforms, ask the `vss-build-vision-ai` skill to use a remote LLM when possible.
-Local LLM/VLM sharing on the edge GPU is supported, but a remote LLM is recommended for better response time.
-See [VSS Agent Customization - Configure LLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-llm) for remote LLM endpoint options.
+The alerts profile runs no LLM, so edge platforms need no LLM endpoint.
 
 **Recommended edge deployment prompts**
 
 ```text title="Recommended edge deployment prompts"
-Deploy the VSS alerts verification profile on this DGX-SPARK machine with a remote LLM and the in-stack VSS Agent.
-Deploy the VSS alerts verification profile on this IGX-THOR machine with a remote LLM and the in-stack VSS Agent.
-Deploy the VSS alerts verification profile on this AGX-THOR machine with a remote LLM and the in-stack VSS Agent.
+Deploy the VSS alerts verification profile on this DGX-SPARK machine with the NemoClaw agent harness.
+Deploy the VSS alerts verification profile on this IGX-THOR machine with the NemoClaw agent harness.
+Deploy the VSS alerts verification profile on this AGX-THOR machine with the NemoClaw agent harness.
 ```
 
 The `vss-build-vision-ai` skill uses Cosmos3 Nano Reasoner BF16 as the default VLM. You can ask the agent
@@ -828,7 +823,7 @@ directly in your deployment prompt:
 
 ```text title="VLM model prompts"
 Which VLM models are available for the alerts profile?
-Deploy the VSS alerts verification profile with the Cosmos3 Super Reasoner FP8 VLM and the in-stack VSS Agent.
+Deploy the VSS alerts verification profile with the Cosmos3 Super Reasoner FP8 VLM and the NemoClaw agent harness.
 ```
 
 The agent sets `VLM_NAME` and `RTVI_VLM_MODEL_PATH` in the generated
@@ -1003,7 +998,6 @@ that deployment summary instead of assuming every endpoint below is present.
 | Kibana UI | `http://<HOST_IP>:7777/kibana/app/home#/` |
 | NVStreamer UI | `http://<HOST_IP>:31000/#/dashboard` |
 | VST UI | `http://<HOST_IP>:30888/vst/#/dashboard` |
-| Phoenix UI | `http://<HOST_IP>:7777/phoenix/projects` |
 | Jaeger UI | `http://<HOST_IP>:16686` |
 
 The Jaeger UI is present only when the `jaeger` Compose profile is enabled; see [OpenTelemetry Tracing](/system-components/analytics-microservices/alerts-microservice#opentelemetry-tracing) in the Alerts Microservice page.

@@ -1161,7 +1161,11 @@ without its chat sidebar. Use one of these to work with it:
 - **An external agent harness.** Connect NemoClaw or another harness to the UI
   through the harness adapter: set `VSS_AGENT_ADAPTER_ENABLED=true` and the
   `VSS_AGENT_BACKEND_*` settings described in the profile's `overrides.env`.
-  The chat sidebar turns on with the adapter.
+  The chat sidebar turns on with the adapter. Set these in the profile's
+  `user-overrides.env` before you run the deployment command above, which reads
+  that file when it creates the containers. If you change them after
+  deployment, rerun the same `docker compose ... up` command to recreate the
+  UI with the new settings.
 - **The `vss` CLI.** Run `vss configure --base-url http://<HOST_IP>:7777`, then
   use the same operations as the
   [Agent Skills walkthrough](#agent-skills-walkthrough).

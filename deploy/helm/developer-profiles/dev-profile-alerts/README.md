@@ -44,7 +44,7 @@ real-time shows **Real-time Alerts** only. Set both `vss-agent-ui.alertsRealtime
 
 ## GPU requirements
 
-With default **`values.yaml`** and the mode values files, the stack requests **4 GPUs** for verification and **3 GPUs** for real-time (`nvidia.com/gpu: 1` each). These counts include the local Nemotron NIM, which is now off by default (**`nims.nemotron35.enabled: false`**); **RTVI-VLM** loads its own VLM checkpoint by default, so the Cosmos NIM is not listed unless you explicitly enable a shared VLM NIM. With default **`global.useReleaseNamePrefix: false`**, the **`vss-rtvi-vlm`** Deployment pod gets the workload name plus a replica hash. **`profileMode: alerts`** renders **`vss-rtvi-cv`** as a StatefulSet, so that pod is **`vss-rtvi-cv-0`**. The **`vss-vios-streamprocessing`** StatefulSet pod likewise uses a numeric ordinal (`-0`). The tables below list the **workload** names you will see in `kubectl get pods`. One exception: this profile's **Ingress** is always named **`<RELEASE_NAME>-vss-ingress`** regardless of **`useReleaseNamePrefix`** (see [VSS Ingress](#vss-ingress-vssingress)).
+With default **`values.yaml`** and the mode values files, the stack requests **3 GPUs** for verification and **2 GPUs** for real-time (`nvidia.com/gpu: 1` each). The local Nemotron NIM is off by default (**`nims.nemotron35.enabled: false`**) and is not counted; **RTVI-VLM** loads its own VLM checkpoint by default, so the Cosmos NIM is not listed unless you explicitly enable a shared VLM NIM. With default **`global.useReleaseNamePrefix: false`**, the **`vss-rtvi-vlm`** Deployment pod gets the workload name plus a replica hash. **`profileMode: alerts`** renders **`vss-rtvi-cv`** as a StatefulSet, so that pod is **`vss-rtvi-cv-0`**. The **`vss-vios-streamprocessing`** StatefulSet pod likewise uses a numeric ordinal (`-0`). The tables below list the **workload** names you will see in `kubectl get pods`. One exception: this profile's **Ingress** is always named **`<RELEASE_NAME>-vss-ingress`** regardless of **`useReleaseNamePrefix`** (see [VSS Ingress](#vss-ingress-vssingress)).
 
 ### Alert verification (`values-verification.yaml`)
 
@@ -91,7 +91,7 @@ The profile runs no LLM, so a [remote VLM](#remote-vlm) (`nims.enabled=false`) l
 
 - **Helm** [3.7 or above](https://github.com/helm/helm/blob/v3.7.0/README.md#install)
 - **Kubectl**
-- **GPUs**: see [GPU requirements](#gpu-requirements) (4 for verification and 3 for real-time with defaults).
+- **GPUs**: see [GPU requirements](#gpu-requirements) (3 for verification and 2 for real-time with defaults).
 - **NVIDIA NIM** (if using NIM subcharts): NIM Operator **3.1.0** on the cluster (see [Prerequisites](#prerequisites) above).
 - **NGC**: API key for NIM, image pull / chart secret creation (see below).
 - **StorageClass**: a StorageClass must exist on the cluster for PVC creation. If you use local-path-provisioner, use **v0.0.35**.
