@@ -1714,6 +1714,19 @@ class SandboxLifecycleTests(unittest.TestCase):
             timeout=10,
         )
 
+    def test_unexpected_sandbox_action_fails_closed(self) -> None:
+        # Exercise dispatch even if sourced settings change the validated action.
+        settings = self.root / "deploy/docker/services/openshell/openshell.env"
+        with settings.open("a") as stream:
+            stream.write("\naction=unexpected\n")
+        result = self.execute(
+            f"bash {SANDBOX_HELPER} delete hermes-b sb-1", PAGE=self.owned
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            (self.root / "log").read_text(), "openshell sandbox list -o json\n"
+        )
+
     def test_selected_name_reaches_setup_api_and_forward(self) -> None:
         # Skip the installer; run the real selection, registration and create commands.
         setup = _bash_block(self.guide, "### 1. Install")

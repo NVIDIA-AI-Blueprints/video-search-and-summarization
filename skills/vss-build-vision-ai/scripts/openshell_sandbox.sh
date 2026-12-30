@@ -64,4 +64,5 @@ case $action in
       echo "Deletion pending for $name ($id). Retry only the wait command." >&2
       exit 1
     fi ;;
+  *) exit 1 ;;
 esac
