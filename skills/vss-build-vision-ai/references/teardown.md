@@ -2,7 +2,8 @@
 
 ## Contents
 
-- [NemoClaw harness](#nemoclaw-harness--before-compose)
+- [Harness sandbox](#harness-sandbox--before-compose)
+- [Shared gateway](#shared-gateway--before-compose)
 - [Default teardown](#default-teardown--clean-project-volumes)
 - [Cache-preserving teardown](#cache-preserving-teardown--explicit-opt-in)
 - [Bind-mounted data cleanup](#bind-mounted-data-cleanup)
@@ -19,119 +20,136 @@ Ask the user to confirm before running either path, and say which one you are
 about to run: on the default, that it discards the NIM/RTVI model caches and the
 next deploy re-downloads them.
 
-## NemoClaw harness — before Compose
+## Harness sandbox — before Compose
 
-Run this whenever the build was harnessed — it holds a `sandbox` file, or, from
-before that file existed, a `nemoclaw-setup.log` naming the sandbox. Tearing
-down the build covers its sandbox and relay without the user naming them. Run
-it first, so the sandbox is not left pointed at an origin that has stopped
-answering.
+Run this whenever the build was harnessed — it holds a `sandbox` file naming
+the OpenShell or NemoClaw sandbox, or (for an older NemoClaw build) a
+`nemoclaw-setup.log` naming the sandbox. Run it first, so the sandbox is not
+left pointed at an origin that has stopped answering.
 
-A build whose harness setup **failed** has the file too — the name is recorded
-before the notebook runs, because onboarding happens in its section 3.1 and a
-later section can still fail over a live sandbox. So run this section for a
-failed build as well; skipping it is how a sandbox gets left behind.
+Run this section for failed builds too. For OpenShell, `sandbox` alone is a
+pending claim. Only `sandbox.id` from a successful create confirms ownership.
+If the ID is missing, stop and investigate with the owner. Never recover it
+from the current occupant of that name. OpenShell 0.1.6 deletes by name only.
+Do not let another operator replace that name during teardown.
 
-`nemoclaw destroy` does not stop the two host processes the setup notebook
-started. The dashboard-forward watchdog would see the forward die and run
-`nemoclaw <sandbox> recover` against the sandbox being destroyed, and keep
-retrying it afterwards, so stop it **before** the destroy. The dashboard relay,
-left running, holds `NEMOCLAW_DASHBOARD_RELAY_PORT` (default `18790`), and the
-next deploy's relay cell stops on it as a foreign listener; stop it after.
+For **NemoClaw** builds, verify the build's `nemoclaw-setup.log` before teardown.
+A matching process name alone does not identify the build. If the log is
+missing, stop and confirm ownership with the operator. `nemoclaw destroy` does not stop the detached
+`dashboard-forward-watchdog.py` and `dashboard-relay.py` helpers the setup
+notebook started. Stop the watchdog **before** destroying the sandbox (so it
+does not keep running `nemoclaw recover`), and stop the relay after (so it
+releases `NEMOCLAW_DASHBOARD_RELAY_PORT`, default `18790`).
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)"
+(
+REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
-if [ -s "$BUILD_DIR/sandbox" ]; then
-  SANDBOX="$(cat "$BUILD_DIR/sandbox")"
-else  # a build harnessed before the skill wrote the sandbox file
+if [ -e "$BUILD_DIR/sandbox" ]; then
+  SANDBOX="$(cat "$BUILD_DIR/sandbox")" || exit 1
+  : "${SANDBOX:?empty sandbox record; verify ownership before teardown}"
+else  # a NemoClaw build harnessed before the skill wrote the sandbox file
   SANDBOX="$(sed -n 's/^Sandbox: //p' "$BUILD_DIR/nemoclaw-setup.log" \
     2>/dev/null | tail -1)"
 fi
 if [ -z "$SANDBOX" ]; then
   # Nothing was named, so nothing was created. Exit 0: the Compose teardown
   # the user asked for still has to run.
-  echo "no sandbox recorded in $BUILD_DIR; nothing to destroy" >&2
+  echo "no sandbox recorded in $BUILD_DIR; nothing to delete" >&2
   exit 0
 fi
 
-# Match the exact --sandbox argument, never the port or a name prefix: other
-# sandboxes' watchdogs and relays share the scripts and may sit on neighbouring
-# ports. pkill -f compiles an extended regex. Escape the recorded name so
-# vision.dev selects that sandbox's processes alone.
+# Match the exact --sandbox argument so other sandboxes' helpers stay up.
 SANDBOX_RE="$(printf '%s' "$SANDBOX" | sed 's/[][(){}.*+?^$|\\]/\\&/g')"
 stop_sandbox_process() {  # <script> <label>
   local pattern="$1 --sandbox ${SANDBOX_RE}( |$)"
-  pkill -f -- "$pattern"
+  pkill -f -- "$pattern" 2>/dev/null || true
   for _ in $(seq 50); do pgrep -f -- "$pattern" >/dev/null || return 0; sleep 0.1; done
   pgrep -af -- "$pattern"
   echo "$2 for $SANDBOX still running" >&2
   exit 1
 }
 
-stop_sandbox_process 'dashboard-forward-watchdog\.py' "dashboard-forward watchdog"
-nemoclaw "$SANDBOX" destroy --yes --cleanup-gateway
-stop_sandbox_process 'dashboard-relay\.py' "dashboard relay"
-
-# Keep the logs while another of this user's relays or watchdogs still appends
-# to them. Same scan as the Q3 preflight: `[d]` and `--sandbox` keep a shell
-# carrying the pattern in its own command line out of the match.
-if ! pgrep -u "$(id -u)" -f '[d]ashboard-(relay|forward-watchdog)\.py .*--sandbox ' >/dev/null; then
-  for log in /tmp/nemoclaw-dashboard-relay.log /tmp/nemoclaw-dashboard-watchdog.log; do
-    [ -O "$log" ] && rm -f "$log"   # -O leaves another user's file alone
-  done
+if [ -f "$BUILD_DIR/nemoclaw-setup.log" ]; then
+  # NemoClaw build: stop watchdog -> destroy sandbox -> stop relay.
+  stop_sandbox_process 'dashboard-forward-watchdog\.py' "dashboard-forward watchdog"
+  nemoclaw "$SANDBOX" destroy --yes --cleanup-gateway || exit $?
+  stop_sandbox_process 'dashboard-relay\.py' "dashboard relay"
+  if ! pgrep -u "$(id -u)" -f '[d]ashboard-(relay|forward-watchdog)\.py .*--sandbox ' >/dev/null; then
+    for log in /tmp/nemoclaw-dashboard-relay.log /tmp/nemoclaw-dashboard-watchdog.log; do
+      [ -O "$log" ] && rm -f "$log"   # -O leaves another user's file alone
+    done
+  fi
+else
+  helper="$REPO/skills/vss-build-vision-ai/scripts/openshell_sandbox.sh"
+  if [[ -f $BUILD_DIR/sandbox.id ]]; then
+    id=$(cat "$BUILD_DIR/sandbox.id") || exit 1
+    bash "$helper" delete "$SANDBOX" "$id" || exit $?
+    mv "$BUILD_DIR/sandbox.id" "$BUILD_DIR/sandbox.deleting" || exit 1
+  fi
+  if [[ ! -f $BUILD_DIR/sandbox.deleting ]]; then
+    echo "No confirmed sandbox ID for $SANDBOX. Do not delete by name." >&2
+    exit 1
+  fi
+  id=$(cat "$BUILD_DIR/sandbox.deleting") || exit 1
+  bash "$helper" wait "$SANDBOX" "$id" || exit $?
 fi
-```
 
-A name recorded by a run that failed *before* onboarding belongs to a sandbox
-that was never created, so `destroy` reports it as not found. That is the one
-non-zero here to accept and move on from; any other failure is a blocker.
-
-A setup that failed even earlier records no name at all — an older build's log
-carries the `Sandbox:` line only once the notebook has printed it. Report the
-build as carrying no recorded sandbox and continue with the Compose teardown;
-never leave the requested teardown unfinished over a sandbox that was never
-created.
-
-The name comes from that file and nowhere else: `nemoclaw list` names no
-Compose project and the sandbox carries no project label, so neither the build
-directory nor the `vss-harness-sandbox` default identifies the sandbox this
-build owns.
-
-So a sandbox no build recorded — one a user onboarded by running
-`deploy_nemoclaw.ipynb` themselves, or one left by a build directory since
-deleted — survives every teardown here, along with its watchdog and relay.
-Nothing above goes looking for it, and the next deploy takes nothing from it
-unasked: onboard stops or moves the sandbox elsewhere when it holds `18789`,
-and the relay cell stops on a foreign listener on `18790`. The next harness bring-up is where that gets
-settled, under [Ports the harness
-claims](agent-harness.md#ports-the-harness-claims) — which reads ownership off
-this same per-build record, so a sandbox named `vss-harness-sandbox` that the
-next build's own record does not name is one it reports and asks about rather
-than recreates.
-Never destroy a sandbox this build does not own.
-
-**On a shared host the deploying user is the only one who can run this**, from
-the checkout that deployed: `pkill` does not signal another user's watchdog or
-relay, `nemoclaw destroy` does not see their sandbox, and `down -v` needs that
-build's own `resolved.yml`. Left undone, the deployment holds
-`NEMOCLAW_GATEWAY_PORT`, `NEMOCLAW_DASHBOARD_PORT`,
-`NEMOCLAW_DASHBOARD_RELAY_PORT`, the two `0600` `/tmp/nemoclaw-dashboard-*.log`
-paths that fail section 3.5, and the project's volumes
-against the next user, whose [Q3
-preflight](agent-harness.md#ports-the-harness-claims) can only report the
-block.
-
-A harness built from a [harness source
-ref](agent-harness.md#harness-source-ref) also left a detached worktree under
-the build directory. Remove it here: deleting `_builds/<name>/` alone leaves
-the worktree registered in the checkout.
-
-```bash
+# A harness built from a harness source ref left a detached worktree under the
+# build directory; remove it before deleting `_builds/<name>/`.
 if [ -d "$BUILD_DIR/harness-src" ]; then
   git -C "$REPO" worktree remove --force "$BUILD_DIR/harness-src"
 fi
+)
 ```
+
+Stop on any delete error. If cleanup is pending after an accepted delete,
+repeat only this read-only check. A replacement with a different ID belongs
+to another build. If the list fails or is incomplete, keep the deployment.
+
+```bash
+BUILD_DIR="_builds/<name>"
+bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh wait \
+  "$(cat "$BUILD_DIR/sandbox")" "$(cat "$BUILD_DIR/sandbox.deleting")"
+```
+
+The harness image survives.
+
+The name comes from the build's `sandbox` file and nowhere else: a sandbox
+carries no Compose project label, so neither the build directory nor the
+`hermes` default identifies the one this build owns. A sandbox no
+build recorded — one a user created by following `docs/openshell.mdx` themselves, or
+one left by a build directory since deleted — survives every teardown here.
+`openshell sandbox list` shows it, and the next bring-up is where it gets
+settled, under [Sandbox names on a shared
+host](agent-harness.md#sandbox-names-on-a-shared-host). Never delete a sandbox
+this build does not own.
+
+**On a shared host the deploying user is the only one who can run this**, from
+the checkout that deployed: `down -v` needs that build's own `resolved.yml`.
+Left undone, the deployment holds the project's volumes, its sandbox's name,
+and — on a UI-wired build — port `8642`, against the next user.
+
+## Shared gateway — before Compose
+
+The gateway is a service of the build's own project when a developer profile
+brought it up, and of `vss` when `compose.yml` was started on its own. Either
+teardown below removes the one in the project it targets, together with its
+`openshell-data` volume: every sandbox's gateway record and the sealed provider
+settings, and `--remove-orphans` reaches it even when the build's own Compose
+model omits it. Run this after the harness sandbox section, and also for a
+build with no `sandbox` file, which can still own the gateway another build's
+sandbox runs on.
+
+```bash
+REPO="$(git rev-parse --show-toplevel)" &&
+  bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "${COMPOSE_PROJECT_NAME:-vss}"
+```
+
+Stop on a nonzero exit. Run neither path below. Report any remaining sandboxes.
+The helper requires a complete, empty list across all workspaces, including the recorded name.
+If only the volume remains, restore the gateway before you retry.
+Both teardown paths repeat this check immediately before Compose stops the project.
 
 ## Default teardown — clean project volumes
 
@@ -139,11 +157,12 @@ Removes containers, the project network, **and all named volumes** (including
 multi-GB NIM/RTVI model caches).
 
 ```bash
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-vss}"
+bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "$COMPOSE_PROJECT_NAME" || exit 1
 docker compose -p "${COMPOSE_PROJECT_NAME}" -f "$BUILD_DIR/resolved.yml" \
-  down -v --remove-orphans
+  down -v --remove-orphans || exit 1
 
 # Remove same-project volumes left by an older resolved model.
 docker volume ls -q \
@@ -191,11 +210,12 @@ services; they do not stop services from a previous deployment.
 # NO -v here — the cache-preserving
 # path keeps NIM/RTVI model caches; stale DATA volumes are removed explicitly
 # below. --remove-orphans frees + deletes the project network.
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(git rev-parse --show-toplevel)" || exit 1
 BUILD_DIR="$REPO/_builds/<name>"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-vss}"
+bash "$REPO/skills/vss-build-vision-ai/scripts/check_openshell_gateway.sh" "$COMPOSE_PROJECT_NAME" || exit 1
 docker compose -p "${COMPOSE_PROJECT_NAME}" -f "$BUILD_DIR/resolved.yml" \
-  down --remove-orphans
+  down --remove-orphans || exit 1
 
 # Catch-all: remove every VSS-stack container the dev-profile compose
 # files bring up. Without this, leftovers from a prior deploy linger
@@ -208,7 +228,7 @@ docker compose -p "${COMPOSE_PROJECT_NAME}" -f "$BUILD_DIR/resolved.yml" \
 # The patterns below cover everything declared under
 # deploy/docker/services/ (agent, vios, rtvi, infra, nim, video-summarization, …)
 # and deploy/docker/developer-profiles/dev-profile-*/compose files.
-docker ps -a --format '{{.Names}}' \
+docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --format '{{.Names}}' \
   | grep -E '^(vss-|mdx-|perception-|rtvi-|alert-|nvstreamer-|sensor-ms-|vst-ingress-|vst-mcp-|vst-file-proxy|centralizedb-|storage-ms-|streamprocessing-ms-|sdr-(http|streamprocessing)-|envoy-(http|streamprocessing)-|rtspserver-ms-|recorder-ms-|replaystream-ms-|livestream-ms-|metropolis-vss-ui|phoenix)' \
   | xargs -r docker rm -f
 
@@ -223,7 +243,7 @@ docker network rm "${COMPOSE_PROJECT_NAME}_default" 2>/dev/null || true
 # Names are <project>_<vol>; match on the volume-name suffix.
 docker volume ls -q \
   --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
-  | grep -E '(elastic-(data|logs)|kafka-data|logstash-libs|phoenix-data|vios_pg_data)$' \
+  | grep -E '(elastic-(data|logs)|kafka-data|logstash-libs|phoenix-data|vios_pg_data|openshell-data)$' \
   | xargs -r docker volume rm
 ```
 

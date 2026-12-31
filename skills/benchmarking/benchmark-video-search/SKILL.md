@@ -80,8 +80,8 @@ Five defaults, each load-bearing:
   deletes every uploaded **file** source in VST, waits for the cleanup
   webhooks to empty the indexes a `video_file` search reads, then ingests the
   whole dataset. Anything left indexed would be searched too, and every hit on
-  it would score as a false positive. **RTSP cameras are never deleted**; the
-  run lists the ones it kept. Report what was deleted (`flow.cleared`). The
+  it would score as a false positive. **RTSP cameras, and any source it cannot
+  identify as an upload, are never deleted**; the run lists the ones it kept. Report what was deleted (`flow.cleared`). The
   deployment may be shared, but nobody else may upload to it while an eval
   runs. For what is checked and the aborts, see "Before ingest: the wipe" in
   `references/troubleshooting.md`.

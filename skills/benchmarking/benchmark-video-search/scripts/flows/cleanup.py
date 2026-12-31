@@ -17,7 +17,8 @@
 
 A default run deletes every uploaded **file** source on the deployment, then
 waits until the searched indexes are empty, so the fresh ingest is the only
-thing search can return. RTSP cameras are never deleted. ``--skip-ingest`` is
+thing search can return. RTSP cameras, and any source it cannot positively
+identify as an upload, are never deleted. ``--skip-ingest`` is
 the only way to run without it. Deletion goes to VST, the video storage
 service, and is irreversible: it removes the source's stored file.
 """
@@ -32,13 +33,19 @@ from urllib.parse import quote, urlparse
 import requests
 
 from .ingest_readiness import SEARCHED_INDEXES, indexed_counts
-from .readiness import list_sensor_sources
 
 RTSP_SCHEME = "rtsp://"
+#: A stream URL with one of these schemes is a live camera, never an upload.
+CAMERA_SCHEMES = ("rtsp://", "rtsps://")
 
 #: How long deleted sources' documents get to disappear before the wipe gives up.
 WIPE_TIMEOUT_S = 180.0
 WIPE_POLL_S = 5.0
+#: An upload is listed before VST indexes its timeline; wait this long for it.
+TIMELINE_WAIT_S = 15.0
+#: How long VST gets to drop a deleted file's sensor and recordings.
+CONFIRM_TIMEOUT_S = 30.0
+CONFIRM_POLL_S = 3.0
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -46,41 +53,88 @@ def is_rtsp(source: dict[str, Any]) -> bool:
     return source["url"].startswith(RTSP_SCHEME)
 
 
-def file_sources(vst_url: str) -> tuple[dict[str, str], list[str]]:
-    """``({stream_id: name}`` for every uploaded file source``, [rtsp names])``.
+def _registered(vst_url: str) -> list[tuple[str, list[dict[str, Any]]]]:
+    """``[(sensor_id, [stream, ...])]`` from VST's ``/sensor/streams``."""
+    resp = requests.get(f"{vst_url.rstrip('/')}/vst/api/v1/sensor/streams", timeout=60)
+    resp.raise_for_status()
+    out = []
+    for entry in resp.json() or []:
+        if isinstance(entry, dict) and entry:
+            sensor_id = next(iter(entry))
+            streams = entry[sensor_id]
+            out.append((sensor_id, [s for s in streams if isinstance(s, dict)] if isinstance(streams, list) else []))
+    return out
 
-    Only file sources are this eval's to delete. An RTSP camera indexes into
-    dated indexes a ``video_file`` search never reads, and deleting one also
-    deletes its VST storage.
+
+def _classify(streams: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
+    """``("upload" | "camera" | "unknown", {"name", "stream_id"})`` for one sensor.
+
+    An upload is positively identified: one main stream with a stream ID and a
+    non-empty URL that is not a camera scheme. A camera URL on any stream makes
+    it a camera. Anything else -- a blank URL, which VIOS also reports for a
+    disabled camera that still holds recordings, or a stream it cannot pin
+    down -- is unknown and never deleted.
+    """
+    urls = [str(s.get("url") or "") for s in streams]
+    main = [s for s in streams if s.get("isMain")]
+    chosen = main[0] if len(main) == 1 else (streams[0] if len(streams) == 1 else None)
+    info = {"name": str((chosen or (streams[0] if streams else {})).get("name") or "unknown"),
+            "stream_id": str((chosen or {}).get("streamId") or "")}
+    if any(u.lower().startswith(CAMERA_SCHEMES) for u in urls):
+        return "camera", info
+    if chosen is None or not info["stream_id"] or not str(chosen.get("url") or ""):
+        return "unknown", info
+    return "upload", info
+
+
+def file_sources(vst_url: str) -> tuple[dict[str, dict[str, str]], list[str], list[str]]:
+    """``({sensor_id: {"name", "stream_id"}} for uploads, [camera names], [unknown names])``.
+
+    Only identified uploads are this eval's to delete. An RTSP camera indexes
+    into dated indexes a ``video_file`` search never reads, and deleting one
+    also deletes its VST storage.
     """
     try:
-        sources = list_sensor_sources(vst_url)
+        registered = _registered(vst_url)
     except Exception as e:
         raise SystemExit(f"ABORTED: could not list sensors at {vst_url} ({type(e).__name__}: {e})") from e
-    files = {sid: s["name"] for sid, s in sources.items() if not is_rtsp(s)}
-    rtsp = sorted(s["name"] for s in sources.values() if is_rtsp(s))
-    return files, rtsp
+    uploads: dict[str, dict[str, str]] = {}
+    cameras, unknown = [], []
+    for sensor_id, streams in registered:
+        kind, info = _classify(streams)
+        if kind == "upload":
+            uploads[sensor_id] = info
+        else:
+            (cameras if kind == "camera" else unknown).append(info["name"])
+    return uploads, sorted(cameras), sorted(unknown)
 
 
-def _recorded_span(vst_url: str, stream_id: str) -> tuple[str, str] | None:
-    """The first start and last end across a file's recorded segments, or None.
+def _timeline(vst_url: str, stream_id: str) -> list[dict[str, Any]] | None:
+    """A stream's recorded segments; None when VST lists none for it.
 
-    A stream that VST lists with no usable segment raises: concluding
-    "nothing to reclaim" from an unreadable timeline would leave the file.
+    A stream VST lists without usable segments raises: concluding "nothing
+    to reclaim" from an unreadable timeline would leave the file.
     """
     resp = requests.get(f"{vst_url.rstrip('/')}/vst/api/v1/storage/timelines", timeout=60)
     resp.raise_for_status()
+    # VST answers ``null`` once it holds no recording at all.
     timelines = resp.json()
+    if timelines is None:
+        return None
     if not isinstance(timelines, dict):
         raise ValueError(f"unexpected timelines response: {type(timelines).__name__}")
-    segments = timelines.get(stream_id)
-    if stream_id not in timelines or segments == []:
+    if stream_id not in timelines or timelines[stream_id] == []:
         return None
+    segments = timelines[stream_id]
     if not isinstance(segments, list) or not all(
         isinstance(seg, dict) and seg.get("startTime") and seg.get("endTime") for seg in segments
     ):
         raise ValueError(f"VST lists {stream_id} without a usable recorded segment")
+    return segments
 
+
+def _span(segments: list[dict[str, Any]]) -> tuple[str, str]:
+    """The first start and last end across recorded segments."""
     def _parsed(value: str) -> datetime:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -89,72 +143,115 @@ def _recorded_span(vst_url: str, stream_id: str) -> tuple[str, str] | None:
     return start, end
 
 
-def delete_file_source(vst_url: str, stream_id: str) -> int:
+def _ok(resp: requests.Response) -> int:
+    """A delete's status; 404 means it is already gone."""
+    if resp.status_code != 404:
+        resp.raise_for_status()
+    return resp.status_code
+
+
+def delete_file_source(
+    vst_url: str, sensor_id: str, stream_id: str,
+    sleep: Any = time.sleep, clock: Any = time.monotonic,
+) -> int:
     """Delete one uploaded file through VST, as ``vss vios delete --type video`` does.
 
     The storage delete over the recorded span removes the file and its sensor.
-    A sensor VST still lists afterwards (no timeline yet) is deleted directly.
-    Returns the last HTTP status.
+    An upload whose timeline has not appeared within ``TIMELINE_WAIT_S`` is
+    refused rather than deregistered: dropping its sensor would orphan the
+    stored file. Returns the last HTTP status.
     """
     base = vst_url.rstrip("/")
-    status = 0
-    span = _recorded_span(vst_url, stream_id)
-    if span is not None:
-        resp = requests.delete(
-            f"{base}/vst/api/v1/storage/file/{quote(stream_id, safe='')}",
-            params={"startTime": span[0], "endTime": span[1]},
-            timeout=60,
+    started = clock()
+    segments = _timeline(vst_url, stream_id)
+    while segments is None and clock() - started < TIMELINE_WAIT_S:
+        sleep(CONFIRM_POLL_S)
+        segments = _timeline(vst_url, stream_id)
+    if segments is None:
+        raise RuntimeError(
+            f"VST has no recorded timeline for stream {stream_id} after {TIMELINE_WAIT_S:.0f}s, "
+            "so its stored file cannot be located; not deregistering it"
         )
-        resp.raise_for_status()
-        status = resp.status_code
-    if stream_id in list_sensor_sources(vst_url):
-        resp = requests.delete(f"{base}/vst/api/v1/sensor/{quote(stream_id, safe='')}", timeout=60)
-        resp.raise_for_status()
-        status = resp.status_code
+    start, end = _span(segments)
+    status = _ok(requests.delete(
+        f"{base}/vst/api/v1/storage/file/{quote(stream_id, safe='')}",
+        params={"startTime": start, "endTime": end},
+        timeout=60,
+    ))
+    if any(sid == sensor_id for sid, _streams in _registered(vst_url)):
+        status = _ok(requests.delete(f"{base}/vst/api/v1/sensor/{quote(sensor_id, safe='')}", timeout=60))
     return status
 
 
-def clear_all_videos(vst_url: str, agent_endpoint: str | None = None) -> dict[str, Any]:
-    """Delete every uploaded video file registered on the deployment; RTSP cameras stay.
+def _confirm_removed(
+    vst_url: str, sensor_id: str, stream_id: str, sleep: Any, clock: Any,
+) -> str | None:
+    """None once VST lists neither the sensor nor a recording; else what remains."""
+    started = clock()
+    while True:
+        left = []
+        if any(sid == sensor_id for sid, _streams in _registered(vst_url)):
+            left.append("its sensor is still registered")
+        segments = _timeline(vst_url, stream_id)
+        if segments:
+            left.append(f"VST still holds {len(segments)} recorded segment(s), possibly protected")
+        if not left:
+            return None
+        if clock() - started >= CONFIRM_TIMEOUT_S:
+            return "; ".join(left)
+        sleep(CONFIRM_POLL_S)
+
+
+def clear_all_videos(
+    vst_url: str, agent_endpoint: str | None = None,
+    sleep: Any = time.sleep, clock: Any = time.monotonic,
+) -> dict[str, Any]:
+    """Delete every identified uploaded video; cameras and unknown sources stay.
 
     Lists against the SAME resolved VST origin the rest of the run uses, so the
     wipe cannot list one host and delete from another. With ``agent_endpoint``
     (the agent ingest flows) each video is deleted through the agent, which
     also clears its Elasticsearch documents, so the wipe works with VIOS
-    webhooks off; without one it is deleted through VST.
+    webhooks off; without one it is deleted through VST. Either way a video
+    counts as deleted only once VST lists neither its sensor nor a recording.
     Prints the full inventory first, so the log shows what the wipe removed.
     """
-    streams, rtsp = file_sources(vst_url)
+    uploads, rtsp, unknown = file_sources(vst_url)
     if rtsp:
         print(f"  Keeping {len(rtsp)} RTSP source(s); this eval never reads their indexes: {rtsp[:10]}")
+    if unknown:
+        print(f"  Keeping {len(unknown)} source(s) that are not identifiably uploads "
+              f"(no stream URL, or no single main stream): {unknown[:10]}")
 
-    if not streams:
+    if not uploads:
         print("  No videos found to delete.")
-        return {"found": 0, "deleted": 0, "names": [], "kept_rtsp": rtsp}
+        return {"found": 0, "deleted": 0, "failed": [], "names": [], "kept_rtsp": rtsp, "kept_unknown": unknown}
 
-    print(f"  Deleting {len(streams)} video(s) from {agent_endpoint or vst_url}:")
-    for stream_id, name in streams.items():
-        print(f"    - {name}  ({stream_id})")
+    print(f"  Deleting {len(uploads)} video(s) from {agent_endpoint or vst_url}:")
+    for sensor_id, info in uploads.items():
+        print(f"    - {info['name']}  ({sensor_id})")
 
     deleted, failed = 0, []
-    for stream_id, name in streams.items():
+    for sensor_id, info in uploads.items():
+        name, stream_id = info["name"], info["stream_id"]
         try:
             if agent_endpoint:
-                resp = requests.delete(f"{agent_endpoint.rstrip('/')}/api/v1/videos/{stream_id}", timeout=60)
-                resp.raise_for_status()
-                status = resp.status_code
+                status = _ok(requests.delete(f"{agent_endpoint.rstrip('/')}/api/v1/videos/{sensor_id}", timeout=60))
             else:
-                status = delete_file_source(vst_url, stream_id)
+                status = delete_file_source(vst_url, sensor_id, stream_id, sleep=sleep, clock=clock)
+            left = _confirm_removed(vst_url, sensor_id, stream_id, sleep, clock)
+            if left:
+                raise RuntimeError(f"delete returned {status} but {left}")
             deleted += 1
             print(f"    deleted {name} -> {status}")
         except Exception as e:  # noqa: BLE001
             failed.append(name)
             print(f"    FAILED {name}: {e}")
 
-    print(f"  Deleted {deleted}/{len(streams)} video(s)")
+    print(f"  Deleted {deleted}/{len(uploads)} video(s)")
     return {
-        "found": len(streams), "deleted": deleted, "failed": failed,
-        "names": list(streams.values()), "kept_rtsp": rtsp,
+        "found": len(uploads), "deleted": deleted, "failed": failed,
+        "names": [i["name"] for i in uploads.values()], "kept_rtsp": rtsp, "kept_unknown": unknown,
     }
 
 
@@ -190,7 +287,7 @@ def check_cleanup_hosts(endpoint: str, vst_url: str, ingress_url: str) -> None:
 
 def _index_state(vst_url: str, ingress_url: str) -> tuple[dict[str, str], dict[str, int]]:
     """The file sources and the searched-index counts; RTSP cameras are not counted."""
-    sources, _rtsp = file_sources(vst_url)
+    sources, _rtsp, _unknown = file_sources(vst_url)
     try:
         counts = indexed_counts(ingress_url)
     except (requests.RequestException, ValueError) as e:
@@ -229,7 +326,7 @@ def wipe_index(
 
     detail = "  ".join(f"{k}={v}" for k, v in counts.items())
     if not sources:
-        raise SystemExit(_orphans_message(counts, "no VST file source owns them"))
+        raise SystemExit(_orphans_message(counts, "no VST file source owns them", _kept_unknown(vst_url)))
 
     print(f"  Not clean: {len(sources)} file source(s); documents {detail}. Deleting every file source.")
     cleared = clear_all_videos(vst_url, agent_endpoint)
@@ -250,27 +347,41 @@ def wipe_index(
             if sources:
                 raise SystemExit(
                     f"ABORTED: {len(sources)} file source(s) still registered {timeout_s:.0f}s after "
-                    f"deleting every file source: {sorted(sources.values())[:10]}\n"
+                    f"deleting every file source: {sorted(i['name'] for i in sources.values())[:10]}\n"
                     "  Something is uploading videos. Stop it and rerun."
                 )
-            raise SystemExit(_orphans_message(counts, f"still there {timeout_s:.0f}s after deleting every file source"))
+            raise SystemExit(_orphans_message(
+                counts, f"still there {timeout_s:.0f}s after deleting every file source", cleared.get("kept_unknown", [])
+            ))
         sleep(poll_s)
 
     waited = round(clock() - started, 1)
     print(f"  Index empty after {waited}s; deleted {cleared['deleted']} file source(s).")
     return {
         **record, "deleted": cleared["deleted"], "names": cleared.get("names", []),
-        "kept_rtsp": cleared.get("kept_rtsp", []), "waited_s": waited,
+        "kept_rtsp": cleared.get("kept_rtsp", []), "kept_unknown": cleared.get("kept_unknown", []),
+        "waited_s": waited,
     }
 
 
-def _orphans_message(counts: dict[str, int], why: str) -> str:
+def _kept_unknown(vst_url: str) -> list[str]:
+    """Sources the wipe kept because it could not identify them as uploads."""
+    return file_sources(vst_url)[2]
+
+
+def _orphans_message(counts: dict[str, int], why: str, unknown: list[str] | None = None) -> str:
     detail = "  ".join(f"{k}={v}" for k, v in counts.items() if v)
     indexes = " ".join(SEARCHED_INDEXES.values())
+    hint = (
+        f"\n  The wipe kept {len(unknown)} source(s) it could not identify as uploads: {unknown[:10]}.\n"
+        "  If they are uploads, delete them with `vss vios delete --type video` and rerun."
+        if unknown else ""
+    )
     return (
         f"ABORTED: documents with no source are left in the searched indexes ({detail}); {why}.\n"
         "  Search would return them next to the fresh ingest, and the ingress refuses deletes.\n"
         "  A file source was deleted without its cleanup webhook emptying them, or an upload is\n"
         "  still being processed. If something is still writing, wait and rerun; otherwise\n"
         f"  delete them on the Elasticsearch host (_delete_by_query, match_all) from: {indexes}"
+        + hint
     )

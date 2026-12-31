@@ -41,23 +41,22 @@ The following diagram illustrates the video summarization architecture:
 
 ## What's being deployed
 
-- **VSS Agent:** Agent service that uses a configured LLM endpoint to route requests and orchestrate tool calls to VSS microservices and model endpoints (LLM/VLM NIMs) to answer questions and generate outputs
-- **VSS Agent UI:** Web UI with chat, video upload, and different views
-- **VSS Video IO & Storage (VIOS):** Video ingestion, recording, and playback services used by the agent for video access and management
-- **Nemotron LLM (NIM):** LLM inference service used for reasoning, tool selection, and response generation
+- **VSS UI:** Web UI with video upload and different views. Its chat turns on when an external agent harness is connected through the UI adapter
+- **VSS Video IO & Storage (VIOS):** Video ingestion, recording, and playback services used for video access and management
+- **Nemotron LLM (NIM):** LLM inference service that Video Summarization uses to aggregate captions into summaries
 - **Cosmos3 Nano Reasoner:** Integrated vision-language model checkpoint with physical reasoning capabilities, loaded by RTVI-VLM
 - **RTVI-VLM:** Real-Time Video Intelligence VLM service used by the Video Summarization profile for VLM calls
 - **VSS Video Summarization:** Microservice for segmenting and summarizing video content (uploaded files of any length, plus RTSP live streams)
 - **Kafka:** Message bus used for stream caption and summary events
 - **ELK:** Elasticsearch, Logstash, and Kibana stack for storing and reviewing Video Summarization events and captions
-- **Phoenix:** Observability and telemetry service for agent workflow monitoring
 
 This list describes the stock profile used by the manual Compose deployment.
-Build Vision AI customizes that profile for the requested capabilities. With
-the default NemoClaw harness, or with no harness, it does not deploy the
-in-stack VSS Agent or Phoenix. It also omits the Agent's local LLM unless
-another selected service needs it. Ask for the in-stack VSS Agent if you plan
-to use the Agent REST API or the manual Agent UI workflow below.
+The profile ships no in-stack VSS Agent, so it provides no built-in Agent REST
+API; its LLM serves Video Summarization. The Web UI chat needs an external
+agent harness, such as
+[Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell) or NemoClaw,
+connected through the UI adapter. Build Vision AI customizes the profile for
+the requested capabilities and asks whether to deploy the harness sandbox.
 
 ## Prerequisites
 
@@ -73,7 +72,7 @@ For instructions on downloading sample data and the deployment package, see [Dow
 
 #### Step 1: Deploy the Agent
 
-Use VSS Agent Skills from an agent such as Claude Code, Codex, or NemoClaw to deploy and operate the video summarization workflow.
+Use VSS Agent Skills from an agent such as Claude Code, Codex, or OpenShell to deploy and operate the video summarization workflow.
 First, install the `vss-build-vision-ai` skill as described in [Agent Skills](/vision-agent/agent-skills) and make it
 accessible to your agent. The host must meet the same deployment requirements listed above (supported GPU/hardware for that profile)
 and must meet the [Prerequisites](/getting-started/prerequisites).
@@ -102,7 +101,7 @@ What the agent does:
 3. Selects the `lvs` profile and a platform and mode that fit your hardware, then builds the deployment configuration.
 4. Reviews the configuration with you, then deploys the containers.
 5. Waits until all services are healthy and returns the endpoints available for
-   the deployment, including the NemoClaw URL when that harness is selected.
+   the deployment, including the sandbox name when that harness is selected.
 
 #### Step 2: Upload a Video
 
@@ -163,12 +162,8 @@ What the agent does:
 
 <Note>
 Stream summary and report generation are experimental and are not available
-through Agent Skills. They require the in-stack VSS Agent. To use them, ask
-Build Vision AI to deploy the in-stack Agent, as described in the Quickstart's
-[deployment-path comparison](/getting-started/quickstart#whats-being-deployed),
-or follow the manual deployment and [Step 4: Summarize and report on a live
-stream](/vision-agent/agent-workflows/video-summarization#step-4-summarize-and-report-on-a-live-stream)
-below.
+through Agent Skills. They require the in-stack VSS Agent, which the
+developer profiles no longer ship.
 </Note>
 
 ### With the VSS CLI
@@ -742,7 +737,7 @@ Once the video is uploaded, the video will appear in the video list.
 Ask the agent to generate a report about the uploaded video. Here is an example prompt:
 
 <Note>
-The screenshots in this step show the in-stack VSS Agent UI. VSS Agent collects the Video Summarization parameters in Human in the Loop (HITL) dialog windows and provides the finished report as a PDF download. With NemoClaw's OpenClaw runtime, HITL happens in the OpenClaw chat: the agent asks for needed parameters inline, you answer in the conversation, and the summary or report appears in the chat UI. The VSS Agent's structured HITL dialogs are not available through an external VSS UI connected to NemoClaw, so the dialog and PDF screenshots do not represent that experience.
+The screenshots in this step show the in-stack VSS Agent UI. VSS Agent collects the Video Summarization parameters in Human in the Loop (HITL) dialog windows and provides the finished report as a PDF download. With the OpenShell sandbox harness, HITL happens in the sandbox's chat: the agent asks for needed parameters inline, you answer in the conversation, and the summary or report appears there. The VSS Agent's structured HITL dialogs are not available through a VSS UI connected to the sandbox, so the dialog and PDF screenshots do not represent that experience.
 </Note>
 
 ```bash
@@ -870,7 +865,6 @@ that deployment summary instead of assuming every endpoint below is present.
 | Kibana UI | `http://<HOST_IP>:7777/kibana/app/home#/` |
 | NVStreamer UI | `http://<HOST_IP>:31000/#/dashboard` |
 | VST UI | `http://<HOST_IP>:30888/vst/#/dashboard` |
-| Phoenix UI | `http://<HOST_IP>:7777/phoenix/projects` |
 
 ## Optional: Use Nemotron Nano V3 Omni (audio-aware VLM)
 

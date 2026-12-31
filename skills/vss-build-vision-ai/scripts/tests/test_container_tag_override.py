@@ -334,12 +334,12 @@ def test_headless_and_non_alerts_builds_are_unaffected(services):
     assert alerts_ui_errors({"services": services}) == []
 
 
-def _compose_config(override: Path) -> dict:
+def _compose_config(override: Path, foundation: Path = ALERTS_PROFILE) -> dict:
     command = ["docker", "compose"]
     for env_file in (
         REPOSITORY / "deploy/docker/containers.env",
-        ALERTS_PROFILE / ".env",
-        ALERTS_PROFILE / "overrides.env",
+        foundation / ".env",
+        foundation / "overrides.env",
         override,
     ):
         command.extend(["--env-file", str(env_file)])
@@ -356,6 +356,25 @@ def _compose_config(override: Path) -> dict:
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+@requires_docker_compose
+def test_alerting_delta_overrides_hidden_base_tab(tmp_path):
+    override = tmp_path / "override.env"
+    settings = (
+        f"VSS_APPS_DIR={REPOSITORY / 'deploy/docker'}\n"
+        "MODE=2d_vlm\nCOMPOSE_PROFILES=vss-ui,alert-bridge,rtvi-vlm,lvs-server\n"
+        f"ALERT_AGENT_ALWAYS_ON=true\n{CV_FLAG}=false\n"
+    )
+    override.write_text(settings)
+    tab = "NEXT_PUBLIC_ENABLE_ALERTS_TAB"
+    omitted = _compose_config(override, BASE_PROFILE)
+    assert omitted["services"]["vss-ui"]["environment"][tab] == "false"
+    assert any(tab in error for error in alerts_ui_errors(omitted))
+    override.write_text(settings + f"{tab}=true\n")
+    configured = _compose_config(override, BASE_PROFILE)
+    assert configured["services"]["vss-ui"]["environment"][tab] == "true"
+    assert alerts_ui_errors(configured) == []
 
 
 @requires_docker_compose

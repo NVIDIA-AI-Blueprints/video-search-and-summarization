@@ -1050,7 +1050,7 @@ run_dry_run_up_and_check_generated_env "generated.env search default wires RT-VL
   "RTVI_VLM_MODEL_TO_USE" "cosmos-reason3" \
   "RTVI_VLLM_GPU_MEMORY_UTILIZATION" "0.4"
 EXPECTED_STDOUT="Managed container tag suffix: -sbsa" run_dry_run_up_and_check_generated_env "search explicit SBSA override enables the tag suffix" "search" \
-  -i 127.0.0.1 -H OTHER --use-sbsa-images -d -- \
+  -i 127.0.0.1 -H OTHER --use-sbsa-images -d --
 _mock_brev_one_gpu_dir="$(mktemp -d)"
 CLEANUP_DIRS+=("${_mock_brev_one_gpu_dir}")
 cat > "${_mock_brev_one_gpu_dir}/nvidia-smi" <<'EOF'
@@ -1064,6 +1064,8 @@ EOF
 chmod +x "${_mock_brev_one_gpu_dir}/nvidia-smi"
 # One GPU cannot host RT-CV + RT-VLM and RT-Embed + LLM, so local RT-VLM is rejected.
 PATH="${_mock_brev_one_gpu_dir}:${PATH}" BREV_ENV_ID=test-env run_negative_test "search Brev 1 GPU rejects default local RT-VLM" 1 up -p search -i 127.0.0.1 -d
+# Edge boards drop RT-VLM, so a single-GPU Brev DGX Spark needs no remote VLM.
+PATH="${_mock_brev_one_gpu_dir}:${PATH}" BREV_ENV_ID=test-env BREV_PUBLIC_HOST=7777-test.gobrev.dev run_dry_run_test "search Brev 1 GPU DGX-SPARK needs no remote VLM" up -p search -i 127.0.0.1 -H DGX-SPARK -d
 PATH="${_mock_brev_one_gpu_dir}:${PATH}" BREV_ENV_ID=test-env VLM_ENDPOINT_URL=http://127.0.0.1:9998 run_dry_run_up_and_check_generated_env "generated.env search Brev 1 GPU allows remote VLM" "search" \
   -i 127.0.0.1 --use-remote-vlm --vlm my-remote-vlm -d -- \
   "VLM_MODE" "remote" "RTVI_VLM_MODEL_PATH" "none" "RT_VLM_DEVICE_ID" "0"

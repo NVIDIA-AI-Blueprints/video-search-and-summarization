@@ -95,6 +95,10 @@ the expected file before deployment.
 
 ### Mode-selected Manage Alerts editors
 
+When `alert-bridge` and `vss-ui` are present, set `NEXT_PUBLIC_ENABLE_ALERTS_TAB=true`
+in `override.env`. The `base`, `lvs` and `search` Foundations hide the tab.
+Verify that `vss-ui` receives `true` in `resolved.yml`.
+
 Materialize both Manage Alerts flags in the build's `override.env` using the
 selected `MODE`, matching `set_alerts_ui_rule_kinds_from_mode` in
 `deploy/docker/scripts/dev-profile.sh`. Compose defaults both flags to `true`
@@ -154,7 +158,7 @@ if grep -qx vss-ui <<<"$services"; then
 fi
 ```
 
-A NemoClaw or host-CLI delta omits both `vss-agent` and `vss-va-mcp`, so neither
+A sandbox or host-CLI delta omits both `vss-agent` and `vss-va-mcp`, so neither
 `:8000` nor `:9901` is probed. The API and Alert Bridge probes still apply.
 
 For `2d_cv`, also require `vss-rtvi-cv`, `vss-behavior-analytics`, and the

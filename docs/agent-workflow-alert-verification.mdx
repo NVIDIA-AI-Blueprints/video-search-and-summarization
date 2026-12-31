@@ -45,9 +45,9 @@ The following diagram illustrates the alert verification workflow architecture:
 This list describes the stock profile used by the manual Compose deployment.
 The profile ships no in-stack VSS Agent and no LLM, so it provides no built-in
 Agent REST API. The Web UI chat needs an external agent harness, such as
-NemoClaw or [Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell),
+[Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell) or NemoClaw,
 connected through the UI adapter. Build Vision AI customizes the profile for
-the requested capabilities and asks whether to deploy NemoClaw.
+the requested capabilities and asks whether to deploy the harness sandbox.
 
 ## Prerequisites
 
@@ -782,7 +782,7 @@ Once all the containers are running, you can access the [Agent UI](/system-compo
 #### Deploy with Agent Skills
 
 As an alternative to running the deployment command manually, you can use VSS
-Agent Skills from a coding agent such as Claude Code, Codex, or NemoClaw.
+Agent Skills from a coding agent such as Claude Code, Codex, or OpenShell.
 First, install the [`vss-build-vision-ai`](/vision-agent/build-vision-ai-skill) skill as described in [Agent Skills](/vision-agent/agent-skills) and make it
 accessible to your coding agent. The host must meet the same deployment requirements listed above (supported GPU/hardware for that profile)
 and must meet the [Prerequisites](/getting-started/prerequisites).

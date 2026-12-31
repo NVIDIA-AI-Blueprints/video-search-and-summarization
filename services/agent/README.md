@@ -94,10 +94,12 @@ cd agent  # back to services/agent/ for Quick Start and local development below
 ## Quick Start
 
 The developer profiles no longer ship the agent. The instructions below use the
-**warehouse-operations** industry profile, which does; the same pattern applies
-to **smartcities** — substitute its `.env`, `overrides.env` and `config.yml` from
-[`deploy/docker/industry-profiles/`](../../deploy/docker/industry-profiles/).
-See [Configuration](#configuration) for the full list of profiles.
+**warehouse-operations** industry profile, which does. **smartcities** ships the
+agent too, but its `.env` and `overrides.env` are overlays that the launchable
+merges after the alerts developer profile: sourcing them alone leaves
+`LLM_NAME`, `VLM_NAME` and `VSS_VA_MCP_HOST_PORT` unset, so these host-run steps
+do not apply to it as written. See [Configuration](#configuration) for the full
+list of profiles.
 
 The agent connects to the profile's backend at startup: its config loads the
 Video Analytics MCP tools, so `vss-va-mcp` must be reachable at

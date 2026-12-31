@@ -19,7 +19,7 @@ For the generic OpenShell control plane, sandbox boundary, and driver design, se
 
 - **Per-deployment Compose resources**: `openshell-init` (one-shot container that generates JWT signing keys and mTLS certificates into the `openshell-data` volume) and `openshell-gateway` (`127.0.0.1:8080` for CLI/SDK/supervisor traffic, health listener on `127.0.0.1:8082` because VSS already publishes the Video Analytics API on `:8081`).
 - **Workload + Supervisor split**: Each sandbox pairs a networkless Hermes workload container (`network_mode=none`, unprivileged `998:999`) with an egress-enforcing supervisor container on host networking. The workload-side sandbox runtime applies Landlock and seccomp confinement; the supervisor makes all network egress decisions and injects credentials at egress.
-- **Egress path and credential isolation**: The agent can reach only the endpoints granted in `.hermes/policy.yaml` plus the selected inference provider host, and nothing else. When Hermes (running as `/usr/bin/python3.13`) requests `host.openshell.internal:7777`, the supervisor matches `vss-backend` and dials VSS HAProxy on the agent's behalf; inference calls take the same path with the real provider key added at egress, which is why VSS ships `api_key` as an `openshell:resolve:env:HARNESS_API_KEY` placeholder. For inbound API traffic, the gateway serves Hermes `:8642` under a per-sandbox hostname (`default--hermes.openshell.localhost:8080`).
+- **Egress path and credential isolation**: The agent can reach only the endpoints granted in `.hermes/policy.yaml` plus the selected inference provider host, and nothing else. When Hermes (running as `/usr/bin/python3.13`) requests `host.openshell.internal:7777`, the supervisor matches `vss-backend` and dials VSS HAProxy on the agent's behalf; inference calls take the same path with the real provider key added at egress, which is why VSS ships `api_key` as an `openshell:resolve:env:HARNESS_API_KEY` placeholder. For inbound API traffic, the gateway serves Hermes `:8642` under a per-sandbox hostname (`default--${SANDBOX_NAME}.openshell.localhost:8080`).
 - **Upgrading OpenShell**: Bump `OPENSHELL_TAG` in `openshell.env`. Compose pins both `OPENSHELL_SUPERVISOR_IMAGE` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` to the gateway tag, so upgrading OpenShell requires no harness image rebuild.
 - **Deploy order**: Deploy VSS first (via the Build Vision AI Skill or Docker Compose), then start the harness against the running build. The agent inside the sandbox drives VSS via the `vss` CLI and never deploys or tears it down.
 
@@ -69,7 +69,11 @@ Every setup command sources `deploy/docker/services/openshell/openshell.env`, an
 
 ## Setup
 
-Run from the repository root (`video-search-and-summarization`):
+Run from the repository root (`video-search-and-summarization`). Step 1 defaults to `hermes` in the `default` workspace. For a different name, set `export SANDBOX_NAME=hermes-b` before Step 1. Use 1–19 lowercase letters, digits, or single hyphens between words. Keep the name out of `harness.env`.
+
+In a new shell, restore `SANDBOX_NAME` and the `SANDBOX_ID` from Step 4 before rotation or teardown. For a BVAI build, follow the restore procedure in `skills/vss-build-vision-ai/references/agent-harness.md`. Never infer ownership from a name.
+
+Run each Bash block separately. If a block fails, stop before the next step.
 
 ### 1. Install CLI tools, load settings, and verify the policy
 
@@ -79,8 +83,13 @@ Install OpenShell `0.1.6` into an isolated versioned directory (`$HOME/.local/sh
 mkdir -p ~/.local/bin && export PATH="$HOME/.local/bin:$PATH"
 command -v uvx >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 
-set -a; . deploy/docker/services/openshell/openshell.env; [ ! -f harness.env ] || . ./harness.env; set +a
-case "$HARNESS_API_KEY" in ''|\"*|\'*) echo "HARNESS_API_KEY must be set unquoted" >&2; false;; esac
+setup_openshell() {
+SELECTED_SANDBOX="${SANDBOX_NAME-hermes}"
+[[ $SELECTED_SANDBOX =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SELECTED_SANDBOX} -le 19 ]] || return 1
+set -a; . deploy/docker/services/openshell/openshell.env || { set +a; return 1; }; [ ! -f harness.env ] || . ./harness.env; set +a
+export OPENSHELL_WORKSPACE=default SANDBOX_NAME="$SELECTED_SANDBOX"
+unset OPENSHELL_GATEWAY SANDBOX_RECORD
+case "$HARNESS_API_KEY" in ''|\"*|\'*) echo "HARNESS_API_KEY must be set unquoted" >&2; return 1;; esac
 
 OPENSHELL_BIN="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin"
 mkdir -p "$OPENSHELL_BIN" && export PATH="$OPENSHELL_BIN:$PATH"
@@ -94,6 +103,8 @@ mkdir -p "$OPENSHELL_BIN" && export PATH="$OPENSHELL_BIN:$PATH"
   done )
 openshell --version && openshell-prover --version
 openshell-prover check .hermes/policy.yaml --boundary .hermes/boundary.yaml
+}
+setup_openshell
 # -> result: within_boundary
 # -> coverage: domains=filesystem,network_l4,network_rest,process,landlock
 ```
@@ -105,12 +116,21 @@ docker compose --env-file deploy/docker/services/openshell/openshell.env \
   -f deploy/docker/services/openshell/compose.yml --profile openshell up -d
 timeout 30 sh -c 'until curl -fs -o /dev/null http://127.0.0.1:8082/health; do sleep 1; done'
 
-GW=$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep {print $(NF-4)}')
+select_gateway() {
+GATEWAYS=$(openshell gateway list -o json) || return 1
+GW=$(jq -ers --arg ep "$OPENSHELL_GATEWAY_ENDPOINT" '
+  select(length == 1 and (.[0] | type == "array")) | .[0] |
+  select(all(.[]; (.name | type == "string" and length > 0) and (.endpoint | type == "string" and length > 0))) |
+  map(select(.endpoint == $ep)) |
+  if length == 0 then "" elif length == 1 then .[0].name
+  else error("ambiguous gateway endpoint") end' <<<"$GATEWAYS") || return 1
 [ -n "$GW" ] || {
-  openshell gateway add "$OPENSHELL_GATEWAY_ENDPOINT" --local --name openshell-gateway
+  openshell gateway add "$OPENSHELL_GATEWAY_ENDPOINT" --local --name openshell-gateway || return 1
   GW=openshell-gateway
 }
-openshell gateway select "$GW"
+openshell gateway select "$GW" && openshell sandbox list
+}
+select_gateway
 ```
 
 <Note>
@@ -146,13 +166,19 @@ To use a published GHCR build instead, set `HARNESS_IMAGE="ghcr.io/nvidia-ai-blu
 
 Outside NVIDIA infrastructure, set `HARNESS_PROVIDER=agent-inference-build` (with `HARNESS_BASE_URL=https://integrate.api.nvidia.com/v1` and a `build.nvidia.com` `HARNESS_MODEL`) or `agent-inference-local`; for any other host or port, add an endpoint entry to a copy of the matching profile YAML before importing it.
 
+Before you continue, confirm that the name in `SANDBOX_NAME` is free in the Step 2 list. If the name is in use, do not claim it for a new build.
+
 ```bash
 openshell profile import -f "services/openshell/providers/$HARNESS_PROVIDER-profile.yaml"
 openshell provider create --name "$HARNESS_PROVIDER" --type "$HARNESS_PROVIDER" \
   --credential HARNESS_API_KEY
 
-openshell sandbox create \
-  --name hermes \
+create_hermes() {
+  local claim created
+  unset SANDBOX_ID
+  claim=$(cat /proc/sys/kernel/random/uuid) || return 1
+  created=$(openshell sandbox create \
+  --name "${SANDBOX_NAME:?set the selected sandbox name}" --label "vss-claim=$claim" -o json \
   --from "$HARNESS_IMAGE" \
   --policy .hermes/policy.yaml \
   --provider "$HARNESS_PROVIDER" \
@@ -166,8 +192,21 @@ openshell sandbox create \
               K=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n")
               printf "API_SERVER_KEY=%s\n" "$K" >> "$E"; }
             chmod 640 "$E"
-            exec hermes gateway run'
+            exec hermes gateway run') || return $?
+  SANDBOX_ID=$(jq -ers --arg name "$SANDBOX_NAME" --arg claim "$claim" '
+    select(length == 1) | .[0] |
+    select(.workspace == "default" and .name == $name and .labels["vss-claim"] == $claim) |
+    .id | select(type == "string" and length > 0)' <<<"$created") || return 1
+  printf 'SANDBOX_NAME=%s SANDBOX_ID=%s\n' "$SANDBOX_NAME" "$SANDBOX_ID"
+  if [[ -n ${SANDBOX_RECORD:-} ]]; then
+    [[ $(cat "$SANDBOX_RECORD") == "$SANDBOX_NAME" ]] || return 1
+    (set -C; printf '%s\n' "$SANDBOX_ID" > "$SANDBOX_RECORD.id")
+  fi
+}
+create_hermes
 ```
+
+Save the name and ID together. Each create attempt has a unique label. Only a successful response with that label confirms ownership. If creation fails, do not copy the ID from a name lookup.
 
 Why the create command is shaped this way (for `--expose` mechanics and restart phases, see upstream [OpenShell Sandboxes](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/sandboxes/overview)):
 
@@ -175,34 +214,38 @@ Why the create command is shaped this way (for `--expose` mechanics and restart 
 - **`${env:...}` config expansion**: The image stores `HARNESS_BASE_URL`, `HARNESS_MODEL`, and `HARNESS_API_KEY` as `${env:...}` references, placing the `openshell:resolve:env:HARNESS_API_KEY` placeholder in the outbound bearer for the supervisor to swap at egress.
 - **`--expose 8642 --expose-authorization-mode bearer-passthrough`**: `8642` is Hermes's API server port (changing it requires setting `API_SERVER_PORT` in `/sandbox/.hermes/.env`, not `gateway.api_server.port` in `config.yaml`). `bearer-passthrough` ensures Hermes's own `Authorization` header reaches the API server instead of being stripped by the gateway.
 - **`--restart-policy on-failure`**: The default (`never`) leaves an exited Hermes dead and the exposed route silently unanswered; `on-failure` restarts Hermes with backoff.
-- **Rerunnable scripted bring-up**: Compose cannot declare sandboxes, so automation should skip only `openshell sandbox create` when the sandbox already exists so an interrupted first run finishes cleanly on retry.
+- **Retries**: Skip `sandbox create` only if you verified that the existing sandbox belongs to this build. If another build uses that name, select a free name before you continue.
 
 ### 5. Verify and connect to a running VSS deployment
 
-The gateway serves `--expose 8642` on its own `:8080` listener routed by `Host` header (`http://default--hermes.openshell.localhost:8080`, workspace `default`, sandbox `hermes`); `--expose 8642` publishes nothing on host port `8642`.
+The gateway routes `--expose 8642` by the `Host` header at `http://default--${SANDBOX_NAME}.openshell.localhost:8080`. It does not publish host port `8642`.
 
 Once a VSS deployment is serving at `VSS_PUBLIC_URL` (default `http://host.openshell.internal:7777`):
 
 ```bash
+(
+: "${SANDBOX_NAME:?set the selected sandbox name}"
 # Placeholder check: real key never enters the workload environment
-openshell sandbox exec -n hermes -- printenv HARNESS_API_KEY
+openshell sandbox exec -n "$SANDBOX_NAME" -- printenv HARNESS_API_KEY
 # -> openshell:resolve:env:HARNESS_API_KEY
 
 # Shell turn and exposed HTTP API check
-openshell sandbox exec -n hermes -- hermes chat -Q -q 'Reply with the single word: pong'
-timeout 60 sh -c 'until curl -fs -o /dev/null http://default--hermes.openshell.localhost:8080/health; do sleep 2; done'
-KEY=$(openshell sandbox exec -n hermes --no-tty -- \
+openshell sandbox exec -n "$SANDBOX_NAME" -- hermes chat -Q -q 'Reply with the single word: pong'
+API_URL="http://default--${SANDBOX_NAME}.openshell.localhost:8080"
+timeout 60 sh -c 'until curl -fs -o /dev/null "$1/health"; do sleep 2; done' sh "$API_URL" || exit 1
+KEY=$(openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- \
   sh -c '. /sandbox/.hermes/.env; printf %s "$API_SERVER_KEY"')
 curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  http://default--hermes.openshell.localhost:8080/v1/chat/completions \
+  "$API_URL/v1/chat/completions" \
   -d '{"model":"hermes-agent","messages":[{"role":"user","content":"Reply with: pong"}]}'
 
 # Point at a live VSS deployment, verify the vss-backend grant, and sync active skills
-openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
-openshell sandbox exec -n hermes -- vss configure check
-openshell sandbox exec -n hermes -- vss vios list
-openshell sandbox exec -n hermes -- vss-hermes-sync
-openshell sandbox exec -n hermes -- hermes chat -q "Which VSS capabilities are available?"
+openshell sandbox exec -n "$SANDBOX_NAME" -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
+openshell sandbox exec -n "$SANDBOX_NAME" -- vss configure check
+openshell sandbox exec -n "$SANDBOX_NAME" -- vss vios list
+openshell sandbox exec -n "$SANDBOX_NAME" -- vss-hermes-sync
+openshell sandbox exec -n "$SANDBOX_NAME" -- hermes chat -q "Which VSS capabilities are available?"
+)
 ```
 
 Before running `vss configure` against a live deployment, `vss configure check` and `vss vios list` report `no deployment configured` rather than a missing command. A partial deployment is normal — `vss-hermes-sync` activates only matching skills and reports why others are inactive:
@@ -215,7 +258,7 @@ vss-manage-video-io-storage, vss-summarize-video; inactive: vss-manage-alerts
 unavailable), vss-search-archive (vss command group 'search' unavailable)
 ```
 
-To add videos or camera streams, use the VSS UI's [Video Management Tab](/system-components/user-interface#4-video-management-tab), or copy a host video file directly into the sandbox workspace with `openshell sandbox upload hermes <path/to/video.mp4> /sandbox/`. If `VSS_PUBLIC_URL` moves to a different host or port, match `HAPROXY_PORT` to `HAPROXY_HOST_PORT` on Compose alias deployments (or configure HAProxy for another hostname or external origin), update `vss-backend` in `.hermes/policy.yaml` against a matching boundary, and complete the pre-deletion policy, ingress, and model-network clip checks first (see [Optional: Rotating Keys, Models, or Endpoints](#optional-rotating-keys-models-or-endpoints)).
+To add videos or camera streams, use the VSS UI's [Video Management Tab](/system-components/user-interface#4-video-management-tab), or copy a host video file directly into the sandbox workspace with `openshell sandbox upload "$SANDBOX_NAME" <path/to/video.mp4> /sandbox/`. If `VSS_PUBLIC_URL` moves to a different host or port, match `HAPROXY_PORT` to `HAPROXY_HOST_PORT` on Compose alias deployments (or configure HAProxy for another hostname or external origin), update `vss-backend` in `.hermes/policy.yaml` against a matching boundary, and complete the pre-deletion policy, ingress, and model-network clip checks first (see [Optional: Rotating Keys, Models, or Endpoints](#optional-rotating-keys-models-or-endpoints)).
 
 ## Optional: Connect the VSS Web UI Chat
 
@@ -224,10 +267,22 @@ The gateway's unauthenticated API stays on host loopback (`127.0.0.1:8080`), so 
 ![Request path from browser through VSS ingress, vss-ui agent adapter, openshell forward, gateway, and supervisor to Hermes API server :8642](./assets/images/openshell/vss-openshell-request-path.png)
 
 ```bash
-HG=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
-openshell forward start -d "$HG:8642" hermes   # do not pipe: -d holds stdout open
-openshell sandbox exec -n hermes --no-tty -- \
+(
+HG=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}') || exit 1
+[[ -n $HG ]] || exit 1
+openshell forward start -d "$HG:8642" "${SANDBOX_NAME:?set the selected sandbox name}" || exit $?  # do not pipe: -d holds stdout open
+openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- \
   sh -c '. /sandbox/.hermes/.env; printf "AGENT_BACKEND_TOKEN: \"%s\"\n" "$API_SERVER_KEY"'
+)
+```
+
+**Verify the bridge forward** before you configure the UI. The setup subshell does not retain `HG` in your shell. Resolve the bridge address again each time you run this check.
+
+```bash
+openshell forward list &&
+  HG=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}') &&
+  [[ -n $HG ]] &&
+  curl -fsS --noproxy "$HG" "http://$HG:8642/health"
 ```
 
 For an already-running `_builds/<build>` stack, create `_builds/<build>/ui-hermes.override.yml` (substituting `<API_SERVER_KEY>`) and recreate `vss-ui`. To pass a fixed Hermes session key header from the UI adapter, add `AGENT_BACKEND_HEADERS_JSON: '{"X-Hermes-Session-Key":"<session-key>"}'` to the environment block:
@@ -284,20 +339,35 @@ curl -fsS -H 'Host: localhost' "$ORIGIN/api/agent/runs/$RUN_ID/events"
 - **Where state lives**: CLI gateway registrations live in `~/.config/openshell`; per-sandbox runtime state lives under `/sandbox` inside the workload (`.hermes/.env` with `API_SERVER_KEY`, and `.vss/config.json`).
 - **One gateway per host**: Run one Compose project and one `openshell` profile per gateway so two builds on the same host do not compete for `127.0.0.1:8080`.
 
-Delete sandboxes via `openshell` **before** running `dev-profile.sh down` or `docker compose down -v`:
+For BVAI builds, use `skills/vss-build-vision-ai/references/teardown.md` instead. For a standalone sandbox, run the delete command once. The helper verifies the Step 4 ID before it stops the forward and again before deletion. OpenShell 0.1.6 deletes by name only. Do not create, delete or replace that name concurrently.
 
 ```bash
-set -a; . deploy/docker/services/openshell/openshell.env; set +a
+bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh delete "$SANDBOX_NAME" "$SANDBOX_ID"
+```
+
+After the gateway accepts deletion, wait for the original ID to disappear. If cleanup is pending, repeat only this read-only command. Other sandboxes can remain.
+
+```bash
+bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh wait "$SANDBOX_NAME" "$SANDBOX_ID"
+```
+
+**Optional gateway removal:** Run this separate check only before you remove gateway resources. If it fails, keep the gateway and its state. An occupied gateway does not mean that sandbox deletion failed.
+
+```bash
+(
+set -a; . deploy/docker/services/openshell/openshell.env || exit 1; set +a
 export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
-set -a; [ ! -f harness.env ] || . ./harness.env; set +a
-GW=$(openshell gateway list | awk -v ep="$OPENSHELL_GATEWAY_ENDPOINT" 'NF>4 && $(NF-3)==ep {print $(NF-4)}')
-openshell forward stop 8642 hermes ${GW:+-g "$GW"} 2>/dev/null || true
-openshell sandbox delete hermes ${GW:+-g "$GW"}
-# Uncomment only if no other sandboxes share this gateway (check: openshell sandbox list):
-# openshell provider delete "$HARNESS_PROVIDER" ${GW:+-g "$GW"}
-# [ -z "$GW" ] || openshell gateway remove "$GW"
+export OPENSHELL_WORKSPACE=default
+unset OPENSHELL_GATEWAY
+PAGE=$(openshell sandbox list --all-workspaces -o json) || exit 1
+jq -es '. == [{"sandboxes":[],"next_page_token":""}]' <<<"$PAGE" >/dev/null || exit 1
+# Optional: remove only the provider and registration you own (names from Steps 4 and 2).
+# openshell provider delete "${PROVIDER_NAME:?set the selected provider name}"
+# openshell gateway remove "${GW:?set the local registration name}"
+# Optional: stop the empty gateway without deleting its state.
 # docker compose --env-file deploy/docker/services/openshell/openshell.env \
 #   -f deploy/docker/services/openshell/compose.yml --profile openshell stop
+)
 ```
 
 ## Optional: Rotating Keys, Models, or Endpoints
@@ -316,34 +386,42 @@ Before **any** sandbox recreation (changing `HARNESS_MODEL`, `HARNESS_BASE_URL`/
 Edit `harness.env` at the repository root and reload from any shell (loading `openshell.env` and the versioned OpenShell directory before querying the running sandbox for its active provider, `HARNESS_BASE_URL`, and `VSS_PUBLIC_URL`, and sourcing `harness.env` last so explicit overrides win):
 
 ```bash
-set -a; . deploy/docker/services/openshell/openshell.env; set +a
+reload_hermes() {
+set -a; . deploy/docker/services/openshell/openshell.env || { set +a; return 1; }; set +a
 export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
-RUNNING_PROVIDER="$(openshell sandbox get hermes -o json 2>/dev/null |
+export OPENSHELL_WORKSPACE=default
+unset OPENSHELL_GATEWAY
+SELECTED_SANDBOX="${SANDBOX_NAME:?set the original sandbox name}"
+[[ $SANDBOX_NAME =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX_NAME} -le 19 ]] || return 1
+RUNNING_PROVIDER="$(openshell sandbox get "$SANDBOX_NAME" -o json 2>/dev/null |
   jq -er '.policy.network_policies | keys[] | select(startswith("_provider_")) |
     sub("^_provider_"; "") | gsub("_"; "-")' 2>/dev/null || true)"
-RUNNING_BASE_URL="$(openshell sandbox exec -n hermes --no-tty -- printenv HARNESS_BASE_URL 2>/dev/null | tr -d '\r' || true)"
-RUNNING_VSS_PUBLIC_URL="$(openshell sandbox exec -n hermes --no-tty -- printenv VSS_PUBLIC_URL 2>/dev/null | tr -d '\r' || true)"
+RUNNING_BASE_URL="$(openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- printenv HARNESS_BASE_URL 2>/dev/null | tr -d '\r' || true)"
+RUNNING_VSS_PUBLIC_URL="$(openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- printenv VSS_PUBLIC_URL 2>/dev/null | tr -d '\r' || true)"
 set -a
 [ -z "$RUNNING_PROVIDER" ] || HARNESS_PROVIDER="$RUNNING_PROVIDER"
 case "$RUNNING_BASE_URL" in http://*|https://*) HARNESS_BASE_URL="$RUNNING_BASE_URL";; esac
 case "$RUNNING_VSS_PUBLIC_URL" in http://*|https://*) VSS_PUBLIC_URL="$RUNNING_VSS_PUBLIC_URL";; esac
 [ ! -f harness.env ] || . ./harness.env
 set +a
+export OPENSHELL_WORKSPACE=default SANDBOX_NAME="$SELECTED_SANDBOX"
+}
+reload_hermes
 ```
 
 - **Rotate `HARNESS_API_KEY` only**: Because the sandbox only holds a placeholder, updating the provider is the entire credential change; an already-running Hermes API server keeps the old credential until restarted (`stop`/`start` preserves `/sandbox` and `API_SERVER_KEY`, and you only need to restart `openshell forward` afterwards):
   ```bash
   openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait
-  openshell sandbox stop hermes && openshell sandbox start hermes
+  openshell sandbox stop "$SANDBOX_NAME" && openshell sandbox start "$SANDBOX_NAME"
   ```
 - **Change `HARNESS_MODEL`, `HARNESS_BASE_URL` / `HARNESS_PROVIDER`, or `VSS_PUBLIC_URL`**:
   - **Provider prerequisite**: If switching to a new `$HARNESS_PROVIDER`, import its profile and create the provider first (use `HARNESS_API_KEY=not-used` for `agent-inference-local`). If returning to an existing provider whose stored key was revoked or changed, run `openshell provider update "$HARNESS_PROVIDER" --credential HARNESS_API_KEY --wait` before recreating the sandbox (`openshell sandbox create` selects the provider by name without replacing its stored key; returning to a provider whose stored key is still valid needs neither command).
   - **Deployment URL host or port prerequisite** (see [Policy and boundary](#policy-and-boundary) and [Step 5](#5-verify-and-connect-to-a-running-vss-deployment)): Both `.hermes/policy.yaml` (`vss-backend`) and `.hermes/boundary.yaml` (`vss-backend-max`) allow only `host.openshell.internal:7777`, and [Step 4](#4-register-the-inference-provider-and-create-the-sandbox) passes `--policy .hermes/policy.yaml`. In addition, `deploy/docker/services/infra/haproxy/haproxy.cfg.template` binds `${HAPROXY_BIND_ADDR}:${HAPROXY_PORT}`, admits `"${HOST_INTERNAL_ALIAS}"` and `"${HOST_INTERNAL_ALIAS}:${HAPROXY_PORT}"` in `known_host` and `h_main`, and denies any other HTTP `Host` header with HTTP `404` (causing `vss configure` to find no services). If you set `HAPROXY_HOST_PORT=8777` while keeping `HAPROXY_PORT=7777` and `VSS_PUBLIC_HOST` at the host IP, HAProxy returns `404` for `Host: host.openshell.internal:8777`, and even if you add `known_host`/`h_main` rules, container-to-container clip downloads still fail because `deploy/docker/services/infra/haproxy/compose.yml` aliases `${HOST_INTERNAL_ALIAS}` directly to the `vss-haproxy-ingress` container while `vss vios clip` preserves port `8777` (`libs/vss/cli/src/vss_cli/vios_group.py`) and HAProxy listens only on port `7777`. If `VSS_PUBLIC_URL` moves to a different host or port, complete these steps **before** you delete the sandbox:
-    1. **Mint `CLIP_URL` before changing ports (required when Compose services fetch clips through `${HOST_INTERNAL_ALIAS}`)**: While the existing `hermes` sandbox can still reach VIOS on the current port, first select a recorded interval from `vss vios timeline --sensor <name>` (passing both timestamps is required for recorded camera streams and also works for uploaded video files; requires `jq` and `python3` on the host):
+    1. **Mint `CLIP_URL` before changing ports (required when Compose services fetch clips through `${HOST_INTERNAL_ALIAS}`)**: While the selected sandbox can still reach VIOS on the current port, first select a recorded interval from `vss vios timeline --sensor <name>` (passing both timestamps is required for recorded camera streams and also works for uploaded video files; requires `jq` and `python3` on the host):
        ```bash
-       : "${SENSOR:?set SENSOR to a recorded VIOS sensor name (check: openshell sandbox exec -n hermes -- vss vios list)}"
+       : "${SENSOR:?set SENSOR to a recorded VIOS sensor name (check: openshell sandbox exec -n $SANDBOX_NAME -- vss vios list)}"
        START_TIME="" END_TIME="" CLIP_URL=""
-       TL_JSON="$(openshell sandbox exec -n hermes --no-tty -- vss vios timeline --sensor "$SENSOR")" &&
+       TL_JSON="$(openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- vss vios timeline --sensor "$SENSOR")" &&
          START_TIME="$(printf '%s\n' "$TL_JSON" | jq -er 'select(.recorded == true) | .segments[0].start_time | select(type == "string" and length > 0)')" &&
          END_TIME="$(printf '%s\n' "$TL_JSON" | jq -er 'select(.recorded == true) | .segments[0].end_time | select(type == "string" and length > 0)')" &&
          printf 'START_TIME=%s\nEND_TIME=%s\n' "$START_TIME" "$END_TIME"
@@ -351,11 +429,11 @@ set +a
        For a long continuous recording (for example, `12:00` to `18:00`), shorten `END_TIME` within that segment before minting the clip (for example, `END_TIME="2026-08-01T12:00:10.000Z"`). Then mint the clip with `vss vios clip` and replace only the origin of the returned `media_url` with the target `$VSS_PUBLIC_URL` while preserving its path and query:
        ```bash
        CLIP_URL=""
-       : "${SENSOR:?set SENSOR to a recorded VIOS sensor name (check: openshell sandbox exec -n hermes -- vss vios list)}" &&
+       : "${SENSOR:?set SENSOR to a recorded VIOS sensor name (check: openshell sandbox exec -n $SANDBOX_NAME -- vss vios list)}" &&
          : "${START_TIME:?select a recorded interval first}" &&
          : "${END_TIME:?select a recorded interval first}" &&
          : "${VSS_PUBLIC_URL:?reload openshell.env/harness.env or set target VSS_PUBLIC_URL}" &&
-         CLIP_JSON="$(openshell sandbox exec -n hermes --no-tty -- \
+         CLIP_JSON="$(openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- \
            vss vios clip --sensor "$SENSOR" --start-time "$START_TIME" --end-time "$END_TIME")" &&
          RAW_CLIP_URL="$(printf '%s\n' "$CLIP_JSON" | jq -er '.media_url | select(type == "string" and length > 0)')" &&
          CLIP_URL="$(python3 -c '
@@ -440,16 +518,18 @@ set +a
     5. **Run the policy, ingress, and model-network clip checks below before deleting the sandbox**: Stop unless [Step 1](#1-install-cli-tools-load-settings-and-verify-the-policy)'s `openshell-prover check` exits `0` with `result: within_boundary` and the ingress check succeeds with the exact `Host` header from `VSS_PUBLIC_URL` (`GET /api/v1/version` returning HTTP `200` with a non-empty JSON `version`, or on HTTP `404` for headless deployments that omit `/api/v1/version` per `skills/vss-build-vision-ai/references/services/ingress.md` and `libs/vss/cli/src/vss_cli/configure.py`, `GET /vst/api/v1/sensor/version` per `libs/vss/cli/src/vss_cli/config.py` returning HTTP `200` with JSON `type == "vst"` and a non-empty `version`). When a `VSS_PUBLIC_URL` change affects Compose services that fetch clips through `${HOST_INTERNAL_ALIAS}`, leave `REQUIRE_CLIP_CHECK` unset (or set `REQUIRE_CLIP_CHECK=1`) so an empty or unset `CLIP_URL` stops before deletion rather than skipping the check, and set `MODEL_CONTAINER` if your model container is not `vss-rtvi-vlm` (for example `MODEL_CONTAINER=vss-lvs`) so the block below downloads `$CLIP_URL` directly from the model's network (without `--connect-to`) before deleting the sandbox. Set `REQUIRE_CLIP_CHECK=0` only when `VSS_PUBLIC_URL` is unchanged (for example, changing `HARNESS_MODEL` or `HARNESS_PROVIDER`/`HARNESS_BASE_URL` on an already-stopped sandbox) or when no Compose video model container fetches clips (for example, a headless ingest-only stack).
   - **Verify policy, ingress, and clip download, resolve image, delete, and recreate**: Run the checks below before you delete the sandbox. If you edited local copies instead of the tracked `.hermes/` files, set `POLICY_FILE` and `BOUNDARY_FILE` first. The host-side ingress probe uses `--connect-to host.openshell.internal::127.0.0.1:` so `curl` reaches local HAProxy while preserving the exact HTTP `Host` header from `VSS_PUBLIC_URL` (and connects directly for any other hostname or IP); it checks `/api/v1/version` first and falls back to `/vst/api/v1/sensor/version` only on HTTP `404` (deployments that omit both routes can substitute another routed service probe from `libs/vss/cli/src/vss_cli/config.py` with the same `Host` header and expected response). For the model-network clip check, the block compares `VSS_PUBLIC_URL` against the running sandbox's current `VSS_PUBLIC_URL`: when the sandbox is running and `VSS_PUBLIC_URL` is unchanged (for example, changing `HARNESS_PROVIDER`/`HARNESS_BASE_URL` or `HARNESS_MODEL` without recordings), the clip check is skipped automatically unless `CLIP_URL` or `REQUIRE_CLIP_CHECK=1` is set; when `VSS_PUBLIC_URL` changes (or cannot be read because the sandbox is already stopped), the check fails closed if `CLIP_URL` is unset or empty and otherwise verifies a direct HTTP `200` non-empty clip download from inside `$MODEL_CONTAINER`. Set `REQUIRE_CLIP_CHECK=0` only when `VSS_PUBLIC_URL` stays unchanged on an already-stopped sandbox or when no Compose video model container fetches clips. Stop if any check fails (omit the ingress and clip probe lines only when rotating a Steps 1–4 sandbox that has no VSS deployment attached yet). After you delete the sandbox, run `openshell sandbox create` from [Step 4](#4-register-the-inference-provider-and-create-the-sandbox) (pass `--policy "$POLICY_FILE"` if you used a custom policy copy) and wait for `/health`. Then **re-run [Step 5](#5-verify-and-connect-to-a-running-vss-deployment) (`vss configure --base-url` + `vss-hermes-sync`) and fetch the new `API_SERVER_KEY` to update the UI forward and `AGENT_BACKEND_TOKEN`** (a new sandbox wipes `/sandbox` and mints a fresh `API_SERVER_KEY`):
     ```bash
+    rotate_hermes() {
+    [[ $SANDBOX_NAME =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#SANDBOX_NAME} -le 19 ]] || return 1
     POLICY_FILE="${POLICY_FILE:-.hermes/policy.yaml}"
     BOUNDARY_FILE="${BOUNDARY_FILE:-.hermes/boundary.yaml}"
     ID=$(docker ps -a --format '{{.Image}}' \
-      --filter label=openshell.ai/sandbox-name=hermes \
+      --filter "label=openshell.ai/sandbox-name=$SANDBOX_NAME" \
       --filter label=openshell.ai/isolation-role=sandbox)
     HARNESS_IMAGE="${HARNESS_IMAGE:-$(docker images --format '{{.ID}} {{.Repository}}:{{.Tag}}' |
       awk -v id="$ID" '$1 == id || $2 == id {print $2; exit}')}"
     : "${HARNESS_IMAGE:?set HARNESS_IMAGE to an openshell-hermes-vss:<tag> image}"
     : "${VSS_PUBLIC_URL:?reload openshell.env/harness.env or set VSS_PUBLIC_URL}"
-    CURRENT_VSS_PUBLIC_URL="$(openshell sandbox exec -n hermes --no-tty -- printenv VSS_PUBLIC_URL 2>/dev/null | tr -d '\r' || true)"
+    CURRENT_VSS_PUBLIC_URL="$(openshell sandbox exec -n "$SANDBOX_NAME" --no-tty -- printenv VSS_PUBLIC_URL 2>/dev/null | tr -d '\r' || true)"
     case "$CURRENT_VSS_PUBLIC_URL" in http://*|https://*) ;; *) CURRENT_VSS_PUBLIC_URL="";; esac
     if [ -n "${REQUIRE_CLIP_CHECK:-}" ]; then
       NEED_CLIP_CHECK="$REQUIRE_CLIP_CHECK"
@@ -497,12 +577,15 @@ set +a
     ' "$CLIP_URL"
       fi &&
       docker image inspect "$HARNESS_IMAGE" >/dev/null &&
-      openshell sandbox delete hermes
+      bash skills/vss-build-vision-ai/scripts/openshell_sandbox.sh delete "$SANDBOX_NAME" "$SANDBOX_ID"
+    }
+    rotate_hermes
     ```
+    Run only the read-only `wait` command in [Teardown](#teardown-and-state-lifecycle) until it succeeds. For BVAI, move `sandbox.id` to `sandbox.deleting` in the build directory before recreation. Run `create_hermes` from Step 4 to record the new ID.
 - **Same-origin VSS redeploy / profile swap**: Re-run discovery and skill sync so newly added services at the same `VSS_PUBLIC_URL` origin are discovered:
   ```bash
-  openshell sandbox exec -n hermes -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
-  openshell sandbox exec -n hermes -- vss-hermes-sync
+  openshell sandbox exec -n "$SANDBOX_NAME" -- sh -c 'vss configure --base-url "$VSS_PUBLIC_URL"'
+  openshell sandbox exec -n "$SANDBOX_NAME" -- vss-hermes-sync
   ```
 
 ## Troubleshooting
@@ -510,16 +593,21 @@ set +a
 In a new shell, load `openshell.env` and the versioned OpenShell CLI first:
 
 ```bash
-set -a; . deploy/docker/services/openshell/openshell.env; set +a
+load_hermes() {
+SELECTED_SANDBOX="${SANDBOX_NAME:?set the original sandbox name}"
+set -a; . deploy/docker/services/openshell/openshell.env || { set +a; return 1; }; set +a
 export PATH="$HOME/.local/share/openshell-$OPENSHELL_TAG/bin:$PATH"
 set -a; [ ! -f harness.env ] || . ./harness.env; set +a
+export OPENSHELL_WORKSPACE=default SANDBOX_NAME="$SELECTED_SANDBOX"
+}
+load_hermes
 ```
 
-- **Sandbox status, effective policy, and workload output**: Use `openshell sandbox list` and `openshell policy get hermes --full`. `openshell logs` does not include main-process output (see [Accessing logs](https://docs.nvidia.com/openshell/v0.1.6/observability/accessing-logs)); read Hermes's main-process output directly from the sandbox container:
+- **Sandbox status, effective policy, and workload output**: Use `openshell sandbox list` and `openshell policy get "$SANDBOX_NAME" --full`. `openshell logs` does not include main-process output (see [Accessing logs](https://docs.nvidia.com/openshell/v0.1.6/observability/accessing-logs)); read Hermes's main-process output directly from the sandbox container:
   ```bash
   docker logs "$(docker ps -aq \
     --filter label=openshell.ai/isolation-role=sandbox \
-    --filter label=openshell.ai/sandbox-name=hermes)"
+    --filter "label=openshell.ai/sandbox-name=$SANDBOX_NAME")"
   ```
 - **VSS commands missing or unreachable**: `vss: not found` means the sandbox was created from the wrong image; a connection error means the wrong `--policy` (or unequal `HAPROXY_PORT` and `HAPROXY_HOST_PORT` when Compose services fetch clips through `host.openshell.internal`). Always reach VSS as `host.openshell.internal`, never `127.0.0.1` (the sandbox has its own loopback). A `403` means the deployment host or port does not match the policy (by default, `.hermes/policy.yaml` and `.hermes/boundary.yaml` pin `host.openshell.internal:7777`). For a `404`, distinguish a **missing route** from a **rejected `Host` header**: a `404` on one path such as `/api/v1/version` while a deployed service route such as `/vst/api/v1/sensor/version` returns `200` means that deployment omits the optional route (as in headless profiles); a `404` across all routed paths (with `vss configure` finding no services) means HAProxy rejected the HTTP `Host` header from `VSS_PUBLIC_URL` (match `HAPROXY_PORT` to `HAPROXY_HOST_PORT` for `${HOST_INTERNAL_ALIAS}` on Compose stacks, or add the host and port to `known_host` and `h_main` in `haproxy.cfg.template` for another hostname or external origin).
 - **Gateway exits or never answers**: Check `address already in use` — the gateway health listener is on `:8082` specifically because VSS publishes Video Analytics on `:8081` (and NemoClaw defaults to `:8080`). Because `docker compose up -d` returns before the listener binds, wait on `http://127.0.0.1:8082/health` before running `openshell gateway add`. When a developer profile runs the gateway, inspect logs through that profile's Compose project (`COMPOSE_PROJECT_NAME`), since the profile renames the container:
@@ -534,9 +622,9 @@ set -a; [ ! -f harness.env ] || . ./harness.env; set +a
   ```bash
   docker logs "$(docker ps -q \
     --filter label=openshell.ai/isolation-role=supervisor \
-    --filter label=openshell.ai/sandbox-name=hermes)"
+    --filter "label=openshell.ai/sandbox-name=$SANDBOX_NAME")"
   ```
-- **`401` or `403` on model calls**: Many endpoints answer `GET /v1/models` without valid auth, so test with a chat turn. A `401` means `HARNESS_API_KEY` needs a `provider update` + sandbox restart. A `403` naming the model means the endpoint does not serve the sandbox's `HARNESS_MODEL` — check with `openshell sandbox exec -n hermes -- printenv HARNESS_MODEL` and recreate the sandbox with a supported model ID.
+- **`401` or `403` on model calls**: Many endpoints answer `GET /v1/models` without valid auth, so test with a chat turn. A `401` means `HARNESS_API_KEY` needs a `provider update` + sandbox restart. A `403` naming the model means the endpoint does not serve the sandbox's `HARNESS_MODEL` — check with `openshell sandbox exec -n "$SANDBOX_NAME" -- printenv HARNESS_MODEL` and recreate the sandbox with a supported model ID.
 - **CLI/gateway version mismatch**: Protobuf decode errors against a healthy gateway mean the CLI and gateway releases differ (especially if `~/.local/bin` still holds NemoClaw's `0.0.116`). Check `which openshell`, `openshell --version`, and `OPENSHELL_TAG` in `openshell.env`.
 - **UI `/api/agent/connection` reports `connected` but chat runs fail**: On `responses`, `/api/agent/connection` does not dial Hermes. `run.failed` surfaces `backend_unreachable` for a stopped or missing forward (check `openshell forward list` — forwards do not survive host reboots or sandbox recreation), `backend_http_error` for an HTTP rejection such as a mismatched `AGENT_BACKEND_TOKEN` (verify against `/sandbox/.hermes/.env`), and `backend_timeout` for a hung backend.
 - **Upstream OpenShell issues**: For prover `unsupported` errors, see [Policy Prover](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/policies/prover); for `gateway.toml` schema v2 migration errors, see [Gateway Configuration](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/gateways/configuration); for restart phases and `Ctrl-P Ctrl-Q` detach from `sandbox connect`, see [Sandboxes](https://docs.nvidia.com/openshell/v0.1.6/how-it-works/sandboxes/overview).

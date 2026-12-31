@@ -434,7 +434,7 @@ helm upgrade <RELEASE_NAME> ./dev-profile-alerts \
   --set global.storageClass="$STORAGE_CLASS"
 ```
 
-Add `--set nims.enabled=false`, `--set-string global.vlmBaseUrl=…`, and `--set-string global.vlmName=…` as well if you installed for a remote VLM. To avoid repeating the list, move those settings into `my-always-on.yaml` (or any values file) and pass only `-f` files.
+If you installed for a remote VLM, also repeat every remote setting from the real-time remote install command under [2. Install](#2-install): `--set nims.enabled=false`, `--set-string global.vlmBaseUrl=…`, `--set-string global.vlmName=…`, `--set-string vss-alert-bridge.vlmName=…`, and `--set rtvi.vss-rtvi-vlm.useSharedNim=true`. Without the last one, RT-VLM switches back to its integrated checkpoint. To avoid repeating the list, move those settings into `my-always-on.yaml` (or any values file) and pass only `-f` files.
 
 > **Important:** `alwaysOn: true` is not sufficient on its own in this profile. Always-on rules start only from `camera_streaming` events posted to `/api/v1/realtime/always-on`, and this profile's `configs/sdrc/config-realtime.yml` points `WDM_WL_ADD_URL` at `/api/v1/proxy/stream/add`. End-to-end always-on is not validated here. Take `warehouse-2d-app` (`WDM_WL_ADD_URL: /api/v1/realtime/always-on`) as the reference, or use the [Docker Compose real-time alerts workflow](https://nvidia-vss.docs.buildwithfern.com/vss/vision-agent/agent-workflows/real-time-alerts#direct-docker-compose-overrides).
 

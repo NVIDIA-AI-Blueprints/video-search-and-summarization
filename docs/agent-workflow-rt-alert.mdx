@@ -36,9 +36,9 @@ The following diagram illustrates the real-time alert workflow architecture:
 This list describes the stock profile used by the manual Compose deployment.
 The profile ships no in-stack VSS Agent and no LLM, so it provides no built-in
 Agent REST API. The Web UI chat needs an external agent harness, such as
-NemoClaw or [Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell),
+[Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell) or NemoClaw,
 connected through the UI adapter. Build Vision AI customizes the profile for
-the requested capabilities and asks whether to deploy NemoClaw.
+the requested capabilities and asks whether to deploy the harness sandbox.
 
 ## Prerequisites
 
@@ -65,7 +65,7 @@ inside RTVI VLM or a separate streaming NIM container.
 
 #### Step 1: Deploy with Agent Skills
 
-Use VSS Agent Skills from an agent such as Claude Code, Codex, or NemoClaw to deploy and manage the real-time alerts workflow.
+Use VSS Agent Skills from an agent such as Claude Code, Codex, or OpenShell to deploy and manage the real-time alerts workflow.
 First, install the [`vss-build-vision-ai`](/vision-agent/build-vision-ai-skill) skill as described in [Agent Skills](/vision-agent/agent-skills) and make it
 accessible to your agent. The host must meet the same deployment requirements listed above (supported GPU/hardware for that profile)
 and must meet the [Prerequisites](/getting-started/prerequisites).
@@ -286,8 +286,11 @@ Infer OPENCLAW_GATEWAY_URL and VST_PUBLIC_URL_BASE based on the deployment.
 
 `NOTIFY_BACKENDS`, `VST_ENDPOINT`, `VST_PUBLIC_URL_BASE`, and `OPENCLAW_GATEWAY_URL` are
 relay process environment variables. `VST_PUBLIC_URL_BASE` is the URL clients use to play
-clips (for example a reverse-proxy or Brev tunnel). Infer `OPENCLAW_GATEWAY_URL` from your
-OpenClaw deployment. Use `wss://` whenever the gateway crosses a network boundary because
+clips (for example a reverse-proxy or Brev tunnel). `OPENCLAW_GATEWAY_URL` is the agent
+dashboard forward that
+[`deploy_nemoclaw.ipynb`](https://github.com/NVIDIA-AI-Blueprints/video-search-and-summarization/blob/${VSS_DOCS_GIT_REF:-develop}/deploy/docker/scripts/deploy_nemoclaw.ipynb)
+opens, `AGENT_DASHBOARD_PORT`, which defaults to `18789`. Use `wss://` whenever the
+gateway crosses a network boundary because
 the connection carries the gateway token and alert contents. Use `ws://` only for loopback
 (for example `ws://127.0.0.1:18789`) or another trusted internal connection.
 `host.openshell.internal` is only reachable from inside that sandbox.

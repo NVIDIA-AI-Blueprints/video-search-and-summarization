@@ -38,7 +38,7 @@ The following diagram illustrates the search workflow architecture:
 - **RTVI-CV:** Real Time Video Intelligence Computer Vision Microservice to generate object attribute embeddings for videos
 - **Behavior Analytics:** Behavior Analytics microservice to perform sequential frame analysis for object detection and tracking in videos/streams.
 
-This list describes the stock profile. It ships no in-stack VSS Agent and no LLM, so it provides no built-in Agent REST API. The Web UI chat and Search tab need an external agent harness, such as NemoClaw or [Hermes on OpenShell](/vision-agent/agent-harnesses/open-shell), connected through the UI adapter. Without one, retrieval runs through the `vss` CLI. The manual Compose deployment below uses this list as it stands, and so does the NemoClaw deployment. A capability-composed build drops the Web UI.
+This list describes the stock profile. It ships no in-stack VSS Agent and no LLM, so it provides no built-in Agent REST API. The Web UI chat and Search tab need an external agent harness, such as an [OpenShell](/vision-agent/agent-harnesses/open-shell) sandbox or NemoClaw, connected through the UI adapter. Without one, retrieval runs through the `vss` CLI. The manual Compose deployment below uses this list as it stands, and so does the sandbox deployment. A capability-composed build drops the Web UI.
 
 ## Search Workflow Data Flow
 
@@ -67,11 +67,11 @@ Before you begin, ensure all of the prerequisites are met. See [Prerequisites](/
 
 ### With Agent Skills
 
-As an alternative to running the workflow manually, you can use [VSS Agent Skills](/vision-agent/agent-skills) from a coding agent such as Claude Code, Codex, or NemoClaw.
+As an alternative to running the workflow manually, you can use [VSS Agent Skills](/vision-agent/agent-skills) from a coding agent such as Claude Code, Codex, or OpenShell.
 
 First install the skills as described in [Installing Skills](/vision-agent/agent-skills#installing-skills) and make it accessible to your coding agent.
 
-Your coding agent drives the workflow: it deploys the stack, provisions sources, and runs retrieval. Step 1 offers three deployments, and the one you pick decides how you operate it afterwards. All three assume the same supported hardware as the manual workflow.
+Your coding agent drives the workflow: it deploys the stack, provisions sources, and runs retrieval. Step 1 offers two deployments, and the one you pick decides how you operate it afterwards. Both assume the same supported hardware as the manual workflow.
 
 #### Step 1: Deploy the Search Stack
 
@@ -81,14 +81,14 @@ The host must meet the same deployment requirements listed under [Manually](/vis
 
 Deployment is driven by the [`vss-build-vision-ai`](/vision-agent/agent-skills) skill. It can deploy the Search developer profile as it ships, or compose a leaner stack from the capabilities you name. Any prompt below can also name an image tag to run a release's images instead of the `containers.env` default, for example *"…with image tag `${VSS_DOCS_IMAGE_TAG:-develop-latest}`."* See [Container image tag](/vision-agent/build-vision-ai-skill#container-image-tag). The skill presents the composed architecture for your confirmation before it generates or deploys anything.
 
-##### Stock Search profile driven by NemoClaw
+##### Stock Search profile driven by an OpenShell sandbox
 
-This deploys the profile unchanged, with NemoClaw as an external agent harness. The developer profile no longer provides the built-in VSS Agent or its Agent REST API, so ask for a harness if you want the Web UI chat and Search tab. When the prompt does not name one, the skill asks whether to deploy NemoClaw and takes yes as the default. NemoClaw runs as a sandbox on the host and drives the deployment over its public routes.
+This deploys the profile unchanged, with an [OpenShell](/vision-agent/agent-harnesses/open-shell) sandbox as the agent harness. The developer profile no longer provides the built-in VSS Agent or its Agent REST API, so ask for a harness if you want the Web UI chat and Search tab. When the prompt does not name one, the skill asks whether to deploy the sandbox and takes yes as the default. The sandbox runs Hermes on the host and drives the deployment over its public routes.
 
 **Deploy prompt structure**
 
 ```text title="Deploy prompt structure"
-Deploy the VSS search profile with the NemoClaw agent harness so I can use the Web UI chat and Search tab.
+Deploy the VSS search profile with the sandbox harness so I can use the Web UI chat and Search tab.
 ```
 
 What the agent does:
@@ -98,17 +98,13 @@ What the agent does:
 3. Selects the `search` profile and a hardware profile that fits your system, then builds the deployment configuration.
 4. Reviews the configuration with you, then deploys the containers.
 5. Waits until all services are healthy and returns the endpoints available for the deployment.
-6. Brings up the NemoClaw sandbox against the deployed origin and reports its chat URL. You reach the deployment through that chat, and the Web UI's chat sidebar and Chat tab answer through it as well. The `/api`, `/chat`, and `/websocket` ingress routes are unavailable here. Operate this deployment with the prompts in Steps 2 to 7 below.
-
-<Note>
-NemoClaw's chat and the Web UI's chat surfaces both wait for a gateway token before they answer. For the token step, see [Agent harness](/vision-agent/build-vision-ai-skill#agent-harness).
-</Note>
+6. Brings up the sandbox against the deployed origin, wires the Web UI to it, and reports the sandbox name. You reach the deployment through the Web UI, or with `openshell sandbox exec -n <sandbox-name> -- hermes chat` on the host. The skill's UI overlay turns on the chat sidebar (`NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR`), the Chat tab (`NEXT_PUBLIC_ENABLE_CHAT_TAB`), and the Search tab (`NEXT_PUBLIC_ENABLE_SEARCH_TAB`). Keep the sidebar on: the Search tab submits its queries through it. The `/api`, `/chat`, and `/websocket` ingress routes are unavailable here. Operate this deployment with the prompts in Steps 2 to 7 below.
 
 ##### Custom search build
 
 The skill can also compose a stack from the capabilities you name rather than from a fixed profile. State the capabilities you want and how you intend to reach them. Do not name services or list what to exclude; the skill selects a Foundation and keeps only what your stated capabilities reach.
 
-This build carries no chat interface and no in-stack agent, so the VSS UI and Phoenix entries under [Service Endpoints](/vision-agent/agent-workflows/search#service-endpoints) do not apply to it. Kibana and the Video Analytics API are retained as browse surfaces over stored data, and retrieval runs through the `vss` CLI.
+This build carries no chat interface and no in-stack agent, so the VSS UI entry under [Service Endpoints](/vision-agent/agent-workflows/search#service-endpoints) does not apply to it. Kibana and the Video Analytics API are retained as browse surfaces over stored data, and retrieval runs through the `vss` CLI.
 
 **Deploy prompt structure**
 
@@ -140,7 +136,7 @@ On the single-GPU hosts described under [Step 1: Deploy the Search Agent](/visio
 What the agent does:
 
 1. Reads the skill and its search references to determine the Foundation, its authoritative service set, the GPU layout, and sizing.
-2. Composes the build as a delta on that Foundation. The VSS Agent, VSS Agent UI, Phoenix, and the LLM are dropped, because retrieval is driven through the CLI rather than a chat surface. RTVI-VLM is dropped as well unless you asked for verification or tag search.
+2. Composes the build as a delta on that Foundation. The VSS UI is dropped, because retrieval is driven through the CLI rather than a chat surface. RTVI-VLM is dropped as well unless you asked for verification or tag search.
 3. Runs pre-flight checks on the repo path, GPU and Docker runtime, and NGC credentials.
 4. Prepares the environment and the data directory tree, then writes the build artifacts under `_builds/<name>/`, including the resolved Compose file `resolved.yml`.
 5. Deploys the resolved Compose file and waits until every service reports healthy, then reports the build's public origin.
@@ -286,7 +282,7 @@ Tear down the search deployment and preserve the model caches.
 
 Bind-mounted data under `VSS_DATA_DIR`, such as Elasticsearch and Kafka data and VIOS recordings, survives either path and would carry into the next deployment. Clearing it is a separate step that needs root, so the agent will surface the command and confirm with you before running it.
 
-On the NemoClaw deployment the sandbox is a separate lifecycle from the containers, so tearing down one leaves the other running. Ask for the sandbox to be destroyed as well when you are finished with it.
+On the sandbox deployment the sandbox is a separate lifecycle from the containers, so tearing down one leaves the other running. Ask for the sandbox to be destroyed as well when you are finished with it.
 
 ### Manually
 
@@ -342,7 +338,7 @@ Offloading a model to a remote endpoint frees capacity on a shared GPU without c
 - **Remote VLM:** 2 GPUs. GPU 0 runs RTVI-CV alone; the VLM is offloaded.
 - **Remote LLM + VLM:** 2 GPUs, running the retrieval services only.
 
-Single-GPU hosts are the exception. On GB300, DGX Spark and AGX Thor the profile collapses every local service onto the one GPU. The two edge boards go further and require both models to be remote, since their GPU is already carrying the perception pipeline.
+Single-GPU hosts are the exception. On GB300, DGX Spark and AGX Thor the profile collapses every local service onto the one GPU. The two edge boards go further and run no model, since their GPU is already carrying the perception pipeline: RTVI-VLM is left out, and search returns unverified results.
 
 From the repository checkout root, enter the Compose deployment directory:
 
@@ -435,7 +431,7 @@ supersedes or augments this common default. Use the SBSA settings shown in the
 GB300 and DGX Spark tabs when deploying on those platforms.
 
 <Note>
-On the search profile the agent's media framing is set by `VLM_AGENT_MEDIA_MODE`, not by `VLM_MODE`. The remote-VLM layouts below keep `VLM_MODEL_TYPE=rtvi`, so the agent reaches the offloaded VLM through RTVI-VLM, which fetches the clip inside the deployment network and forwards it, and `VLM_AGENT_MEDIA_MODE` stays at its `local_shared` default. Point the agent straight at the remote endpoint with `VLM_MODEL_TYPE=nim` only together with `VLM_AGENT_MEDIA_MODE=remote`, as the DGX Spark and AGX Thor tabs do; without it the agent sends a deployment-internal clip URL that the remote endpoint cannot resolve.
+On the search profile the agent's media framing is set by `VLM_AGENT_MEDIA_MODE`, not by `VLM_MODE`. The remote-VLM layouts below keep `VLM_MODEL_TYPE=rtvi`, so the agent reaches the offloaded VLM through RTVI-VLM, which fetches the clip inside the deployment network and forwards it, and `VLM_AGENT_MEDIA_MODE` stays at its `local_shared` default. Point the agent straight at the remote endpoint with `VLM_MODEL_TYPE=nim` only together with `VLM_AGENT_MEDIA_MODE=remote`; without it the agent sends a deployment-internal clip URL that the remote endpoint cannot resolve.
 </Note>
 
 <Tabs>
@@ -752,60 +748,32 @@ RTVI_VLM_MODEL_PATH=none
 </Tabs>
 </Tab>
 <Tab title="DGX-SPARK">
-Search on DGX Spark runs both models remotely. The board's single GPU already carries the perception pipeline, so it can host neither a local LLM nor a local VLM, and RTVI-VLM is not deployed. Both models must point at remote endpoints, set through `LLM_BASE_URL` and `VLM_BASE_URL` below. Device ID overrides are not accepted on this platform; the profile places every local service on the board's GPU itself. DGX Spark is an SBSA host, so RTVI services need the `-sbsa` image tags.
+Search on DGX Spark runs no model. The board's single GPU already carries the perception pipeline, so RTVI-VLM is left out and search returns unverified results. Manual Compose does not make the board adjustments for you: set `COMPOSE_PROFILES` to the profile's list without `rtvi-vlm`, and place RTVI-CV and RTVI-Embed on GPU 0. DGX Spark is an SBSA host, so RTVI services need the `-sbsa` image tags.
 
-See [Configure the VLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm) for remote VLM endpoint options, [Configure the LLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-llm) for LLM options, and [Edge Deployment](/appendix/additional-deployments/edge-deployment) for this particular setup.
-
-<Tabs>
-<Tab title="Remote LLM + VLM">
-One GPU, carrying RTVI-CV and RTVI-Embed only. `VLM_AGENT_MEDIA_MODE=remote` switches the agent to inline base64 media framing, which the direct endpoint requires.
+See [Edge Deployment](/appendix/additional-deployments/edge-deployment) for this particular setup.
 
 ```ini
 HARDWARE_PROFILE=DGX-SPARK
 VSS_RT_CV_TAG=${VSS_DOCS_SBSA_IMAGE_TAG:-develop-latest-sbsa}
 VSS_RT_EMBED_TAG=${VSS_DOCS_SBSA_IMAGE_TAG:-develop-latest-sbsa}
-LLM_MODE=remote
-LLM_NAME_SLUG=none
-LLM_BASE_URL=https://<llm-endpoint-without-v1>
-LLM_NAME=<llm-model-id-from-v1-models>
-LLM_MODEL_TYPE=<nim-or-openai>
-VLM_MODE=remote
-VLM_NAME_SLUG=none
-VLM_BASE_URL=https://<vlm-endpoint-without-v1>
-VLM_NAME=<vlm-model-id-from-v1-models>
-VLM_MODEL_TYPE=nim
-VLM_PORT=30082
-VLM_AGENT_MEDIA_MODE=remote
+FIXED_SHARED_DEVICE_IDS='0'
+RT_CV_DEVICE_ID='0'
+RT_EMBED_DEVICE_ID='0'
+COMPOSE_PROFILES=kibana-init-container-search,vss-search-analytics-2d-fusion,vss-video-analytics-api,nvstreamer-2d-fusion,perception-2d-fusion,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-embed,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms
 ```
 </Tab>
-</Tabs>
-</Tab>
 <Tab title="AGX-THOR">
-Search on AGX Thor runs both models remotely. The board's single GPU already carries the perception pipeline, so it can host neither a local LLM nor a local VLM, and RTVI-VLM is not deployed. Both models must point at remote endpoints, set through `LLM_BASE_URL` and `VLM_BASE_URL` below. Device ID overrides are not accepted on this platform. The Nemotron Nano 9B v2 FP8 checkpoint that the base and alerts profiles run locally on Thor is not an option here, because search leaves no GPU headroom for it.
+Search on AGX Thor runs no model. The board's single GPU already carries the perception pipeline, so RTVI-VLM is left out and search returns unverified results. Manual Compose does not make the board adjustments for you: set `COMPOSE_PROFILES` to the profile's list without `rtvi-vlm`, and place RTVI-CV and RTVI-Embed on GPU 0.
 
-See [Configure the VLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-vlm) for remote VLM endpoint options, [Configure the LLM](/vision-agent/vss-agents/agent-customization/customize-models/configure-the-llm) for LLM options, and [Edge Deployment](/appendix/additional-deployments/edge-deployment) for this particular setup.
-
-<Tabs>
-<Tab title="Remote LLM + VLM">
-One GPU, carrying RTVI-CV and RTVI-Embed only.
+See [Edge Deployment](/appendix/additional-deployments/edge-deployment) for this particular setup.
 
 ```ini
 HARDWARE_PROFILE=AGX-THOR
-LLM_MODE=remote
-LLM_NAME_SLUG=none
-LLM_BASE_URL=https://<llm-endpoint-without-v1>
-LLM_NAME=<llm-model-id-from-v1-models>
-LLM_MODEL_TYPE=<nim-or-openai>
-VLM_MODE=remote
-VLM_NAME_SLUG=none
-VLM_BASE_URL=https://<vlm-endpoint-without-v1>
-VLM_NAME=<vlm-model-id-from-v1-models>
-VLM_MODEL_TYPE=nim
-VLM_PORT=30082
-VLM_AGENT_MEDIA_MODE=remote
+FIXED_SHARED_DEVICE_IDS='0'
+RT_CV_DEVICE_ID='0'
+RT_EMBED_DEVICE_ID='0'
+COMPOSE_PROFILES=kibana-init-container-search,vss-search-analytics-2d-fusion,vss-video-analytics-api,nvstreamer-2d-fusion,perception-2d-fusion,elasticsearch,elasticsearch-init-container,kafka,kafka-topic-init-container,redis,kibana,logstash,broker-health-check,vss-haproxy-ingress,rtvi-embed,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms
 ```
-</Tab>
-</Tabs>
 </Tab>
 <Tab title="OTHER">
 See [Local LLM and VLM deployments on OTHER hardware](/appendix/faq) for known limitations and constraints.
@@ -1071,6 +1039,10 @@ The Search tab includes a **Vision Agent** chat interface on the right side. All
 
 4. Enter a natural language query in the chat input at the bottom (e.g., `a person with green jacket`).
 5. Press Enter or click the send button to submit your query.
+
+<Note>
+Through NemoClaw or Hermes, the **Search media source type** and **Enable Critic** settings do not reach the harness: the UI adapter does not forward them, so the harness picks the source on its own. To search a specific source, name it in the query, or run `vss search run embed --query "<query>" --source-type rtsp` (or `video_file`) from the host. The CLI verifies results whenever the deployment has an RT-VLM route; `--critic-eval-count` caps how many hits it verifies.
+</Note>
 
 <img src="./assets/images/agent-workflows/search_chat_initial.png" alt="Vision Agent chat interface with source type selection and query input" width="382px" />
 

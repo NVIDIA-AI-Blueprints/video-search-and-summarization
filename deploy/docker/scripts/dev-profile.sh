@@ -1543,8 +1543,10 @@ function process_args() {
       # Search deploys a local RT-VLM (critic + video_understanding) that shares GPU 0
       # with RT-CV, while RT-Embed and the LLM share GPU 1, so two GPUs are the floor
       # unless --use-remote-vlm is provided. A single-GPU Brev launchable cannot host
-      # that layout, so fail fast instead of a broken deployment.
-      if [[ "${profile}" == "search" ]] && [[ "${hardware_profile}" != "GB300" ]] && [[ -n "${BREV_ENV_ID:-}" ]] && [[ "${vlm_mode}" != "remote" ]]; then
+      # that layout, so fail fast instead of a broken deployment. Edge search boards
+      # drop RT-VLM (see the edge block in generate_env), so the floor does not apply.
+      if [[ "${profile}" == "search" ]] && [[ "${hardware_profile}" != "GB300" ]] && [[ -n "${BREV_ENV_ID:-}" ]] && [[ "${vlm_mode}" != "remote" ]] \
+        && ! contains_element "${hardware_profile}" "${search_edge_hardware_profiles[@]}"; then
         local _brev_gpu_count
         _brev_gpu_count="$(get_nvidia_smi_gpu_count)"
         if [[ "${_brev_gpu_count}" =~ ^[0-9]+$ ]] && [[ "${_brev_gpu_count}" -gt 0 ]] && [[ "${_brev_gpu_count}" -lt 2 ]]; then

@@ -1711,6 +1711,10 @@ def _fake_streams() -> dict[str, str]:
     }
 
 
+def _fake_uploads() -> dict[str, dict[str, str]]:
+    return {sid: {"name": name, "stream_id": sid} for sid, name in _fake_streams().items()}
+
+
 _EMPTY_COUNTS = {"embed": 0, "raw": 0, "behavior": 0}
 
 
@@ -1733,6 +1737,7 @@ def _wipe_fakes(monkeypatch: Any, states: list[tuple[dict[str, str], dict[str, i
         return {"found": 2, "deleted": 2, "failed": [], "names": ["a", "b"]}
 
     monkeypatch.setattr(cleanup, "_index_state", _state)
+    monkeypatch.setattr(cleanup, "_kept_unknown", lambda _u: [])
     monkeypatch.setattr(cleanup, "clear_all_videos", _clear)
     monkeypatch.setattr(cleanup.requests, "post", lambda *_a, **_k: pytest.fail("the ingress refuses deletes"))
     return calls
@@ -1765,7 +1770,7 @@ def test_wipe_deletes_sources_and_waits_for_their_webhooks(monkeypatch: Any) -> 
     """Documents drain after the sources go; a late write resets the count."""
     from flows import cleanup
 
-    dirty = (_fake_streams(), {**_EMPTY_COUNTS, "embed": 9})
+    dirty = (_fake_uploads(), {**_EMPTY_COUNTS, "embed": 9})
     draining = ({}, {**_EMPTY_COUNTS, "embed": 4})
     empty = ({}, dict(_EMPTY_COUNTS))
     late = ({}, {**_EMPTY_COUNTS, "tags": 3})
@@ -1782,7 +1787,7 @@ def test_wipe_deletes_sources_and_waits_for_their_webhooks(monkeypatch: Any) -> 
 def test_wipe_names_leftover_documents_when_they_never_drain(monkeypatch: Any) -> None:
     from flows import cleanup
 
-    _wipe_fakes(monkeypatch, [(_fake_streams(), dict(_EMPTY_COUNTS)), ({}, {**_EMPTY_COUNTS, "raw": 1})])
+    _wipe_fakes(monkeypatch, [(_fake_uploads(), dict(_EMPTY_COUNTS)), ({}, {**_EMPTY_COUNTS, "raw": 1})])
     clock = _FakeClock()
     with pytest.raises(SystemExit, match="documents with no source"):
         cleanup.wipe_index(
@@ -1794,7 +1799,7 @@ def test_wipe_names_leftover_documents_when_they_never_drain(monkeypatch: Any) -
 def test_wipe_aborts_when_sources_keep_registering(monkeypatch: Any) -> None:
     from flows import cleanup
 
-    _wipe_fakes(monkeypatch, [(_fake_streams(), dict(_EMPTY_COUNTS))])
+    _wipe_fakes(monkeypatch, [(_fake_uploads(), dict(_EMPTY_COUNTS))])
     clock = _FakeClock()
     with pytest.raises(SystemExit, match="still registered"):
         cleanup.wipe_index(
@@ -1806,7 +1811,7 @@ def test_wipe_aborts_when_sources_keep_registering(monkeypatch: Any) -> None:
 def test_wipe_aborts_when_a_source_will_not_delete(monkeypatch: Any) -> None:
     from flows import cleanup
 
-    _wipe_fakes(monkeypatch, [(_fake_streams(), dict(_EMPTY_COUNTS))])
+    _wipe_fakes(monkeypatch, [(_fake_uploads(), dict(_EMPTY_COUNTS))])
     monkeypatch.setattr(
         cleanup, "clear_all_videos", lambda *_a: {"found": 4, "deleted": 3, "failed": ["x"], "names": []}
     )
@@ -1814,30 +1819,21 @@ def test_wipe_aborts_when_a_source_will_not_delete(monkeypatch: Any) -> None:
         cleanup.wipe_index("https://h:30888", "https://h:7777", sleep=lambda _s: None)
 
 
-def test_the_wipe_deletes_uploaded_files_through_vst_and_never_an_rtsp_camera(monkeypatch: Any) -> None:
-    """Deleting a camera also deletes its VST storage, and this eval never reads its indexes."""
-    from flows import cleanup
+class _VST:
+    """A fake VST: ``/sensor/streams``, ``/storage/timelines`` and the deletes.
 
-    listed = {
-        "f1": {"name": "1219", "url": "/storage/1219.mp4"},
-        "c1": {"name": "dock_cam", "url": "rtsp://cam/dock"},
-        "f2": {"name": "video_00570.mp4", "url": ""},
-    }
-    timelines = {
-        "f1": [
-            {"startTime": "2025-01-01T00:00:10.000Z", "endTime": "2025-01-01T00:00:20.000Z"},
-            {"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T00:00:05.000Z"},
-        ],
-        "c1": [{"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T01:00:00.000Z"}],
-    }
-    monkeypatch.setattr(cleanup, "list_sensor_sources", lambda _u: dict(listed))
-    calls: list[tuple[str, dict[str, str] | None]] = []
+    A storage delete drops the file's recordings and its sensor, unless the
+    stream is in ``protected``; a sensor delete drops only the sensor.
+    """
+
+    def __init__(self, sensors: dict[str, list[dict[str, Any]]], timelines: dict[str, Any]) -> None:
+        self.sensors, self.timelines = sensors, timelines
+        self.protected: set[str] = set()
+        self.calls: list[tuple[str, dict[str, str] | None]] = []
 
     class _Resp:
-        status_code = 200
-
-        def __init__(self, body: Any = None) -> None:
-            self._body = body
+        def __init__(self, body: Any = None, status: int = 200) -> None:
+            self._body, self.status_code = body, status
 
         def raise_for_status(self) -> None:
             return None
@@ -1845,51 +1841,138 @@ def test_the_wipe_deletes_uploaded_files_through_vst_and_never_an_rtsp_camera(mo
         def json(self) -> Any:
             return self._body
 
-    def _get(url: str, **_k: Any) -> _Resp:
+    def get(self, url: str, **_k: Any) -> Any:
+        if url.endswith("/vst/api/v1/sensor/streams"):
+            return self._Resp([{sid: streams} for sid, streams in self.sensors.items()])
         assert url == "https://h:30888/vst/api/v1/storage/timelines"
-        return _Resp(timelines)
+        # Real VST answers ``null`` once it holds no recording at all.
+        return self._Resp(dict(self.timelines) or None)
 
-    def _delete(url: str, params: dict[str, str] | None = None, **_k: Any) -> _Resp:
-        calls.append((url, params))
-        stream_id = url.rsplit("/", 1)[-1]
-        listed.pop(stream_id, None)  # the storage delete also deregisters a file
-        return _Resp()
+    def delete(self, url: str, params: dict[str, str] | None = None, **_k: Any) -> Any:
+        self.calls.append((url, params))
+        key = url.rsplit("/", 1)[-1]
+        if "/storage/file/" in url and key not in self.protected:
+            self.timelines.pop(key, None)
+            for sid, streams in list(self.sensors.items()):
+                if any(st.get("streamId") == key for st in streams):
+                    self.sensors.pop(sid)
+        elif "/sensor/" in url:
+            self.sensors.pop(key, None)
+        return self._Resp()
 
-    monkeypatch.setattr(cleanup.requests, "get", _get)
-    monkeypatch.setattr(cleanup.requests, "delete", _delete)
-    out = cleanup.clear_all_videos("https://h:30888")
+    def install(self, monkeypatch: Any, cleanup: Any) -> None:
+        monkeypatch.setattr(cleanup.requests, "get", self.get)
+        monkeypatch.setattr(cleanup.requests, "delete", self.delete)
 
-    assert calls == [
-        (
-            "https://h:30888/vst/api/v1/storage/file/f1",
-            {"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T00:00:20.000Z"},
-        ),
-        ("https://h:30888/vst/api/v1/sensor/f2", None),
-    ]
-    assert out["deleted"] == 2 and out["failed"] == []
-    assert out["kept_rtsp"] == ["dock_cam"]
-    assert "c1" in listed
+
+def _stream(name: str, stream_id: str, url: str, main: bool = True) -> dict[str, Any]:
+    return {"name": name, "streamId": stream_id, "url": url, "isMain": main}
+
+
+_SEG = {"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T00:00:05.000Z"}
+
+
+def test_the_wipe_deletes_identified_uploads_by_their_stream_id(monkeypatch: Any) -> None:
+    """The timeline is keyed by stream ID, which need not equal the sensor ID."""
+    from flows import cleanup
+
+    vst = _VST(
+        {
+            "sensor-a": [_stream("1219", "stream-a", "/storage/1219.mp4")],
+            "c1": [_stream("dock_cam", "c1", "rtsp://cam/dock")],
+            "c2": [_stream("gate_cam", "c2", "rtsps://cam/gate")],
+        },
+        {
+            "stream-a": [
+                {"startTime": "2025-01-01T00:00:10.000Z", "endTime": "2025-01-01T00:00:20.000Z"},
+                _SEG,
+            ],
+            "c1": [_SEG],
+            "c2": [_SEG],
+        },
+    )
+    vst.install(monkeypatch, cleanup)
+    out = cleanup.clear_all_videos("https://h:30888", sleep=lambda _s: None)
+
+    assert vst.calls == [(
+        "https://h:30888/vst/api/v1/storage/file/stream-a",
+        {"startTime": "2025-01-01T00:00:00.000Z", "endTime": "2025-01-01T00:00:20.000Z"},
+    )]
+    assert out["deleted"] == 1 and out["failed"] == []
+    assert out["kept_rtsp"] == ["dock_cam", "gate_cam"]
+    assert {"c1", "c2"} <= set(vst.sensors)
+
+
+def test_the_wipe_never_deletes_a_source_it_cannot_identify_as_an_upload(monkeypatch: Any) -> None:
+    """VIOS blanks a disabled camera's URL while its recordings stay; that is not an upload."""
+    from flows import cleanup
+
+    vst = _VST(
+        {
+            "d1": [_stream("disabled_cam", "d1", "")],
+            "m1": [_stream("two_streams", "m1a", "/x.mp4", main=False), _stream("two_streams", "m1b", "/y.mp4", main=False)],
+        },
+        {"d1": [_SEG], "m1a": [_SEG]},
+    )
+    vst.install(monkeypatch, cleanup)
+    out = cleanup.clear_all_videos("https://h:30888", sleep=lambda _s: None)
+
+    assert vst.calls == []
+    assert out["found"] == 0 and out["kept_unknown"] == ["disabled_cam", "two_streams"]
+
+
+def test_the_wipe_refuses_an_upload_whose_timeline_never_appears(monkeypatch: Any) -> None:
+    """Deregistering it would orphan the stored file and still count it deleted."""
+    from flows import cleanup
+
+    vst = _VST({"f1": [_stream("1219", "f1", "/storage/1219.mp4")]}, {})
+    vst.install(monkeypatch, cleanup)
+    clock = _FakeClock()
+    out = cleanup.clear_all_videos("https://h:30888", sleep=clock.sleep, clock=clock)
+
+    assert vst.calls == []
+    assert out["deleted"] == 0 and out["failed"] == ["1219"]
+    assert "f1" in vst.sensors
+
+
+def test_the_wipe_waits_for_a_late_timeline(monkeypatch: Any) -> None:
+    from flows import cleanup
+
+    vst = _VST({"f1": [_stream("1219", "f1", "/storage/1219.mp4")]}, {})
+    vst.install(monkeypatch, cleanup)
+    clock = _FakeClock()
+
+    def _sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        vst.timelines["f1"] = [_SEG]
+
+    out = cleanup.clear_all_videos("https://h:30888", sleep=_sleep, clock=clock)
+
+    assert out["deleted"] == 1 and out["failed"] == []
+
+
+def test_the_wipe_does_not_count_a_delete_vst_did_not_complete(monkeypatch: Any) -> None:
+    """A 200 that left protected recordings behind is not a removal."""
+    from flows import cleanup
+
+    vst = _VST({"f1": [_stream("1219", "f1", "/storage/1219.mp4")]}, {"f1": [_SEG]})
+    vst.protected.add("f1")
+    vst.install(monkeypatch, cleanup)
+    clock = _FakeClock()
+    out = cleanup.clear_all_videos("https://h:30888", sleep=clock.sleep, clock=clock)
+
+    assert out["deleted"] == 0 and out["failed"] == ["1219"]
 
 
 def test_the_wipe_refuses_a_file_whose_timeline_it_cannot_read(monkeypatch: Any) -> None:
     """A null timeline is not "nothing recorded"; deleting only the sensor would leave the file."""
     from flows import cleanup
 
-    monkeypatch.setattr(cleanup, "list_sensor_sources", lambda _u: {"f1": {"name": "1219", "url": ""}})
+    vst = _VST({"f1": [_stream("1219", "f1", "/storage/1219.mp4")]}, {"f1": None})
+    vst.install(monkeypatch, cleanup)
+    out = cleanup.clear_all_videos("https://h:30888", sleep=lambda _s: None)
 
-    class _Resp:
-        status_code = 200
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> Any:
-            return {"f1": None}
-
-    monkeypatch.setattr(cleanup.requests, "get", lambda *_a, **_k: _Resp())
-    monkeypatch.setattr(cleanup.requests, "delete", lambda *_a, **_k: pytest.fail("must not delete"))
-    out = cleanup.clear_all_videos("https://h:30888")
-
+    assert vst.calls == []
     assert out["deleted"] == 0 and out["failed"] == ["1219"]
 
 
@@ -1897,24 +1980,22 @@ def test_the_agent_flows_wipe_through_the_agent(monkeypatch: Any) -> None:
     """With an agent, its DELETE clears the documents too, so webhooks may be off."""
     from flows import cleanup
 
-    monkeypatch.setattr(
-        cleanup,
-        "list_sensor_sources",
-        lambda _u: {"f1": {"name": "1219", "url": ""}, "c1": {"name": "dock_cam", "url": "rtsp://cam/1"}},
+    vst = _VST(
+        {"f1": [_stream("1219", "s1", "/storage/1219.mp4")], "c1": [_stream("dock_cam", "c1", "rtsp://cam/1")]},
+        {"s1": [_SEG], "c1": [_SEG]},
     )
-    calls: list[str] = []
+    vst.install(monkeypatch, cleanup)
 
-    class _Resp:
-        status_code = 200
+    def _agent_delete(url: str, **_k: Any) -> Any:
+        vst.calls.append((url, None))
+        if url == "https://h:8000/api/v1/videos/f1":
+            vst.sensors.pop("f1"), vst.timelines.pop("s1")
+        return vst._Resp()
 
-        def raise_for_status(self) -> None:
-            return None
+    monkeypatch.setattr(cleanup.requests, "delete", _agent_delete)
+    out = cleanup.clear_all_videos("https://h:30888", "https://h:8000", sleep=lambda _s: None)
 
-    monkeypatch.setattr(cleanup.requests, "get", lambda *_a, **_k: pytest.fail("must not read VST timelines"))
-    monkeypatch.setattr(cleanup.requests, "delete", lambda url, **_k: calls.append(url) or _Resp())
-    out = cleanup.clear_all_videos("https://h:30888", "https://h:8000")
-
-    assert calls == ["https://h:8000/api/v1/videos/f1"]
+    assert vst.calls == [("https://h:8000/api/v1/videos/f1", None)]
     assert out["deleted"] == 1 and out["kept_rtsp"] == ["dock_cam"]
 
 
