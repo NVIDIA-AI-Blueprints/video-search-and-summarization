@@ -201,25 +201,30 @@ def container_tag_errors(
 
 
 def alerts_ui_errors(document: dict[str, Any]) -> list[str]:
-    """Reject CV verification controls on an always-on RT-VLM deployment."""
+    """Keep Alerts visible and hide CV verification on always-on RT-VLM."""
     services = document.get("services") or {}
     bridge = services.get("alert-bridge")
     ui = services.get("vss-ui")
     if not isinstance(bridge, dict) or not isinstance(ui, dict):
         return []
+    errors = []
+    ui_env = dict(iter_env(ui))
+    if str(ui_env.get("NEXT_PUBLIC_ENABLE_ALERTS_TAB", "true")).lower() != "true":
+        errors.append(
+            "service 'vss-ui' hides Alerts; set NEXT_PUBLIC_ENABLE_ALERTS_TAB=true "
+            "in override.env and regenerate resolved.yml"
+        )
     bridge_env = dict(iter_env(bridge))
     if str(bridge_env.get("ALERT_AGENT_ALWAYS_ON", "")).lower() != "true":
-        return []
+        return errors
     key = "NEXT_PUBLIC_ALERTS_TAB_MANAGE_ALERTS_SUB_TAB_ENABLE_CV_ALERTS_VERIFICATION"
-    value = dict(iter_env(ui)).get(key)
-    if value is False or value == "false":
-        return []
-    return [
-        (
+    value = ui_env.get(key)
+    if value is not False and value != "false":
+        errors.append(
             f"service 'vss-ui' must set {key}=false for always-on RT-VLM alerts; "
             "set it in override.env and regenerate resolved.yml"
         )
-    ]
+    return errors
 
 
 def validate_document(

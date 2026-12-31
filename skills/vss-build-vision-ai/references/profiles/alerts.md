@@ -40,7 +40,7 @@ nvstreamer-alerts,kibana-init-container-alerts,vss-video-analytics-api,vss-va-mc
 
 Stock modes keep `vss-va-mcp` because `vss-agent` still calls
 `video_analytics_mcp` from `incident_report_agent` and `rtvi_vlm_alert`. A
-NemoClaw or host-CLI delta removes both keys; SOP-report deltas that need MCP
+sandbox or host-CLI delta removes both keys; SOP-report deltas that need MCP
 without the agent add `vss-va-mcp` explicitly (`services/sop.md`).
 
 ## Capability owners present
@@ -97,6 +97,10 @@ Verify the resolved `vss-behavior-analytics-alerts` config bind source selects
 the expected file before deployment.
 
 ### Mode-selected Manage Alerts editors
+
+When `alert-bridge` and `vss-ui` are present, set `NEXT_PUBLIC_ENABLE_ALERTS_TAB=true`
+in `override.env`. The `base`, `lvs` and `search` Foundations hide the tab.
+Verify that `vss-ui` receives `true` in `resolved.yml`.
 
 Materialize both Manage Alerts flags in the build's `override.env` using the
 selected `MODE`, matching `set_alerts_ui_rule_kinds_from_mode` in
@@ -157,7 +161,7 @@ if grep -qx vss-ui <<<"$services"; then
 fi
 ```
 
-A NemoClaw or host-CLI delta omits both `vss-agent` and `vss-va-mcp`, so neither
+A sandbox or host-CLI delta omits both `vss-agent` and `vss-va-mcp`, so neither
 `:8000` nor `:9901` is probed. The API and Alert Bridge probes still apply.
 
 For `2d_cv`, also require `vss-rtvi-cv`, `vss-behavior-analytics`, and the
