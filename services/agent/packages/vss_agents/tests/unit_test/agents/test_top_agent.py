@@ -46,6 +46,7 @@ from vss_agents.agents.top_agent import TopAgentState
 from vss_agents.agents.top_agent import _augment_context_clip_offsets
 from vss_agents.agents.top_agent import _looks_like_plan
 from vss_agents.agents.top_agent import _store_identical_tool_call_outcome
+from vss_agents.agents.top_agent import _tool_response_failed
 from vss_agents.agents.top_agent import identical_tool_call_key
 from vss_agents.agents.top_agent import strip_frontend_tags
 from vss_agents.agents.top_agent import trace_step_title
@@ -486,6 +487,7 @@ class TestRequestOptionsContext:
         agent.llm = MagicMock()
         agent.llm.ainvoke = AsyncMock(return_value=AIMessage(content="1. [x] Fabricated successful result."))
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="What happened in warehouse_safety_001?"),
             plan="1. [ ] Call `video_understanding` to analyze the video.",
@@ -531,6 +533,7 @@ class TestRequestOptionsContext:
         agent.llm = MagicMock()
         agent.llm.ainvoke = AsyncMock(return_value=AIMessage(content="1. [x] Fabricated successful result."))
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="Run the calculation."),
             plan="1. [ ] Call `python_executor`.",
@@ -571,6 +574,7 @@ class TestRequestOptionsContext:
             )
         )
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="What happened on both cameras?"),
             plan="1. [ ] Inspect camera one.\n2. [ ] Inspect camera two.",
@@ -629,6 +633,7 @@ class TestRequestOptionsContext:
             )
         )
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(
                 content="Generate a report for the last verified alert of sensor vss-sample-warehouse-4min"
@@ -700,6 +705,7 @@ class TestRequestOptionsContext:
         agent.llm = MagicMock()
         agent.llm.ainvoke = AsyncMock(return_value=AIMessage(content="VLM analysis output: 3."))
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="Generate a report for the last verified alert."),
             plan="1. [x] Call `rtvi_vlm_alert`.\n2. [ ] Call `video_understanding_iso`.",
@@ -729,6 +735,63 @@ class TestRequestOptionsContext:
         assert _looks_like_plan("1. Call `rtvi_vlm_alert` with action=get_incidents.")
 
     @pytest.mark.asyncio
+    async def test_plan_update_prompt_lists_registered_tools(self, monkeypatch):
+        """The rewrite call must see the tool names, or it can invent tool names in plan steps."""
+        monkeypatch.setattr("vss_agents.agents.top_agent.get_stream_writer", lambda: lambda _chunk: None)
+
+        agent = TopAgent.__new__(TopAgent)
+        agent.llm = MagicMock()
+        agent.llm.ainvoke = AsyncMock(
+            return_value=AIMessage(content="1. [x] Call `vst_video_list`.\n2. [ ] Summarize.")
+        )
+        agent.callbacks = []
+        agent.tools_dict = {
+            "vst_video_list": SimpleNamespace(name="vst_video_list", description="List videos."),
+            "video_understanding": SimpleNamespace(name="video_understanding", description="Answer video questions."),
+        }
+        state = TopAgentState(
+            current_message=HumanMessage(content="List the videos."),
+            plan="1. [ ] Call `vst_video_list`.\n2. [ ] Summarize.",
+            agent_scratchpad=[
+                AIMessage(content="", tool_calls=[{"name": "vst_video_list", "args": {}, "id": "call_1"}]),
+                ToolMessage(name="vst_video_list", tool_call_id="call_1", content="a.mp4"),
+            ],
+            options=AgentRequestOptions(),
+        )
+
+        await agent._plan_update_node(state)
+
+        system_prompt = agent.llm.ainvoke.await_args.args[0][0].content
+        assert "Available tools:" in system_prompt
+        assert "- vst_video_list\n- video_understanding\n" in system_prompt
+        assert "List videos." not in system_prompt
+        assert "mark the step UNAVAILABLE" in system_prompt
+
+    @pytest.mark.asyncio
+    async def test_unknown_tool_result_is_an_error_that_lists_available_tools(self, monkeypatch):
+        monkeypatch.setattr("vss_agents.agents.top_agent.get_stream_writer", lambda: lambda _chunk: None)
+
+        agent = TopAgent.__new__(TopAgent)
+        agent.tools_dict = {"vst_video_list": SimpleNamespace(name="vst_video_list", description="List videos.")}
+        agent.subagent_names = set()
+        agent.callbacks = []
+        state = TopAgentState(
+            agent_scratchpad=[
+                AIMessage(content="", tool_calls=[{"name": "made_up_tool", "args": {}, "id": "call_1"}]),
+            ],
+            options=AgentRequestOptions(),
+        )
+
+        result = await agent.tool_or_subagent_node(state)
+
+        tool_message = result.agent_scratchpad[-1]
+        assert tool_message.status == "error"
+        assert "made_up_tool" in tool_message.content
+        assert "vst_video_list" in tool_message.content
+        # An error status keeps the plan-update step from marking the call as completed.
+        assert _tool_response_failed(tool_message)
+
+    @pytest.mark.asyncio
     async def test_plan_update_keeps_plan_when_model_returns_only_reasoning(self, monkeypatch):
         """With llm_reasoning on, the model can emit reasoning and no content.
 
@@ -743,6 +806,7 @@ class TestRequestOptionsContext:
             return_value=AIMessage(content="<think>Okay, let's see. The user wants me to analyze the video.</think>")
         )
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="Generate a report for the last verified alert."),
             plan="1. [x] Call `rtvi_vlm_alert`.\n2. [ ] Call `video_understanding_iso`.",
@@ -782,6 +846,7 @@ class TestRequestOptionsContext:
             )
         )
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="Generate a report for the last verified alert."),
             plan="1. [x] Call `rtvi_vlm_alert`.\n2. [ ] Call `video_understanding_iso`.",
@@ -811,6 +876,7 @@ class TestRequestOptionsContext:
         agent.llm = MagicMock()
         agent.llm.ainvoke = AsyncMock(return_value=AIMessage(content="<think>reasoning only</think>"))
         agent.callbacks = []
+        agent.tools_dict = {}
         state = TopAgentState(
             current_message=HumanMessage(content="Generate a report."),
             plan="1. [ ] Call `video_understanding_iso`.",
@@ -1570,6 +1636,7 @@ class TestIdenticalToolCallCap:
         agent.llm = MagicMock()
         agent.llm.ainvoke = AsyncMock(return_value=AIMessage(content="<think>retry</think>"))
         agent.callbacks = []
+        agent.tools_dict = {}
         skip_content = DUPLICATE_TOOL_CALL_FAILED_SKIP_MESSAGE.format(
             attempts=MAX_IDENTICAL_TOOL_CALL_ATTEMPTS,
             last_error="Tool call failed: backend unavailable",
