@@ -711,6 +711,37 @@ class TestEnabledMode:
             enabled_recorder._KNOWN_SENSOR_IDS.update(saved_known)
             enabled_recorder._MAX_SENSOR_IDS = saved_max
 
+    def test_max_sensor_ids_defaults_to_128(self, enabled_recorder):
+        assert enabled_recorder.DEFAULT_MAX_SENSOR_IDS == 128
+        assert enabled_recorder.max_sensor_ids() == 128
+
+    def test_set_max_sensor_ids_moves_the_overflow_point(self, enabled_recorder):
+        """The configured cap, not the default, decides when new IDs overflow."""
+        saved_known = enabled_recorder._KNOWN_SENSOR_IDS.copy()
+        saved_max = enabled_recorder._MAX_SENSOR_IDS
+        try:
+            enabled_recorder._KNOWN_SENSOR_IDS.clear()
+            enabled_recorder.set_max_sensor_ids(3)
+            assert enabled_recorder.max_sensor_ids() == 3
+            for i in range(3):
+                assert enabled_recorder._sanitize_sensor_id(f"cfg-{i}") == f"cfg-{i}"
+            assert enabled_recorder._sanitize_sensor_id("cfg-3") == "unknown_overflow"
+
+            # Raising the cap at runtime admits new IDs again.
+            enabled_recorder.set_max_sensor_ids(4)
+            assert enabled_recorder._sanitize_sensor_id("cfg-3") == "cfg-3"
+        finally:
+            enabled_recorder._KNOWN_SENSOR_IDS.clear()
+            enabled_recorder._KNOWN_SENSOR_IDS.update(saved_known)
+            enabled_recorder._MAX_SENSOR_IDS = saved_max
+
+    @pytest.mark.parametrize("bad", [0, -1, "256", 1.5, True, None])
+    def test_set_max_sensor_ids_rejects_non_positive_int(self, enabled_recorder, bad):
+        saved_max = enabled_recorder._MAX_SENSOR_IDS
+        with pytest.raises(ValueError, match="per_sensor_labels_max_sensors"):
+            enabled_recorder.set_max_sensor_ids(bad)
+        assert enabled_recorder._MAX_SENSOR_IDS == saved_max
+
     def test_sanitize_sensor_id_overflow_routes_to_unknown_overflow_series(self, enabled_recorder):
         """End-to-end: when the cap is reached, ``record_event_complete``
         must route the overflowing sensor's metric increment to
