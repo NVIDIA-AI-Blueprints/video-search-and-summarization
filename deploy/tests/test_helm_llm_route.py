@@ -86,6 +86,10 @@ def _render(profile: str, overrides: tuple[str, ...] = ()) -> str:
         # base and lvs ship it off by default; setting it on the others is a no-op.
         "--set",
         "vssIngress.enabled=true",
+        # The NIM is off by default outside lvs; turn it on to exercise the route.
+        # Later --set overrides win, so the fail-closed cases still apply.
+        "--set",
+        "nims.nemotron35.enabled=true",
     ]
     for override in overrides:
         cmd.extend(["--set", override])

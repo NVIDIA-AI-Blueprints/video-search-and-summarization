@@ -1,5 +1,5 @@
 ## Description: <br>
-Generates VSS video summary reports with LVS HITL and optional Enterprise RAG document grounding. <br>
+Deprecated. Redirects frag/RAG-assisted video report requests to `vss-generate-video-report`; the LVS developer profile no longer ships the in-stack agent this skill drove. Removed in the next release. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

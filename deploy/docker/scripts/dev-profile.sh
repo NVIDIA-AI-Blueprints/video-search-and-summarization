@@ -726,11 +726,11 @@ function usage() {
   echo "                                     - IGX-THOR"
   echo "                                     - AGX-THOR"
   echo "                                     - OTHER"
-  echo "                                   • RTXPRO4500BW is only valid for alerts with a remote LLM"
+  echo "                                   • RTXPRO4500BW is only valid for alerts"
   echo "                                   • DGX-SPARK, IGX-THOR, and AGX-THOR only valid when profile is base or alerts"
   echo "                                   • profile search additionally supported on DGX-SPARK and AGX-THOR (not IGX-THOR):"
-  echo "                                     VLM must be remote (--use-remote-vlm); LLM defaults to remote, pass"
-  echo "                                     --llm <model> to host it on the board's single GPU"
+  echo "                                     no local VLM; no LLM or VLM endpoint is needed, and search"
+  echo "                                     returns unverified results (no RT-VLM)"
   echo "                                   • DGX-SPARK, IGX-THOR, AGX-THOR: --llm-device-id, --vlm-device-id not accepted"
   echo "                                   • GB300 is valid for search; local model device IDs must match. A unique GB300 is auto-detected when IDs are omitted"
   echo "  -i, --host-ip                    Host IP."
@@ -793,6 +793,17 @@ function contains_element() {
     fi
   done
   return 1
+}
+
+# True when the profile's Compose service list starts an LLM. Only lvs names the
+# LLM service; base, alerts and search run none, so their LLM checks, LLM
+# endpoint requirements and /v1/models lookups are skipped.
+function profile_runs_llm() {
+  local _profile_dir="${deployment_directory}/developer-profiles/dev-profile-${1}"
+  local _files=()
+  [[ -f "${_profile_dir}/.env" ]] && _files+=("${_profile_dir}/.env")
+  [[ -f "${_profile_dir}/overrides.env" ]] && _files+=("${_profile_dir}/overrides.env")
+  [[ ${#_files[@]} -gt 0 ]] && grep -qF 'llm_${LLM_MODE}_${LLM_NAME_SLUG}' "${_files[@]}"
 }
 
 function validate_args() {
@@ -1044,17 +1055,13 @@ function process_args() {
         ((_all_good++))
       fi
 
-      # RTX PRO 4500 Blackwell is validated only for Alerts with a remote LLM.
+      # RTX PRO 4500 Blackwell is validated only for Alerts, which runs no LLM.
       # Keep this policy outside SKIP_HARDWARE_CHECK: that escape hatch skips
       # host probing in CI, not unsupported profile/model combinations.
       case "${hardware_profile}" in
         RTXPRO4500BW)
           if [[ "${profile}" != "alerts" ]]; then
             echo "[ERROR] Hardware profile 'RTXPRO4500BW' is only valid for profile alerts, not '${profile}'"
-            ((_all_good++))
-          fi
-          if ! contains_element "use-remote-llm" "${options_provided[@]}"; then
-            echo "[ERROR] Hardware profile 'RTXPRO4500BW' requires --use-remote-llm with LLM_ENDPOINT_URL"
             ((_all_good++))
           fi
           ;;
@@ -1228,29 +1235,31 @@ function process_args() {
       # Only the endpoint URLs are needed; --use-remote-llm/--use-remote-vlm are
       # accepted but redundant. --llm/--vlm still name the *remote* model when
       # the matching --use-remote-* flag is passed.
+      #
+      # The stock search profile runs no LLM, so only the VLM endpoint is
+      # required unless the profile's service list names an LLM.
       if contains_element "${hardware_profile}" "${search_edge_hardware_profiles[@]}" && [[ "${profile}" == "search" ]]; then
-        if contains_element "llm" "${options_provided[@]}" && ! contains_element "use-remote-llm" "${options_provided[@]}"; then
-          echo "[ERROR] Search on ${hardware_profile} cannot host a local LLM: the board's only GPU already carries the perception pipeline. Use --use-remote-llm with LLM_ENDPOINT_URL."
-          ((_all_good++))
+        if profile_runs_llm "${profile}"; then
+          if contains_element "llm" "${options_provided[@]}" && ! contains_element "use-remote-llm" "${options_provided[@]}"; then
+            echo "[ERROR] Search on ${hardware_profile} cannot host a local LLM: the board's only GPU already carries the perception pipeline. Use --use-remote-llm with LLM_ENDPOINT_URL."
+            ((_all_good++))
+          fi
+          # The endpoint is read here because llm_base_url is only populated by
+          # the --use-remote-llm option handler.
+          edge_force_remote_llm=1
+          llm_base_url="${llm_base_url:-${LLM_ENDPOINT_URL:-}}"
+          if [[ -z "${llm_base_url}" ]]; then
+            echo "[ERROR] Search on ${hardware_profile} uses a remote LLM: set LLM_ENDPOINT_URL."
+            ((_all_good++))
+          fi
         fi
         if contains_element "vlm" "${options_provided[@]}" && ! contains_element "use-remote-vlm" "${options_provided[@]}"; then
           echo "[ERROR] Search on ${hardware_profile} cannot host a local VLM: the board's only GPU already carries the perception pipeline. Use --use-remote-vlm with VLM_ENDPOINT_URL."
           ((_all_good++))
         fi
-        # The endpoints are read here because llm_base_url/vlm_base_url are only
-        # populated by the --use-remote-* option handlers.
-        edge_force_remote_llm=1
-        llm_base_url="${llm_base_url:-${LLM_ENDPOINT_URL:-}}"
-        if [[ -z "${llm_base_url}" ]]; then
-          echo "[ERROR] Search on ${hardware_profile} uses a remote LLM: set LLM_ENDPOINT_URL."
-          ((_all_good++))
-        fi
-        edge_force_remote_vlm=1
-        vlm_base_url="${vlm_base_url:-${VLM_ENDPOINT_URL:-}}"
-        if [[ -z "${vlm_base_url}" ]]; then
-          echo "[ERROR] Search on ${hardware_profile} uses a remote VLM: set VLM_ENDPOINT_URL."
-          ((_all_good++))
-        fi
+        # No VLM endpoint is required. These boards drop rtvi-vlm, and the
+        # profile has no agent to call a remote VLM, so search returns
+        # unverified results. --use-remote-vlm is still accepted.
       fi
 
       # Alerts or base profile on IGX-THOR or AGX-THOR: VLM options are not accepted (VLM is fixed for this configuration).
@@ -1385,7 +1394,8 @@ function process_args() {
 
       # L40S (48 GB) cannot share the LLM with another NIM (no hw-L40S-shared.env).
       # Search RT-VLM may share GPU 0 with RT-CV. LLM and VLM still cannot share a GPU.
-      if [[ "${hardware_profile}" == "L40S" ]]; then
+      # A profile that starts no LLM has nothing to place, so skip both checks.
+      if [[ "${hardware_profile}" == "L40S" ]] && profile_runs_llm "${profile}"; then
         if [[ "${llm_mode}" == "local_shared" ]]; then
           echo "[ERROR] On L40S, the device ID for the LLM cannot be shared with other services"
           ((_all_good++))
@@ -1533,8 +1543,10 @@ function process_args() {
       # Search deploys a local RT-VLM (critic + video_understanding) that shares GPU 0
       # with RT-CV, while RT-Embed and the LLM share GPU 1, so two GPUs are the floor
       # unless --use-remote-vlm is provided. A single-GPU Brev launchable cannot host
-      # that layout, so fail fast instead of a broken deployment.
-      if [[ "${profile}" == "search" ]] && [[ "${hardware_profile}" != "GB300" ]] && [[ -n "${BREV_ENV_ID:-}" ]] && [[ "${vlm_mode}" != "remote" ]]; then
+      # that layout, so fail fast instead of a broken deployment. Edge search boards
+      # drop RT-VLM (see the edge block in generate_env), so the floor does not apply.
+      if [[ "${profile}" == "search" ]] && [[ "${hardware_profile}" != "GB300" ]] && [[ -n "${BREV_ENV_ID:-}" ]] && [[ "${vlm_mode}" != "remote" ]] \
+        && ! contains_element "${hardware_profile}" "${search_edge_hardware_profiles[@]}"; then
         local _brev_gpu_count
         _brev_gpu_count="$(get_nvidia_smi_gpu_count)"
         if [[ "${_brev_gpu_count}" =~ ^[0-9]+$ ]] && [[ "${_brev_gpu_count}" -gt 0 ]] && [[ "${_brev_gpu_count}" -lt 2 ]]; then
@@ -1593,7 +1605,8 @@ function print_args() {
 
     echo "llm-mode:                  ${_llm_mode}"
     local _llm_model
-    if [[ "${_llm_mode}" == "remote" ]] && [[ -n "${llm_base_url}" ]]; then
+    # A profile that starts no LLM never queries the endpoint's /v1/models.
+    if [[ "${_llm_mode}" == "remote" ]] && [[ -n "${llm_base_url}" ]] && profile_runs_llm "${profile}"; then
       if [[ -n "${llm}" ]]; then
         _llm_model="${llm}"
       else
@@ -1837,14 +1850,16 @@ function state_up() {
     local _llm_name
     if [[ -n "${llm}" ]]; then
       _llm_name="${llm}"
-    else
+    elif profile_runs_llm "${profile}"; then
       _llm_name="$(get_remote_model_name "${llm_base_url}" "llm")"
       if [[ -z "${_llm_name}" ]]; then
         echo "[ERROR] Could not get LLM model name from ${llm_base_url}/v1/models. Pass --llm <model-name> to override."
         exit 1
       fi
     fi
-    set_env_var "LLM_NAME" "${_llm_name}"
+    # A profile that starts no LLM never queries the endpoint's /v1/models and
+    # keeps its .env LLM_NAME when --llm is not passed.
+    [[ -n "${_llm_name}" ]] && set_env_var "LLM_NAME" "${_llm_name}"
     set_env_var "LLM_NAME_SLUG" "none"
   elif [[ -n "${llm}" ]]; then
     set_env_var "LLM_NAME" "${llm}"
@@ -1853,9 +1868,12 @@ function state_up() {
   # A local LLM reads services/nim/<slug>/hw-<HARDWARE_PROFILE>[-shared].env as a
   # Compose env_file. A missing file surfaces as an opaque Compose error after the
   # stack has begun coming up, so fail here with the actual reason instead.
+  # Only a profile whose Compose profile list names the LLM service starts one;
+  # the others (base, alerts, search) run no LLM and need no tuning file.
   local _llm_slug_final _llm_hw_env _llm_hw_suffix
   _llm_slug_final="$(get_env_value "${_generated_env}" "LLM_NAME_SLUG")"
-  if [[ "${llm_mode}" != "remote" ]] && [[ -n "${_llm_slug_final}" ]] && [[ "${_llm_slug_final}" != "none" ]]; then
+  if [[ "${llm_mode}" != "remote" ]] && [[ -n "${_llm_slug_final}" ]] && [[ "${_llm_slug_final}" != "none" ]] \
+    && profile_runs_llm "${profile}"; then
     _llm_hw_suffix=""
     [[ "${llm_mode}" == "local_shared" ]] && _llm_hw_suffix="-shared"
     _llm_hw_env="${deployment_directory}/services/nim/${_llm_slug_final}/hw-${hardware_profile}${_llm_hw_suffix}.env"
@@ -2078,20 +2096,10 @@ function state_up() {
       fi
     fi
   fi
-  # Search on edge hardware: the VLM is always a remote endpoint, and the agent
-  # calls it directly instead of proxying through RT-VLM, which frees the GPU that
-  # the container would otherwise hold for media preprocessing. That means routing
-  # the agent at a direct profile (nim/openai rather than rtvi), switching its
-  # media framing to inline base64, and dropping rtvi-vlm from the deployment.
+  # Search on edge hardware: the board's only GPU carries the perception
+  # pipeline, so rtvi-vlm is dropped from the deployment. With no RT-VLM route,
+  # the vss CLI turns verification off and search returns unverified results.
   if [[ "${profile}" == "search" ]] && contains_element "${hardware_profile}" "${search_edge_hardware_profiles[@]}"; then
-    # Only an explicit --vlm-model-type counts here: vlm_model_type is otherwise
-    # pre-filled from the profile env files, where search sets it to rtvi.
-    if contains_element "vlm-model-type" "${options_provided[@]}" && [[ -n "${vlm_model_type}" ]]; then
-      set_env_var "VLM_MODEL_TYPE" "${vlm_model_type}"
-    else
-      set_env_var "VLM_MODEL_TYPE" "nim"
-    fi
-    set_env_var "VLM_AGENT_MEDIA_MODE" "remote"
     local _search_edge_profiles _search_edge_kept _search_edge_entry
     local -a _search_edge_split
     _search_edge_profiles="$(get_env_value "${_generated_env}" "COMPOSE_PROFILES")"
@@ -2103,7 +2111,7 @@ function state_up() {
     done
     if [[ "${_search_edge_kept}" != "${_search_edge_profiles}" ]]; then
       set_env_var "COMPOSE_PROFILES" "${_search_edge_kept}"
-      echo "[INFO] Removed rtvi-vlm from COMPOSE_PROFILES (search on ${hardware_profile} calls the remote VLM directly)"
+      echo "[INFO] Removed rtvi-vlm from COMPOSE_PROFILES (search on ${hardware_profile} has no GPU for it; results are unverified)"
     fi
   fi
 

@@ -20,12 +20,11 @@ description: |
 
   All-in-one umbrella chart deploying the complete bp_developer_search_2d stack:
     - vios                  : VST microservices umbrella (vss-vios-postgres, streamprocessing, sensor, ingress, mcp, nvstreamer).
-    - infra                 : Infra stack (Phoenix, Redis, SDRC workload controller, Elasticsearch, Kibana, Kafka, Logstash)
+    - infra                 : Infra stack (Redis, SDRC workload controller, Elasticsearch, Kibana, Kafka, Logstash; Phoenix off by default)
     - rtvi                  : RTVI umbrella (vss-rtvi-cv, vss-rtvi-embed, vss-rtvi-vlm)
     - analytics             : VSS analytics umbrella (vss-behavior-analytics search_and_alerts for Search + vss-video-analytics-api)
-    - agent                 : VSS agent umbrella (vss-agent; vss-va-mcp off by default)
     - vss-agent-ui          : VSS UI frontend
-    - nims                  : NVIDIA NIM models (Nemotron 3.5 Lightning 30B A3B LLM; Cosmos3 VLM NIM off by default — VLM served by rtvi.vss-rtvi-vlm)
+    - nims                  : NVIDIA NIM models, all off by default (Nemotron 3.5 Lightning 30B A3B LLM; Cosmos3 VLM NIM — VLM served by rtvi.vss-rtvi-vlm)
 
   Installation – from deploy/helm/developer-profiles, vendor subcharts (required):
     helm dependency build ./dev-profile-search
@@ -104,13 +103,6 @@ dependencies:
     repository: "file://../../services/analytics"
     condition: analytics.enabled
 
-  # ---------------------------------------------------------------------------
-  # Agent services (search blueprint)
-  # ---------------------------------------------------------------------------
-  - name: agent
-    version: 3.4.0
-    repository: "file://../../services/agent"
-    condition: agent.enabled
 
   - name: vss-agent-ui
     version: 3.4.0

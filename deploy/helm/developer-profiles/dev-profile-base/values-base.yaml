@@ -32,10 +32,8 @@ global:
   externalScheme: "http" # http or https
   externalHost: "EXTERNAL_HOST" # e.g. vss.140.238.75.84.nip.io
   externalPort: "" # Default 80 (http) / 443 (https): use "" — chart omits :port in URLs. Non-default port only: e.g. "8080", "8443".
-  # Remote NIM: one place for vss-agent (same pattern as dev-profile-lvs values-lvs.yaml). Set nims.enabled false when using remote endpoints only.
-  llmBaseUrl: ""
+  # Remote VLM: set vlmBaseUrl. The base profile runs no LLM. Set nims.enabled false when using remote endpoints only.
   vlmBaseUrl: ""
-  llmName: "nvidia/nemotron-3.5-lightning-30b-a3b"
   vlmName: "nim_nvidia_cosmos3-nano-reasoner_bf16-final"
 
 # Shared NIM umbrella: helm/services/nims. Set nims.global.ngcApiKey to the same value as ngc.apiKey so NIMCache/NIMService can pull models (or rely on pre-created ngc-secret / ngc-api).
@@ -45,7 +43,7 @@ nims:
   global:
     ngcApiKey: ""
   nemotron35:
-    enabled: true
+    enabled: false
   cosmos:
     enabled: false
   cosmos3:
@@ -57,7 +55,7 @@ vios:
 
 # vss-agent-ui defaults (NEXT_PUBLIC_*): see chart values.yaml envOverrides; override per install with -f or --set.
 
-# Remote LLM/VLM: set global.llmBaseUrl / global.vlmBaseUrl / global.llmName / global.vlmName above. Optional per-agent overrides: agent.vss-agent.llmBaseUrl, etc.
+# Remote VLM: set global.vlmBaseUrl / global.vlmName above.
 
 # Base-profile Ingress
 vssIngress:
@@ -66,14 +64,12 @@ vssIngress:
   # If empty, uses global.externalHost. Set only if the Ingress host must differ.
   host: ""
   vssUiPort: 3000
-  vssAgentPort: 8000
   vstIngressPort: 30888
   # Exposes RT-VLM at /rtvi-vlm for external report clients: /rtvi-vlm/v1/models,
   # /rtvi-vlm/v1/chat/completions. Defaults to the rtvi.vss-rtvi-vlm Service
   # (vlmNameSlug=none does not deploy a VLM NIM).
   rtviVlmServiceName: "vss-rtvi-vlm"
   rtviVlmPort: 8000
-  vaMcpPort: 9901
   elasticsearchPort: 9200
   phoenixHost: ""
   phoenixPort: 6006

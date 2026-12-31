@@ -218,10 +218,6 @@ class ParameterizeNotebookTests(unittest.TestCase):
 
 
 class HitlLaunchContractTests(unittest.TestCase):
-    HITL_TOOL_TYPES = frozenset(
-        {"lvs_config_media", "lvs_video_understanding", "video_report_gen"}
-    )
-
     @staticmethod
     def _sources(name: str) -> dict[str, str]:
         path = SCRIPTS_DIR / name
@@ -377,41 +373,6 @@ class HitlLaunchContractTests(unittest.TestCase):
         self.assertIn('export HITL_ENABLED="${HITL_ENABLED-false}"', environment)
         self.assertIn("never invoke `AskUserQuestion`", instructions)
         self.assertIn("ordinary assistant text", instructions)
-
-    def test_every_shipped_hitl_tool_config_defaults_on(self) -> None:
-        repo = runner.repo_root()
-        found_types: set[str] = set()
-
-        for root in (repo / "deploy" / "docker", repo / "deploy" / "helm"):
-            for path in root.rglob("*.yml"):
-                lines = path.read_text(encoding="utf-8").splitlines()
-                for index, line in enumerate(lines):
-                    stripped = line.strip()
-                    if not stripped.startswith("_type: "):
-                        continue
-                    tool_type = stripped.removeprefix("_type: ")
-                    if tool_type not in self.HITL_TOOL_TYPES:
-                        continue
-
-                    found_types.add(tool_type)
-                    type_indent = len(line) - len(line.lstrip())
-                    block_end = len(lines)
-                    for candidate_index in range(index + 1, len(lines)):
-                        candidate = lines[candidate_index]
-                        if not candidate.strip():
-                            continue
-                        candidate_indent = len(candidate) - len(candidate.lstrip())
-                        if candidate_indent < type_indent:
-                            block_end = candidate_index
-                            break
-                    block = "\n".join(lines[index:block_end])
-                    self.assertIn(
-                        "hitl_enabled: ${HITL_ENABLED:-true}",
-                        block,
-                        f"{path.relative_to(repo)}:{index + 1}",
-                    )
-
-        self.assertEqual(found_types, self.HITL_TOOL_TYPES)
 
     def test_docker_defaults_hitl_on_for_agent_and_both_ui_surfaces(self) -> None:
         repo = runner.repo_root()

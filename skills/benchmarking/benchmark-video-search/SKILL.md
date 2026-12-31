@@ -36,7 +36,8 @@ Searches go through `vss`. To know when ingestion is done and when a wipe has
 finished, the runner also reads Elasticsearch and RT-CV's stream list directly,
 read-only, through the deployment's `:7777` ingress (derived from
 `--endpoint`). It never writes to either. It changes deployment state only
-through the agent API: it deletes file sources and uploads videos.
+through VST (or the agent, on the agent ingest flows): it deletes file
+sources and uploads videos.
 
 ## When not to use this skill
 
@@ -52,7 +53,7 @@ through the agent API: it deletes file sources and uploads videos.
 |---|---|
 | User asks to benchmark the OpenClaw chat route | This runner does not measure it; explain the gap instead of presenting CLI timings as chat timings |
 | User asks to benchmark the retired agent REST search endpoint | This runner does not measure it; for historical comparison, use the external legacy `run_eval.py` noted in `references/troubleshooting.md` |
-| No search profile deployed in this session | Use `vss-build-vision-ai` to deploy the **stock search profile with its in-stack agent REST API and in-stack LLM retained**. Explicitly name both requirements in the build request so it skips the harness question (which would remove the agent and possibly the LLM); do not select the sandbox harness or a CLI-only build. Record the reachable agent endpoint and unified origin, then return here. Check agent `/health` and LLM `/v1/models`, run Step 3 to inspect indices, and complete Step 4 ingestion and its ingest gate before scoring |
+| No search profile deployed in this session | Use `vss-build-vision-ai` to deploy the **stock search profile**. It ships no in-stack agent and no LLM, so for live decomposition also request its `llm_*` key in the build, or pass `--llm-url` for a reachable LLM; with neither, run `--no-decompose` and say so. Record the unified origin, then return here. Check the LLM's `/v1/models`, run Step 3 to inspect indices, and complete Step 4 ingestion and its ingest gate before scoring |
 | User did not give an endpoint | Ask for it. Do not guess, and do not default to localhost |
 | Endpoint uses `localhost` or `127.0.0.1` | This is valid when the runner is on the deployment host. Verify the actual VST clip URL is reachable from RT-VLM before trusting critic-filtered metrics |
 | User did not give a dataset | Ask which dataset and where its `--data-dir` is. Do not invent one |
@@ -79,14 +80,14 @@ Five defaults, each load-bearing:
   deletes every uploaded **file** source in VST, waits for the cleanup
   webhooks to empty the indexes a `video_file` search reads, then ingests the
   whole dataset. Anything left indexed would be searched too, and every hit on
-  it would score as a false positive. **RTSP cameras are never deleted**; the
-  run lists the ones it kept. Report what was deleted (`flow.cleared`). The
+  it would score as a false positive. **RTSP cameras, and any source it cannot
+  identify as an upload, are never deleted**; the run lists the ones it kept. Report what was deleted (`flow.cleared`). The
   deployment may be shared, but nobody else may upload to it while an eval
   runs. For what is checked and the aborts, see "Before ingest: the wipe" in
   `references/troubleshooting.md`.
 
-  > **WARNING:** The wipe is irreversible. Deleting a source through the agent
-  > also deletes its VST storage, including other users' uploaded files on a
+  > **WARNING:** The wipe is irreversible. Deleting a source deletes its VST
+  > storage, including other users' uploaded files on a
   > shared deployment. There is no prompt. Confirm the target host with the
   > user before a run that is not `--skip-ingest`. The runner aborts if
   > `--vst-url`, `--ingress-url` and `--endpoint` are on different hosts; that
@@ -163,8 +164,9 @@ Five defaults, each load-bearing:
   notification config and that `RTVI_EMBED_MODEL` matches the webhook's model
   string — RT-Embed answers a mismatch with HTTP 200 and `inference: false`.
   The Docker and Helm search profiles enable webhooks; generic VIOS chart
-  defaults may not. If the deployed webhooks are disabled, use
-  `--ingest-flow agent-3step`. For a profile without RT-VLM or RT-CV, narrow
+  defaults may not. If the deployed webhooks are disabled, enable them: the
+  stock Search profile ships no agent, so `--ingest-flow agent-3step` does not
+  apply to it. For a profile without RT-VLM or RT-CV, narrow
   `--ingest-require`. Never pass `--skip-index-probe` or `--legacy-index-probe`
   on a run whose numbers you intend to quote.
 - **Concurrency stays at 1** (the script's default). Concurrent queries contend
@@ -182,7 +184,7 @@ eval. Both measure a different flow; the result records the routing mode.
 
 | Requirement | How to check |
 |---|---|
-| Search profile agent reachable | `curl -sf --connect-timeout 5 --max-time 10 ${ENDPOINT}/health` returns 200 |
+| `--endpoint` names the deployment host | The runner derives VST, the origin and the LLM from its host; the default `vst-direct` ingest sends nothing to it, and the search profile runs no agent behind it |
 | Unified HAProxy origin routes the services | `curl -sf --connect-timeout 5 --max-time 10 ${ORIGIN}/vst/api/v1/sensor/version` returns 200. ORIGIN is usually the endpoint host on port 7777; use it for `vss configure`; Step 3's `--check-indices` reads the same origin. The runner separately derives VST's direct ingress on port 30888 (`--vst-port` default); do not pass the HAProxy port as `--vst-port` |
 | `vss` CLI runs from this checkout | `vss search run --help` exits 0 |
 | CLI points at the right origin | `vss configure show` reports the ORIGIN above |
@@ -192,8 +194,8 @@ eval. Both measure a different flow; the result records the routing mode.
 | LLM model selected unambiguously | If `/v1/models` lists multiple IDs, pass `--llm-model` matching the deployed agent's model |
 | Critic clip URL reachable **from RT-VLM** | Inspect a returned VST `videoUrl` and test that exact URL from the RT-VLM container. The CLI uses `video_url_scope="internal"`; CLI ORIGIN may legitimately be localhost on the host |
 
-Agent `/health` confirms the process is reachable, not that VIOS and the search
-indices are ready. Step 3 and the ingest gate are the retrieval readiness
+The origin check confirms the ingress is reachable, not that VIOS and the
+search indices are ready. Step 3 and the ingest gate are the retrieval readiness
 gates.
 
 ## Step 1 — Configure the CLI
@@ -250,8 +252,8 @@ empty, go to Step 4.
 The default `vst-direct` flow uploads to VIOS and lets its webhooks trigger
 perception. It does not call the agent's `/complete` endpoint or receive a
 `chunks_processed` count. The runner waits for VST registration, then waits on
-the ingest gate until every index is complete. Use `--ingest-flow agent-3step` only when the
-deployment cannot run the webhook flow; see `references/troubleshooting.md`.
+the ingest gate until every index is complete. The stock Search profile ships
+no agent, so `vst-direct` is its only ingest flow.
 
 ```bash
 uv run --with requests python3 scripts/run_eval_flows.py --endpoint http://HOST:8000 \
@@ -268,8 +270,6 @@ Expect this to be slow while the webhook pipeline indexes the videos:
 - Documents that reappear under a name about to be uploaded abort the run
   before upload (`stale documents for X`): something wrote them after the
   wipe, and they would satisfy the gate instantly.
-- If webhooks are disabled, select `--ingest-flow agent-3step` explicitly. That
-  flow calls `/complete`, which can return a transient 502 and is retried.
 
 Then re-run Step 3. Indices are lazy; they appear after webhook processing,
 not immediately after upload. See `references/flags.md` for ingest options.

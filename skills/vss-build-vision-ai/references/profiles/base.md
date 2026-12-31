@@ -2,7 +2,8 @@
 
 ## Capabilities and routing cues
 
-- General VSS agent, UI, video ingest/storage, LLM, and integrated RT-VLM.
+- UI, video ingest/storage, and integrated RT-VLM. Ships no in-stack agent or LLM;
+  an external harness drives it.
 - Choose for "deploy VSS", general video understanding, or the smallest
   developer foundation.
 - Prefer as the Foundation when the request needs VIOS + inference but no
@@ -19,17 +20,16 @@ Authoritative source:
 `deploy/docker/developer-profiles/dev-profile-base/overrides.env`.
 
 ```text
-phoenix,redis,vss-haproxy-ingress,vss-ui,vss-agent,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,llm_${LLM_MODE}_${LLM_NAME_SLUG},rtvi-vlm
+redis,vss-haproxy-ingress,vss-ui,centralizedb,vst-ingress,sensor-ms,streamprocessing-ms,rtvi-vlm
 ```
 
 ## Capability owners present
 
 | Owner | Service profile keys |
 |---|---|
-| Agent | `vss-agent`, `vss-ui`, `phoenix` |
+| UI | `vss-ui` |
 | Ingress | `vss-haproxy-ingress` |
 | VIOS | `centralizedb`, `vst-ingress`, `sensor-ms`, `streamprocessing-ms` |
-| LLM NIM | `llm_${LLM_MODE}_${LLM_NAME_SLUG}` |
 | RT-VLM | `rtvi-vlm` |
 
 `redis` is a shared peer used by this profile graph (see `services/elk.md` for
@@ -58,18 +58,13 @@ whether a browse origin is wanted, ask rather than silently retaining it.
 ## Stock readiness checks
 
 ```bash
-curl -sf "http://${HOST_IP}:8000/health"                        # vss-agent
 curl -sf "http://${HOST_IP}:8018/v1/health/ready"               # rtvi-vlm
-curl -sf "http://${HOST_IP}:${LLM_PORT:-30081}/v1/health/ready" # LLM NIM
 curl -sf "http://${HOST_IP}:3000/"                              # vss-ui
 ```
 
-In an explicit headless delta that drops the whole Agent/UI tier, skip the
-`:8000`, `:3000`, and LLM NIM probes because those services are absent by
-design. In a Q3-only harness delta, `vss-agent` leaves with its two private
-peers - the LLM NIM and `phoenix` - so skip `:8000` and the LLM NIM probe, and
-keep the UI and RT-VLM probes because those Foundation services remain. (An
-`lvs` build keeps the NIM for `lvs-server`; probe it there.)
+In an explicit headless delta that drops the UI, skip the `:3000` probe
+because that service is absent by design. A delta that adds `lvs-server` also
+adds the LLM NIM; probe it there with the `lvs` checks.
 
 For remote LLM/VLM mode, probe the selected remote `/v1/models` endpoint
 instead of the absent local service.

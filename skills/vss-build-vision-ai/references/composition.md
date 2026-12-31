@@ -66,11 +66,10 @@ Start with the Foundation's effective `COMPOSE_PROFILES`.
 
 **Harness-only guard.** Before running the generic pruning pass below, compare
 the requested capability set with the Foundation. If they are identical and
-the only change is a Q3 answer, this is a harness-only delta. Preserve the
-Foundation list and remove only the agent-owned keys: `vss-agent`, `phoenix`
-(its trace sink), the `llm_*` key when no remaining key consumes the LLM
-(`lvs-server` does), plus an unrequested `vss-va-mcp` when the existing VA-MCP
-rule applies. Set `REQUESTED_PROFILES` to the
+the only change is a Q3 answer, this is a harness-only build. Preserve the
+Foundation list unchanged: the developer profiles ship no `vss-agent`,
+`phoenix` or `vss-va-mcp`, and only `lvs` ships an `llm_*` key, for
+`lvs-server`. Set `REQUESTED_PROFILES` to the
 explicitly requested profile keys, including an empty value when none were
 named. Do not interpret Q3 **no** as headless and do not run forward-closure
 pruning: the host-side `vss` CLI is the driver, while UI, ingress, the VLM,
@@ -424,9 +423,9 @@ Then verify:
 - The resolved service list is non-empty.
 - Added capability owners and their required peers resolve.
 - Removed services do not resolve.
-- Except in a harness-only delta, every retained service is transitively
+- Except in a harness-only build, every retained service is transitively
   required by at least one requested capability; no orphaned Foundation
-  carryover survives ordinary capability pruning. A harness-only delta instead
+  carryover survives ordinary capability pruning. A harness-only build instead
   preserves every unrelated Foundation key by invariant.
 - A shared singleton owner resolves to exactly one variant, and every consumer
   config that keys on that owner's output (class-label taxonomy and casing,

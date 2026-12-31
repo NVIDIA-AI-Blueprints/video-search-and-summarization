@@ -16,18 +16,20 @@
 
 A **harness** is what a person or another agent talks to in order to drive a
 build. Two exist, they are **mutually exclusive**, and **at most one** is
-deployed. `vss-agent` is removed unless the request names it, so a build carries
-the sandbox, the in-stack agent, or no harness at all — never two.
+deployed. No developer profile ships `vss-agent`, so a developer build carries
+the sandbox or no harness at all; only `warehouse` (`bp_wh`) carries the
+in-stack agent, and it never reaches Q3.
 
 **Q3 is yes/no:** **yes** *(default)* deploys the host-side OpenShell sandbox;
-**no** leaves host `vss` as the driver. **`vss-agent`** is a separate explicit
-name — skip Q3 and read [`services/agent.md`](services/agent.md). The sandbox is
+**no** leaves host `vss` as the driver. A request naming **`vss-agent`** on a
+developer Foundation is a Q3 **no** unless it also asks for a harness: say the
+developer profiles no longer ship it and build without it (SKILL.md Q3). The sandbox is
 the default Hermes image this repo builds; [`docs/openshell.mdx`](../../../docs/openshell.mdx)
 owns gateway, policy, and bring-up. Headless builds get **no harness**.
 
-**`vss-agent` is removed on either Q3 answer** unless the request named it.
-Everything below about removal applies to yes and no alike; prerequisites,
-ingress, and bring-up apply only on yes.
+**No developer profile ships `vss-agent`, and Q3 never adds it.** Everything
+below about running without the agent applies to yes and no alike;
+prerequisites, ingress, and bring-up apply only on yes.
 
 ## Connecting the Web UI to the sandbox
 
@@ -57,6 +59,11 @@ carries the resolver's values, so never regenerate it for this:
 | `AGENT_BACKEND_MODEL` | `hermes-agent` |
 | `AGENT_BACKEND_TOKEN` | the sandbox's `API_SERVER_KEY` |
 | `NEXT_PUBLIC_FORCE_HTTP_CHAT_TRANSPORT`, `NEXT_PUBLIC_ENABLE_CHAT_SIDEBAR`, `NEXT_PUBLIC_ENABLE_CHAT_TAB` | `true` |
+| `NEXT_PUBLIC_ENABLE_SEARCH_TAB` | `true`, on `search` only |
+
+On `search`, the build's `resolved.yml` carries `NEXT_PUBLIC_ENABLE_SEARCH_TAB`
+as `false` until a harness is wired, so the overlay must set it. Do not turn the
+sidebar off there: the Search tab submits its queries through it.
 
 Leave `AGENT_BACKEND_PATH` unset; `/v1/responses` is the `responses` default.
 
@@ -65,9 +72,9 @@ command that creates or recreates a service passes
 `-f resolved.yml -f ui-hermes.override.yml`, because `resolved.yml` alone brings
 `vss-ui` back with the adapter off ([`deployment.md`](deployment.md#review-and-deploy)).
 
-This connects the chat sidebar and Chat tab. It does not restore the Search tab
-or the ingress `/api`, `/chat`, `/websocket` routes, which address the in-stack
-agent directly.
+This connects the chat sidebar, the Chat tab and, on `search`, the Search tab.
+It does not restore the ingress `/api`, `/chat`, `/websocket` routes, which
+address the in-stack agent directly.
 
 ## The harness is never a service key
 
@@ -89,20 +96,22 @@ a host-side step after deployment (below).
 
 ## What removing the agent implies
 
-Applies to **both** Q3 answers — a `yes` and a `no` alike — and not to a build
-whose request named the in-stack agent.
+Applies to **both** Q3 answers — a `yes` and a `no` alike.
 
-**Remove `vss-agent`, its `llm_*` peer, and `phoenix` together** from
-`COMPOSE_PROFILES` unless `lvs-server` or a harness-local NIM still needs the
-LLM NIM (`scripts/resolve_service_graph.py`). Keep `vss-ui` unless the request
+**The developer profiles already ship without `vss-agent`, its `llm_*` peer, and
+`phoenix`.** A harness-only build removes nothing; do not add them back. `lvs`
+ships `llm_*` for `lvs-server`; add it elsewhere only when an enabled service
+consumes it or a harness-local NIM needs it, named in `REQUESTED_PROFILES`
+(`scripts/resolve_service_graph.py`). Keep `vss-ui` unless the request
 is headless; its agent `depends_on` is optional and `normalize_resolved_yml.py`
 drops dangling edges — never re-add a hard dependency in overrides.
 
 ### What the removal costs, and what it does not
 
-Report what the build loses: Web UI chat (restore via the sandbox adapter when
-wired), Search tab and ingress `/api` routes, LVS summarization in the UI, and
-`vss-generate-video-report-rag`. Alerts, dashboards, VIOS ingest, and host
+Report what a build without the in-stack agent lacks: Web UI chat and, on
+`search`, the Search tab (both answer through the sandbox adapter when wired,
+and stop with no harness), the ingress `/api` routes, LVS summarization in the
+UI with no harness, and `vss-generate-video-report-rag` (deprecated). Alerts, dashboards, VIOS ingest, and host
 `vss` groups keep working — see `configure check` for what remains.
 
 Source provisioning follows
@@ -122,9 +131,10 @@ override on any profile. Leave `EXTERNAL_IP` at its browser-facing value:
 `patches/haproxy.cfg` keeps both `HOST_INTERNAL_ALIAS` entries of each ACL, or
 the sandbox's origin 404s.
 
-Removal makes any Q3 path a **delta build** unless the request named
-`vss-agent`. Report GPU freed by dropping `llm_*` and, on yes, both UI chat and
-harness API entry points ([`brev.md`](brev.md) for origin links).
+Q3 removes no key, so a named profile that reaches it stays a **stock deploy**
+on either answer: the sandbox is added outside Compose, and the UI adapter
+settings are environment values, not service keys. On yes, report both UI chat
+and harness API entry points ([`brev.md`](brev.md) for origin links).
 
 ## Ordering
 
@@ -151,9 +161,8 @@ Beyond everything in [`prerequisites.md`](prerequisites.md) and
 
 **Check them at Q3, not at bring-up.** The sandbox is the default, so a build can
 reach these requirements without anyone having asked for them. Any one missing is
-a **blocker at harness selection**: name it, ask whether to supply it, proceed
-with no harness, or name the in-stack agent instead, and deploy nothing until
-that is answered. Discovering it after the readiness gate means a deployed build
+a **blocker at harness selection**: name it, ask whether to supply it or
+proceed with no harness, and deploy nothing until that is answered. Discovering it after the readiness gate means a deployed build
 with no way to drive it.
 
 - **`docker`, `curl`, `jq`, `tar` and `sha256sum` on `PATH`**, and outbound reach to

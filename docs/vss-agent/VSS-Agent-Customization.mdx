@@ -301,10 +301,9 @@ Collection allowlists guide AQL generation but do not enforce database
 security. Restrict access with ArangoDB user permissions.
 </Note>
 
-Reference `config_rag.yml` files ship with the `dev-profile-base` and
-`dev-profile-lvs` Docker and Helm developer profiles. Use one of these — or
-your own custom config — by pointing `VSS_AGENT_CONFIG_FILE` at it in your
-deployment.
+The developer profiles no longer ship the agent, so they no longer ship a
+reference `config_rag.yml`. Add the retrieval tool to your own agent
+configuration and point `VSS_AGENT_CONFIG_FILE` at it in your deployment.
 
 ## Related
 

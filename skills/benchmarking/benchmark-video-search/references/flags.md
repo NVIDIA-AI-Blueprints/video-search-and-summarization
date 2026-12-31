@@ -42,15 +42,15 @@ Every run wipes the index before it ingests, unless `--skip-ingest` is passed.
 The wipe deletes every uploaded file source in VST, then waits for the cleanup
 webhooks to empty the indexes a `video_file` search reads —
 `mdx-embed-filtered-2025-01-01`, `mdx-raw-2025-01-01` and
-`mdx-behavior-2025-01-01` — then uploads the whole dataset. RTSP cameras are
-never deleted. If the index is already empty, it deletes nothing. `--skip-ingest` deletes
+`mdx-behavior-2025-01-01` — then uploads the whole dataset. RTSP cameras, and
+sources it cannot identify as uploads, are never deleted. If the index is already empty, it deletes nothing. `--skip-ingest` deletes
 nothing and uploads nothing, and aborts unless every dataset video is
 registered. Sources outside the dataset that `--skip-ingest` leaves in place
 can be returned by search and score as false positives. The run warns about
 them and records them in `flow.reused_index.other_sources`.
 
 > **WARNING:** The wipe is irreversible and has no prompt. Deleting a source
-> through the agent also deletes its VST storage, including other users'
+> deletes its VST storage, including other users'
 > uploaded files on a shared deployment. Confirm the target host before any
 > run without `--skip-ingest`, and preserve anything needed first.
 

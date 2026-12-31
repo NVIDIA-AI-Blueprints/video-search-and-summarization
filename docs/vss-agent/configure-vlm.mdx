@@ -131,15 +131,17 @@ Examples of compatible openAI models:
 
 2. Choose a compatible model from the list in `curl "https://api.reka.ai/v1/models" -H "X-Api-Key: <PASTE_API_KEY_HERE>"`.
 
-3. Create a custom VSS Agent configuration from the shipped base profile configuration, then set `VSS_AGENT_CONFIG_FILE` to point to that custom file:
+3. If your deployment runs the VSS Agent, create a custom agent configuration from
+   that profile's shipped configuration, then set `VSS_AGENT_CONFIG_FILE` to point to
+   that custom file. The developer profiles no longer ship the agent; the
+   `warehouse-operations` and `smartcities` industry profiles do:
 
    ```bash
-   cp ./deploy/docker/developer-profiles/dev-profile-base/vss-agent/configs/config.yml /path/to/config_reka.yml
+   cp ./deploy/docker/industry-profiles/warehouse-operations/vss-agent/configs/config.yml /path/to/config_reka.yml
    # Edit /path/to/config_reka.yml for the Reka VLM settings.
    ```
 
-   In `deploy/docker/developer-profiles/dev-profile-base/user-overrides.env`,
-   set `VSS_AGENT_CONFIG_FILE=/path/to/config_reka.yml`.
+   In that profile's `overrides.env`, set `VSS_AGENT_CONFIG_FILE=/path/to/config_reka.yml`.
 
 4. Deploy the blueprint and point it to the chosen model name. Set `VLM_MODEL_TYPE=reka`:
 

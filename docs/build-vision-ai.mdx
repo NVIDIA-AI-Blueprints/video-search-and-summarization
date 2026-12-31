@@ -261,7 +261,7 @@ checkout.
 
 ## Agent harness
 
-When a developer-profile or custom build includes the in-stack VSS Agent, the
+For a developer-profile or custom build with an interactive surface, the
 Skill asks one yes/no question: deploy the sandbox as the harness? **Yes** is
 the default. The sandbox is an [OpenShell](/vision-agent/agent-harnesses/open-shell)
 sandbox running the Hermes harness with the VSS operation Skills and the `vss`
@@ -276,15 +276,16 @@ default is Claude Opus 5 through the NVIDIA Inference Hub. The endpoint's key
 goes in `HARNESS_API_KEY`, for the default and for a `build.nvidia.com` model
 alike; a model served on the host needs none.
 
-For a build with the VSS Web UI, the Skill wires the UI's chat sidebar and Chat
-tab to the sandbox's API server once the sandbox exists. The bearer is a key
+For a build with the VSS Web UI, the Skill wires the UI's chat sidebar, Chat
+tab and, on Search, the Search tab to the sandbox's API server once the sandbox
+exists. The bearer is a key
 minted per sandbox, so recreating the sandbox means wiring the UI again. The
 Skill reports the sandbox name, which every later `openshell` command takes.
 
 If you choose no harness, operate the deployment from the host with the `vss`
-CLI. If you explicitly request the in-stack VSS Agent, the Skill preserves that
-agent instead. On either answer to the harness question, the in-stack agent is
-removed.
+CLI. The developer profiles no longer ship the in-stack VSS Agent, so neither
+answer changes the build's services. If you ask for the in-stack agent on a
+developer profile, the Skill says so and continues without it.
 
 <Note>
 A harness is not a Docker Compose service of the build. The Skill never adds it
