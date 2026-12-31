@@ -104,7 +104,7 @@ def download_model_git(git_url: str, download_path_prefix: str):
         Path to the directory where the model is downloaded.
     """
 
-    model_name = git_url.rstrip(".git").split("/")[-1]
+    model_name = git_url.removesuffix(".git").split("/")[-1]
 
     # Check if the model is already downloaded
 

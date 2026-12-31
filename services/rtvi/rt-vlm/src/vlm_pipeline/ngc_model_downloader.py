@@ -115,7 +115,7 @@ def download_model_git(git_url: str, download_path_prefix: str):
             break
 
     model_name = (
-        hf_repo.split("/")[-1] if hf_repo else git_url.rstrip(".git").split("/")[-1]
+        hf_repo.split("/")[-1] if hf_repo else git_url.removesuffix(".git").split("/")[-1]
     )
     if revision:
         model_name += f"_{revision}"
