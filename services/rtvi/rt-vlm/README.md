@@ -1250,6 +1250,20 @@ stored on the shared OpenAI client. Live NIM Streaming VLM sessions retain the
 same identity for creation, frame updates, and deletion. The LangChain/Azure-wrapper
 transport does not support forwarding and logs a warning when that client is created.
 
+### Submitted-frame recording
+
+The OpenAI-compatible model records `submitted_frame_times` internally for each
+chunk. Both traced and untraced prompts describe this same submitted sequence.
+When CPU decoding drops images during MP4 conversion, the request falls back to
+individual JPEGs and records only successfully encoded images, including fallback
+subsampling. An empty sequence means zero images were submitted; an unrecorded
+sequence means the submitted frames are unknown.
+
+Times describe the submitted media's presentation timestamps. Encoded-video times
+identify the input images used for encoding, not later upstream resampling. A VIOS
+clip needs a verified offset before these times can be compared to its original
+recording; the requested clip start is not sufficient.
+
 ### Using gpt-4o
 ```bash
 OPENAI_API_KEY=<openai key if using gpt-4o else optional>
