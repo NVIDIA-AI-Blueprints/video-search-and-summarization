@@ -74,6 +74,37 @@ def _completion(answer: str = "I see a forklift in aisle 3.") -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    "metadata,expected",
+    [
+        ({}, {}),
+        ({"frame_times": None, "frame_time_origin": None}, {}),
+        ({"frame_times": []}, {"frame_times": []}),
+        (
+            {"frame_times": [], "frame_time_origin": "submitted_media_pts"},
+            {"frame_times": [], "frame_time_origin": "submitted_media_pts"},
+        ),
+        (
+            {"frame_times": [0.1, 1.2], "frame_time_origin": "submitted_media_pts", "frame_count": 2},
+            {"frame_times": [0.1, 1.2], "frame_time_origin": "submitted_media_pts"},
+        ),
+    ],
+)
+def test_run_frame_evidence_survives_get(configured, monkeypatch, metadata, expected):
+    from vss_cli.group import Context
+    from vss_cli.vlm.group import VlmGroup
+
+    monkeypatch.setattr(httpx, "post", _fake_post(httpx.Response(200, json={**_completion(), **metadata})))
+    ctx = Context(deployment=configured, memory=_in_memory(configured))
+    group = VlmGroup()
+    result = group.run("", VlmInput(prompt="What?", media_url="http://h/clip.mp4"), ctx)
+    assert result.exit == Exit.SUCCESS
+    stored = group.get(result.job_id, ctx).body
+    keys = ("frame_times", "frame_time_origin", "frame_count")
+    assert {key: result.body[key] for key in keys if key in result.body} == expected
+    assert {key: stored["output"]["ext"][key] for key in keys if key in stored["output"]["ext"]} == expected
+
+
 def _fake_post(response: Any) -> Any:
     """Return a callable that patches httpx.post with a fixed response."""
     if isinstance(response, Exception):

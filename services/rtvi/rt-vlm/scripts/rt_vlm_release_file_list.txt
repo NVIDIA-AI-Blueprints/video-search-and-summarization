@@ -10,6 +10,7 @@ src/api_models/nim_compat.py
 src/cli/rtvi_client_cli.py
 src/cli/test_cli.sh
 src/common/chunk_info.py
+src/common/frame_evidence.py
 src/common/health_status.py
 src/common/__init__.py
 src/common/logger.py

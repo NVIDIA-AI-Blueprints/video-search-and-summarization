@@ -108,6 +108,7 @@ from api_models.nim_compat import (
     ManifestResponse,
     VersionResponse,
 )
+from common.frame_evidence import chat_frame_evidence
 from common.logger import (
     LOG_PERF_LEVEL,
     TimeMeasure,
@@ -3790,6 +3791,7 @@ class RTVIServer:
                         model=model_info.id,
                         choices=[choice],
                         usage=usage,
+                        **chat_frame_evidence(resp_list),
                     )
                 except ServiceException:
                     raise
