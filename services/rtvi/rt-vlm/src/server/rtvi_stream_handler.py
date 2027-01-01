@@ -25,7 +25,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum, auto
-from threading import Event, RLock, Thread
+from threading import Condition, Event, RLock, Thread
 from typing import Any, Callable, MutableMapping, Optional
 
 import cuda.bindings.runtime
@@ -731,6 +731,7 @@ class RTVIStreamHandler:
         self._stopping = False
         self._request_info_map: dict[str, RequestInfo] = {}
         self._live_streams_stopping: set[str] = set()
+        self._live_stream_stop_condition = Condition(self._lock)
         self._live_streams_cleanup_required: set[str] = set()
 
         self._start_time = time.time()
@@ -4082,8 +4083,9 @@ class RTVIStreamHandler:
                 logger.debug("RTSP stream for video %s not active", stream_id)
         finally:
             if owns_stop:
-                with self._lock:
+                with self._live_stream_stop_condition:
                     self._live_streams_stopping.discard(stream_id)
+                    self._live_stream_stop_condition.notify_all()
             _elapsed = time.monotonic() - _start
             self._metrics._delete_latency.record(_elapsed)
             logger.info(
@@ -4165,19 +4167,28 @@ class RTVIStreamHandler:
         request_id: str,
         drain_timeout_sec: Optional[float] = None,
         abort_inflight: bool = False,
+        *,
+        wait_for_stop: bool = False,
     ):
         """Stop one live caption request for an RTSP asset.
 
         If this is the final active caption request for the asset, the shared
         decoder stream is stopped and drained. Otherwise only this subscriber is
         removed and the remaining requests continue using the shared stream.
+        Background disconnect cleanup waits for the current stop owner.
         """
         _start = time.monotonic()
         request_id = str(request_id)
         stream_id = asset.asset_id
         owns_stop = False
         try:
-            with self._lock:
+            with self._live_stream_stop_condition:
+                if wait_for_stop:
+                    self._live_stream_stop_condition.wait_for(
+                        lambda: self._stopping or stream_id not in self._live_streams_stopping
+                    )
+                    if self._stopping:
+                        return
                 if stream_id in self._live_streams_stopping:
                     raise ServiceException(
                         f"Live stream {stream_id} is being stopped",
@@ -4269,8 +4280,9 @@ class RTVIStreamHandler:
                 self._safe_rmtree(f"/tmp/rtvi/cached_frames/{stream_id}")
         finally:
             if owns_stop:
-                with self._lock:
+                with self._live_stream_stop_condition:
                     self._live_streams_stopping.discard(stream_id)
+                    self._live_stream_stop_condition.notify_all()
             _elapsed = time.monotonic() - _start
             self._metrics._delete_latency.record(_elapsed)
             logger.info(
@@ -4330,8 +4342,9 @@ class RTVIStreamHandler:
     def stop(self, force=False):
         """Stop the Stream Handler"""
         logger.info("Stopping Stream Handler")
-        with self._lock:
+        with self._live_stream_stop_condition:
             self._stopping = True
+            self._live_stream_stop_condition.notify_all()
             kafka_stop_event = getattr(self, "_kafka_send_stop_event", None)
             if kafka_stop_event is not None:
                 kafka_stop_event.set()

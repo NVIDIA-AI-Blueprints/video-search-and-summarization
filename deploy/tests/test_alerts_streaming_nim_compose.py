@@ -67,7 +67,8 @@ class AlertsStreamingNimComposeTests(unittest.TestCase):
         env = services["rtvi-vlm"]["environment"]
         self.assertEqual(env["RTVI_STREAMING_VLM_ENABLED"], "false")
         self.assertEqual(env["VLM_MODEL_TO_USE"], "cosmos-reason3")
-        self.assertNotIn("VIA_VLM_STREAMING_NIM_ENABLED", env)
+        self.assertEqual(env["VIA_VLM_STREAMING_NIM_ENABLED"], "false")
+        self.assertEqual(env["OPENAI_MAX_PARALLEL_REQUESTS"], "10")
         self.assertNotIn("streaming-nim", services)
 
     def test_overlay_forwards_to_healthy_nim_and_preserves_alert_bus(self):
