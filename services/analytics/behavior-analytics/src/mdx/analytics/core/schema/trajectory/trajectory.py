@@ -147,11 +147,12 @@ class Trajectory(BaseModel):
         # Create a padded array to handle the window at the start
         padded = np.pad(points_array, ((self.smooth_window_size - 1, 0), (0, 0)), mode='edge')
 
-        # Calculate cumulative sum for efficient moving average
-        cumsum = np.cumsum(padded, axis=0)
+        # Calculate cumulative sum for efficient moving average. The leading zero row makes
+        # cumsum[i + window_size] - cumsum[i] the sum of padded[i : i + window_size], so there is
+        # one window per original point, each ending at that point.
+        cumsum = np.cumsum(np.vstack([np.zeros((1, 3)), padded]), axis=0)
 
         # Calculate moving average using cumulative sum
-        # Ensure both arrays have the same shape by adjusting the slicing
         window_size = self.smooth_window_size
         smoothed = (cumsum[window_size:] - cumsum[:-window_size]) / window_size
 
