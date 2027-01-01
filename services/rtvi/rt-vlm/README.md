@@ -1232,6 +1232,24 @@ VIA_VLM_OPENAI_MODEL_DEPLOYMENT_NAME="nvidia/nemotron-nano-12b-v2-vl"
 ```
 For local deployments, `VIA_VLM_ENDPOINT` will change.
 
+### Optional NeMo Relay tracing
+
+To forward the incoming identity to an OpenAI-compatible upstream, set this
+environment variable in the RT-VLM service container (Compose), or set
+`envOverrides.VIA_VLM_FORWARD_HEADERS` in the RT-VLM Helm values:
+
+```text
+VIA_VLM_FORWARD_HEADERS=x-relay-run,x-relay-trial
+```
+
+Forwarding is disabled when the variable is unset or empty. Both Relay header
+names must be enabled; names are case-insensitive and values use the same identifier
+validation. Only this fixed pair can be forwarded; all other headers are ignored.
+The upstream client's own credentials are unchanged. Identity travels with each request through the pipeline and is never
+stored on the shared OpenAI client. Live NIM Streaming VLM sessions retain the
+same identity for creation, frame updates, and deletion. The LangChain/Azure-wrapper
+transport does not support forwarding and logs a warning when that client is created.
+
 ### Using gpt-4o
 ```bash
 OPENAI_API_KEY=<openai key if using gpt-4o else optional>

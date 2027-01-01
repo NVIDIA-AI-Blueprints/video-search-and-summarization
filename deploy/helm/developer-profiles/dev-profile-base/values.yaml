@@ -487,6 +487,8 @@ rtvi:
     # Docker parity: shape from services/rtvi/charts/rtvi-vlm/values.yaml.
     # Full list is required because the subchart replaces `env` rather than merging.
     env:
+      - name: VIA_VLM_FORWARD_HEADERS
+        value: ""
       - name: OPENAI_API_KEY
         value: "NOAPIKEYSET"
       - name: OPENAI_API_VERSION

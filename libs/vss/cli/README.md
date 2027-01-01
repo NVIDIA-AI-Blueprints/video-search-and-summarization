@@ -137,6 +137,8 @@ vss vlm run --media-url https://host/clip.mp4 --prompt "What happens?"
   add `X-Relay-Run` / `X-Relay-Trial` to VLM requests. Values must match
   `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}`; if either is missing or invalid, neither
   header is sent. Other requests and the upstream credentials are unchanged.
+  For RT-VLM, enable forwarding with
+  `VIA_VLM_FORWARD_HEADERS=x-relay-run,x-relay-trial`.
 - **Backend.** Inference Hub identifies itself (LiteLLM `x-litellm-*` headers),
   and `configure` records the `openai` backend unless `VSS_VLM_BACKEND` or a
   saved non-default backend says otherwise. A model list reporting vLLM is only

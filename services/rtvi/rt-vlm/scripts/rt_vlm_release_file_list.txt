@@ -13,6 +13,7 @@ src/common/chunk_info.py
 src/common/health_status.py
 src/common/__init__.py
 src/common/logger.py
+src/common/relay.py
 src/common/service_exception.py
 src/common/version.py
 src/cpp/nvdec_get_count/cuviddec.h
