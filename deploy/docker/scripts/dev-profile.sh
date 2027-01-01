@@ -1659,26 +1659,138 @@ function print_args() {
   echo "=========================="
 }
 
+# Resolve one or more variables from Compose --env-file inputs using Compose's
+# own dotenv parser and interpolation rules (inline comments, quotes, variable
+# references, and last-assignment precedence). Prints shell-safe assignments
+# (<prefix><KEY>='<value>') to stdout for evaluation by the caller.
+# Empty caller values for the requested keys are unset inside the probe
+# subshell so an empty-but-set environment variable does not shadow env files.
+# Usage: resolve_compose_env_vars <var_prefix> <key1> [key2 ...] -- <env_file1> [env_file2 ...]
+function resolve_compose_env_vars() {
+  local _prefix="$1"
+  shift
+  local -a _keys=()
+  local -a _env_args=()
+  local _arg _saw_sep="false"
+  for _arg in "$@"; do
+    if [[ "${_saw_sep}" == "false" ]]; then
+      if [[ "${_arg}" == "--" ]]; then
+        _saw_sep="true"
+      else
+        _keys+=("${_arg}")
+      fi
+    elif [[ -f "${_arg}" ]]; then
+      _env_args+=(--env-file "${_arg}")
+    fi
+  done
+
+  if [[ ${#_keys[@]} -eq 0 ]] || [[ ${#_env_args[@]} -eq 0 ]]; then
+    return 0
+  fi
+
+  local _probe_yaml=$'services:\n  probe:\n    image: scratch\n    environment:\n'
+  local _key
+  for _key in "${_keys[@]}"; do
+    _probe_yaml+="      ${_key}: \"\${${_key}-}\""$'\n'
+  done
+
+  local _json=""
+  if ! _json="$(
+    (
+      for _key in "${_keys[@]}"; do
+        if [[ -z "${!_key:-}" ]]; then
+          unset "${_key}"
+        fi
+      done
+      docker compose -p vss-env-probe "${_env_args[@]}" -f - config --format json 2>/dev/null <<< "${_probe_yaml}"
+    )
+  )"; then
+    echo "[ERROR] Failed to parse Compose environment files." >&2
+    return 1
+  fi
+
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "${_json}" | jq -r --arg prefix "${_prefix}" '
+      (.services.probe.environment // {})
+      | to_entries[]
+      | "\($prefix)\(.key)=\((.value // "" | tostring | gsub("\\$\\$"; "$")) | @sh)"
+    '
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s' "${_json}" | python3 -c '
+import json, shlex, sys
+prefix = sys.argv[1]
+env = json.load(sys.stdin).get("services", {}).get("probe", {}).get("environment") or {}
+for k, v in env.items():
+    val = ("" if v is None else str(v)).replace("$$", "$")
+    print(f"{prefix}{k}={shlex.quote(val)}")
+' "${_prefix}"
+  else
+    echo "[ERROR] jq or python3 is required to parse Compose environment output." >&2
+    return 1
+  fi
+}
+
 function export_managed_container_channel() {
   local deployment_directory="$1"
+  shift
 
   # Read containers.env in a subshell: `set -a` exports everything it defines,
   # and Compose gives the process environment precedence over every --env-file.
-  # Leaking those exports silently overrode the image tags this script wrote to
-  # generated.env -- including the SBSA tag swap, which appeared to succeed
-  # while Compose kept deploying the default tags.
+  # Leaking per-image tag exports silently overrode image tags in generated.env
+  # -- including explicit per-image pins and the SBSA tag swap.
   #
-  # GHCR acceptance only exports VSS_CONTAINER_TAG. Export the shared registry
-  # and tag pair here so compose does not fall back to nvstaging/nvidia inline
-  # defaults while still leaving per-image tag overrides in generated.env.
+  # Resolve only the shared channel pair before Compose reads containers.env:
+  # - VSS_CONTAINER_REGISTRY: prefer a nonempty caller value, then the profile
+  #   env files (parsed with Compose's dotenv and interpolation rules), then
+  #   containers.env's GHCR default. Always export the resolved registry so an
+  #   empty-but-set caller variable (e.g. ci-vss-oss forwarding
+  #   -e VSS_CONTAINER_REGISTRY="${VSS_CONTAINER_REGISTRY:-}") cannot trigger
+  #   nested NGC fallbacks in containers.env.
+  # - VSS_CONTAINER_TAG: prefer a nonempty caller value, then the profile env
+  #   files (parsed with Compose's dotenv and interpolation rules). Export it
+  #   only when an override is selected so containers.env derives every managed
+  #   per-image tag (e.g. VSS_RT_VLM_TAG) from the same release before Compose
+  #   reads generated.env, while explicit per-image tags and SBSA suffixes in
+  #   generated.env still take precedence. When no override is selected, unset
+  #   VSS_CONTAINER_TAG so an empty exported tag does not retain its export
+  #   attribute or shadow profile env files.
+  local _selected_registry="${VSS_CONTAINER_REGISTRY:-}"
+  local _selected_tag="${VSS_CONTAINER_TAG:-}"
+  local _profile_VSS_CONTAINER_REGISTRY=""
+  local _profile_VSS_CONTAINER_TAG=""
+  local _resolved_assignments=""
+  if [[ $# -gt 0 ]] && [[ -z "${_selected_registry}" || -z "${_selected_tag}" ]]; then
+    if ! _resolved_assignments="$(resolve_compose_env_vars "_profile_" "VSS_CONTAINER_REGISTRY" "VSS_CONTAINER_TAG" -- "$@")"; then
+      return 1
+    fi
+    eval "${_resolved_assignments}"
+    if [[ -z "${_selected_registry}" ]]; then
+      _selected_registry="${_profile_VSS_CONTAINER_REGISTRY}"
+    fi
+    if [[ -z "${_selected_tag}" ]]; then
+      _selected_tag="${_profile_VSS_CONTAINER_TAG}"
+    fi
+  fi
+
+  if [[ -n "${_selected_tag}" ]]; then
+    export VSS_CONTAINER_TAG="${_selected_tag}"
+  else
+    unset VSS_CONTAINER_TAG
+  fi
+
   eval "$(
     (
+      if [[ -n "${_selected_registry}" ]]; then
+        export VSS_CONTAINER_REGISTRY="${_selected_registry}"
+      else
+        unset VSS_CONTAINER_REGISTRY
+      fi
       set -a
       # shellcheck disable=SC1091
       source "${deployment_directory}/containers.env"
       set +a
       printf 'export VSS_CONTAINER_REGISTRY=%q\n' "${VSS_CONTAINER_REGISTRY}"
-      printf 'export VSS_CONTAINER_TAG=%q\n' "${VSS_CONTAINER_TAG}"
+      printf 'managed_container_tag=%q\n' "${VSS_CONTAINER_TAG}"
     )
   )"
 }
@@ -2181,6 +2293,13 @@ function state_up() {
     set_vss_linux_kernel_settings
   fi
 
+  # Resolve the managed container channel before SBSA tag derivation so the
+  # -sbsa suffix uses the same Compose-parsed shared tag as Compose itself.
+  local managed_container_tag=""
+  if ! export_managed_container_channel "${deployment_directory}" "${_source_env}" "${_generated_env}"; then
+    return 1
+  fi
+
   if [[ "${hardware_profile}" == "DGX-SPARK" || "${hardware_profile}" == "GB300" || "${use_sbsa_images}" == "true" ]]; then
     export VSS_CONTAINER_TAG_SUFFIX="-sbsa"
     echo "[INFO] Managed container tag suffix: ${VSS_CONTAINER_TAG_SUFFIX}"
@@ -2189,10 +2308,16 @@ function state_up() {
     # same four suffixed keys into generated.env, preferring an explicit tag
     # (shell, uncommented env-file line, then the profile's commented SBSA pin)
     # over the derived one.
-    local _sbsa_base_tag _sbsa_key _sbsa_value
-    _sbsa_base_tag="${VSS_CONTAINER_TAG:-$(get_env_value_from_files "VSS_CONTAINER_TAG" "${_source_env}" "${_generated_env}")}"
+    local _sbsa_base_tag="${VSS_CONTAINER_TAG:-}"
+    local _sbsa_key _sbsa_value _sbsa_profile_var _sbsa_assignments=""
+    local _sbsa_VSS_RT_CV_TAG="" _sbsa_VSS_RT_EMBED_TAG="" _sbsa_VSS_RT_VLM_TAG="" _sbsa_VSS_VIDEO_SUMMARIZATION_TAG=""
+    if ! _sbsa_assignments="$(resolve_compose_env_vars "_sbsa_" VSS_RT_CV_TAG VSS_RT_EMBED_TAG VSS_RT_VLM_TAG VSS_VIDEO_SUMMARIZATION_TAG -- "${_source_env}" "${_generated_env}")"; then
+      return 1
+    fi
+    eval "${_sbsa_assignments}"
     for _sbsa_key in VSS_RT_CV_TAG VSS_RT_EMBED_TAG VSS_RT_VLM_TAG VSS_VIDEO_SUMMARIZATION_TAG; do
-      _sbsa_value="${!_sbsa_key:-$(get_env_value_from_files "${_sbsa_key}" "${_source_env}" "${_generated_env}")}"
+      _sbsa_profile_var="_sbsa_${_sbsa_key}"
+      _sbsa_value="${!_sbsa_key:-${!_sbsa_profile_var:-}}"
       if [[ -z "${_sbsa_value}" ]] && [[ -z "${_sbsa_base_tag}" ]]; then
         # No shared channel selected, so the profile's pinned SBSA build is the
         # only meaningful tag. A selected channel always wins over the pin.
@@ -2202,10 +2327,9 @@ function state_up() {
     done
   fi
 
-  # Resolve and display the managed container channel before deployment.
-  export_managed_container_channel "${deployment_directory}"
+  # Display the managed container channel before deployment.
   echo "[INFO] Managed container registry: ${VSS_CONTAINER_REGISTRY}"
-  echo "[INFO] Managed container tag:      ${VSS_CONTAINER_TAG}"
+  echo "[INFO] Managed container tag:      ${managed_container_tag}"
 
   # -f disables Compose's default file discovery, so the base file must be named
   # explicitly alongside any overlay.

@@ -270,15 +270,16 @@ run_spark_test_for_profile() {
     [[ -n "${val}" ]] && check_args+=("${key}" "${val}")
   done < <(get_commented_sbsa_keys "${env_file}")
   local run_args=(-i 127.0.0.1 -H DGX-SPARK -d)
+  local unset_tag_vars="VSS_CONTAINER_TAG VSS_RT_CV_TAG VSS_RT_EMBED_TAG VSS_RT_VLM_TAG VSS_VIDEO_SUMMARIZATION_TAG"
   [[ "${profile}" == "alerts" ]] && run_args+=(-m real-time)
   if [[ "${profile}" == "search" ]]; then
     run_args+=(--use-remote-llm --llm x --use-remote-vlm --vlm y)
-    LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 EXPECTED_STDOUT="Managed container tag suffix: -sbsa" \
+    UNSET_ENV_VARS="${unset_tag_vars}" LLM_ENDPOINT_URL=http://127.0.0.1:8000 VLM_ENDPOINT_URL=http://127.0.0.1:8001 EXPECTED_STDOUT="Managed container tag suffix: -sbsa" \
       run_dry_run_up_and_check_generated_env "generated.env DGX-SPARK enables the SBSA tag suffix (${profile})" "${profile}" \
       "${run_args[@]}" -- "${check_args[@]}"
     return 0
   fi
-  EXPECTED_STDOUT="Managed container tag suffix: -sbsa" run_dry_run_up_and_check_generated_env "generated.env DGX-SPARK enables the SBSA tag suffix (${profile})" "${profile}" \
+  UNSET_ENV_VARS="${unset_tag_vars}" EXPECTED_STDOUT="Managed container tag suffix: -sbsa" run_dry_run_up_and_check_generated_env "generated.env DGX-SPARK enables the SBSA tag suffix (${profile})" "${profile}" \
     "${run_args[@]}" -- "${check_args[@]}"
 }
 
@@ -321,7 +322,15 @@ run_dry_run_up_and_check_generated_env() {
   out_file="$(mktemp)"
   local err_file
   err_file="$(mktemp)"
-  timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p "${profile}" "${args[@]}" > "${out_file}" 2> "${err_file}"
+  local -a env_prefix=()
+  if [[ -n "${UNSET_ENV_VARS:-}" ]]; then
+    local _uvar
+    env_prefix=(env)
+    for _uvar in ${UNSET_ENV_VARS}; do
+      env_prefix+=(-u "${_uvar}")
+    done
+  fi
+  ${env_prefix[@]+"${env_prefix[@]}"} timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p "${profile}" "${args[@]}" > "${out_file}" 2> "${err_file}"
   local exit_code=$?
   set -e
 
@@ -567,7 +576,8 @@ else
 fi
 EOF
 chmod +x "${_mock_gb300_nvidia_smi_dir}/nvidia-smi"
-PATH="${_mock_gb300_nvidia_smi_dir}:${PATH}" SKIP_HARDWARE_CHECK= run_dry_run_up_and_check_generated_env \
+UNSET_ENV_VARS="VSS_CONTAINER_TAG VSS_RT_CV_TAG VSS_RT_EMBED_TAG VSS_RT_VLM_TAG VSS_VIDEO_SUMMARIZATION_TAG" \
+  PATH="${_mock_gb300_nvidia_smi_dir}:${PATH}" SKIP_HARDWARE_CHECK= run_dry_run_up_and_check_generated_env \
   "generated.env search GB300 selects mixed-host GPU and validated runtimes" "search" \
   -i 127.0.0.1 -H GB300 --llm-device-id 1 --vlm-device-id 1 -d -- \
   "HARDWARE_PROFILE" "GB300" \
@@ -1006,33 +1016,271 @@ else
 fi
 rm -f "${_out_compose_env_order}" "${_err_compose_env_order}"
 
-# GHCR acceptance passes VSS_CONTAINER_TAG without VSS_CONTAINER_REGISTRY.
-# state_up must export the registry from containers.env so compose does not
-# fall back to nvstaging/nvidia inline defaults.
-_out_ghcr_channel="$(mktemp)"
-_err_ghcr_channel="$(mktemp)"
-unset VSS_CONTAINER_REGISTRY
-export VSS_CONTAINER_TAG=pr-ghcr-channel-test
-cd "${REPO_ROOT}"
-set +e
-timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 -d > "${_out_ghcr_channel}" 2> "${_err_ghcr_channel}"
-_ghcr_channel_exit=$?
-set -e
-unset VSS_CONTAINER_TAG
-if [[ ${_ghcr_channel_exit} -ne 0 ]]; then
-  echo "FAIL: dry-run with VSS_CONTAINER_TAG only exited ${_ghcr_channel_exit}"
-  ((TESTS_FAILED++)) || true
-elif ! grep -Fq "ghcr.io/nvidia-ai-blueprints/vss/vss-agent:pr-ghcr-channel-test" "${_out_ghcr_channel}"; then
-  echo "FAIL: resolved compose images should use GHCR when only VSS_CONTAINER_TAG is exported"
-  ((TESTS_FAILED++)) || true
-elif grep -Fq "nvcr.io/nvstaging/vss-core/vss-agent:pr-ghcr-channel-test" "${_out_ghcr_channel}"; then
-  echo "FAIL: resolved compose images should not use nvstaging when GHCR acceptance tag is set"
-  ((TESTS_FAILED++)) || true
-else
-  echo "PASS: resolved compose images use GHCR registry when VSS_CONTAINER_TAG is exported"
-  ((TESTS_PASSED++)) || true
+# ci-vss-oss forwards -e VSS_CONTAINER_REGISTRY="${VSS_CONTAINER_REGISTRY:-}"
+# so compose sees an empty-but-set registry, not an unset one. That empty
+# value is interpolated through nested NGC fallbacks in containers.env
+# (unset would still resolve GHCR via Compose ${VAR:-default}).
+_clean_image_env_args=(
+  -u VSS_CONTAINER_REGISTRY
+  -u VSS_CONTAINER_RELEASE_REGISTRY
+  -u VSS_CONTAINER_STAGING_REGISTRY
+  -u VSS_CONTAINER_TAG_SUFFIX
+  -u VSS_AGENT_IMAGE
+  -u VSS_AGENT_VERSION
+  -u VSS_RT_VLM_IMAGE
+  -u VSS_RT_VLM_TAG
+  -u CUSTOM_REGISTRY
+  -u RELEASE_TAG
+)
+_channel_base_dotenv="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-base/.env"
+_channel_base_overrides="${REPO_ROOT}/deploy/docker/developer-profiles/dev-profile-base/overrides.env"
+_channel_base_gen_env="$(generated_env_path "base")"
+_channel_base_dotenv_backup="$(mktemp)"
+cp "${_channel_base_dotenv}" "${_channel_base_dotenv_backup}"
+CLEANUP_RESTORES+=("${_channel_base_dotenv_backup}|${_channel_base_dotenv}")
+_channel_base_overrides_backup="$(mktemp)"
+cp "${_channel_base_overrides}" "${_channel_base_overrides_backup}"
+CLEANUP_RESTORES+=("${_channel_base_overrides_backup}|${_channel_base_overrides}")
+_channel_base_gen_backup=""
+if [[ -f "${_channel_base_gen_env}" ]]; then
+  _channel_base_gen_backup="$(mktemp)"
+  cp "${_channel_base_gen_env}" "${_channel_base_gen_backup}"
+  CLEANUP_RESTORES+=("${_channel_base_gen_backup}|${_channel_base_gen_env}")
 fi
-rm -f "${_out_ghcr_channel}" "${_err_ghcr_channel}"
+
+assert_base_channel_dry_run() {
+  local _label="$1"
+  local _exp_registry="$2"
+  local _exp_tag="$3"
+  local _exp_agent="$4"
+  local _exp_vlm="$5"
+  local _forbid_ref="$6"
+  shift 6
+  local -a _env_args=()
+  local -a _up_args=()
+  local _saw_sep="false"
+  local _a
+  for _a in "$@"; do
+    if [[ "${_saw_sep}" == "false" ]]; then
+      if [[ "${_a}" == "--" ]]; then
+        _saw_sep="true"
+      else
+        _env_args+=("${_a}")
+      fi
+    else
+      _up_args+=("${_a}")
+    fi
+  done
+  local _out_f _err_f _rc
+  _out_f="$(mktemp)"
+  _err_f="$(mktemp)"
+  cd "${REPO_ROOT}"
+  set +e
+  env \
+    "${_clean_image_env_args[@]}" \
+    ${_env_args[@]+"${_env_args[@]}"} \
+    timeout "${TEST_TIMEOUT}" "$DEV_PROFILE" up -p base -i 127.0.0.1 ${_up_args[@]+"${_up_args[@]}"} -d > "${_out_f}" 2> "${_err_f}"
+  _rc=$?
+  set -e
+  if [[ ${_rc} -ne 0 ]]; then
+    echo "FAIL: ${_label} (exited ${_rc})"
+    ((TESTS_FAILED++)) || true
+  elif ! grep -Fqx "${_exp_agent}" "${_out_f}" \
+    || ! grep -Fqx "${_exp_vlm}" "${_out_f}" \
+    || ! grep -Fqx "[INFO] Managed container registry: ${_exp_registry}" "${_out_f}" \
+    || ! grep -Fqx "[INFO] Managed container tag:      ${_exp_tag}" "${_out_f}"; then
+    echo "FAIL: ${_label} (expected ${_exp_agent}, ${_exp_vlm}, registry=${_exp_registry}, tag=${_exp_tag})"
+    ((TESTS_FAILED++)) || true
+  elif [[ -n "${_forbid_ref}" ]] && grep -Fq "${_forbid_ref}" "${_out_f}"; then
+    echo "FAIL: ${_label} (unexpected image ${_forbid_ref})"
+    ((TESTS_FAILED++)) || true
+  else
+    echo "PASS: ${_label}"
+    ((TESTS_PASSED++)) || true
+  fi
+  rm -f "${_out_f}" "${_err_f}"
+}
+
+_ghcr_default_registry="ghcr.io/nvidia-ai-blueprints/vss"
+assert_base_channel_dry_run \
+  "resolved vss-agent and vss-rt-vlm use GHCR when VSS_CONTAINER_REGISTRY is empty-but-set" \
+  "${_ghcr_default_registry}" \
+  "pr-ghcr-empty-registry-test" \
+  "${_ghcr_default_registry}/vss-agent:pr-ghcr-empty-registry-test" \
+  "${_ghcr_default_registry}/vss-rt-vlm:pr-ghcr-empty-registry-test" \
+  "nvcr.io/nvstaging/vss-core/vss-agent:pr-ghcr-empty-registry-test" \
+  VSS_CONTAINER_REGISTRY= VSS_CONTAINER_TAG=pr-ghcr-empty-registry-test
+
+# Empty caller tag without a profile tag must fall back to develop-latest for both images.
+assert_base_channel_dry_run \
+  "empty caller VSS_CONTAINER_TAG without profile tag resolves develop-latest for both images" \
+  "${_ghcr_default_registry}" \
+  "develop-latest" \
+  "${_ghcr_default_registry}/vss-agent:develop-latest" \
+  "${_ghcr_default_registry}/vss-rt-vlm:develop-latest" \
+  "" \
+  VSS_CONTAINER_REGISTRY= VSS_CONTAINER_TAG=
+
+# Profile registry precedence: distinct registries in .env and overrides.env.
+# overrides.env wins when caller registry is empty; nonempty caller wins over both.
+_dotenv_registry="dotenv-registry.example/vss"
+_overrides_registry="overrides-registry.example/vss"
+_caller_registry="caller-registry.example/vss"
+printf '\nVSS_CONTAINER_REGISTRY=%s\n' "${_dotenv_registry}" >> "${_channel_base_dotenv}"
+printf '\nVSS_CONTAINER_REGISTRY=%s\n' "${_overrides_registry}" >> "${_channel_base_overrides}"
+
+assert_base_channel_dry_run \
+  "overrides.env VSS_CONTAINER_REGISTRY beats .env when caller registry is empty" \
+  "${_overrides_registry}" \
+  "develop-latest" \
+  "${_overrides_registry}/vss-agent:develop-latest" \
+  "${_overrides_registry}/vss-rt-vlm:develop-latest" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY=
+
+assert_base_channel_dry_run \
+  "nonempty caller VSS_CONTAINER_REGISTRY beats .env and overrides.env" \
+  "${_caller_registry}" \
+  "develop-latest" \
+  "${_caller_registry}/vss-agent:develop-latest" \
+  "${_caller_registry}/vss-rt-vlm:develop-latest" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY="${_caller_registry}"
+
+cp "${_channel_base_dotenv_backup}" "${_channel_base_dotenv}"
+cp "${_channel_base_overrides_backup}" "${_channel_base_overrides}"
+
+# Shared tag override in overrides.env must apply consistently to both
+# vss-agent (direct VSS_CONTAINER_TAG reference) and vss-rt-vlm (derived in
+# containers.env before Compose reads generated.env), whether the caller leaves
+# VSS_CONTAINER_TAG unset or exports it empty. Explicit per-image overrides,
+# nonempty caller tags, and SBSA suffixes must remain intact.
+_profile_tag_value="3.4.0-profile-tag-test"
+_profile_tag_agent_ok="${_ghcr_default_registry}/vss-agent:${_profile_tag_value}"
+_profile_tag_vlm_ok="${_ghcr_default_registry}/vss-rt-vlm:${_profile_tag_value}"
+printf '\nVSS_CONTAINER_TAG=%s\n' "${_profile_tag_value}" >> "${_channel_base_overrides}"
+
+assert_base_channel_dry_run \
+  "overrides.env VSS_CONTAINER_TAG resolves vss-agent and vss-rt-vlm (unset process tag)" \
+  "${_ghcr_default_registry}" \
+  "${_profile_tag_value}" \
+  "${_profile_tag_agent_ok}" \
+  "${_profile_tag_vlm_ok}" \
+  "" \
+  -u VSS_CONTAINER_TAG
+
+assert_base_channel_dry_run \
+  "overrides.env VSS_CONTAINER_TAG resolves vss-agent and vss-rt-vlm (empty process tag)" \
+  "${_ghcr_default_registry}" \
+  "${_profile_tag_value}" \
+  "${_profile_tag_agent_ok}" \
+  "${_profile_tag_vlm_ok}" \
+  "" \
+  VSS_CONTAINER_TAG=
+
+# Nonempty caller VSS_CONTAINER_TAG beats overrides.env for both images.
+_caller_tag_value="3.4.0-caller-tag-test"
+assert_base_channel_dry_run \
+  "nonempty caller VSS_CONTAINER_TAG overrides overrides.env for vss-agent and vss-rt-vlm" \
+  "${_ghcr_default_registry}" \
+  "${_caller_tag_value}" \
+  "${_ghcr_default_registry}/vss-agent:${_caller_tag_value}" \
+  "${_ghcr_default_registry}/vss-rt-vlm:${_caller_tag_value}" \
+  "" \
+  VSS_CONTAINER_TAG="${_caller_tag_value}"
+
+# SBSA suffix still applies to vss-rt-vlm when overrides.env sets VSS_CONTAINER_TAG.
+assert_base_channel_dry_run \
+  "overrides.env VSS_CONTAINER_TAG preserves DGX-SPARK -sbsa suffix on vss-rt-vlm" \
+  "${_ghcr_default_registry}" \
+  "${_profile_tag_value}" \
+  "${_profile_tag_agent_ok}" \
+  "${_profile_tag_vlm_ok}-sbsa" \
+  "" \
+  -u VSS_CONTAINER_TAG -- -H DGX-SPARK
+
+# Explicit per-image VSS_RT_VLM_TAG in overrides.env still wins over shared VSS_CONTAINER_TAG.
+printf 'VSS_RT_VLM_TAG=custom-rt-vlm-pin\n' >> "${_channel_base_overrides}"
+assert_base_channel_dry_run \
+  "overrides.env explicit VSS_RT_VLM_TAG is preserved alongside VSS_CONTAINER_TAG" \
+  "${_ghcr_default_registry}" \
+  "${_profile_tag_value}" \
+  "${_profile_tag_agent_ok}" \
+  "${_ghcr_default_registry}/vss-rt-vlm:custom-rt-vlm-pin" \
+  "" \
+  -u VSS_CONTAINER_TAG
+
+# Compose-compatible parsing: inline comments in overrides.env for both registry and tag,
+# including DGX-SPARK -sbsa tag derivation.
+cp "${_channel_base_overrides_backup}" "${_channel_base_overrides}"
+_inline_comment_registry="inline-comment-registry.example/vss"
+_inline_comment_tag="3.4.0-inline-comment"
+printf '\nVSS_CONTAINER_REGISTRY=%s # mirror registry\nVSS_CONTAINER_TAG=%s # release\n' \
+  "${_inline_comment_registry}" "${_inline_comment_tag}" >> "${_channel_base_overrides}"
+
+assert_base_channel_dry_run \
+  "overrides.env inline comments are stripped for registry and tag" \
+  "${_inline_comment_registry}" \
+  "${_inline_comment_tag}" \
+  "${_inline_comment_registry}/vss-agent:${_inline_comment_tag}" \
+  "${_inline_comment_registry}/vss-rt-vlm:${_inline_comment_tag}" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY=
+
+assert_base_channel_dry_run \
+  "overrides.env inline comment tag strips comment before DGX-SPARK -sbsa suffix" \
+  "${_inline_comment_registry}" \
+  "${_inline_comment_tag}" \
+  "${_inline_comment_registry}/vss-agent:${_inline_comment_tag}" \
+  "${_inline_comment_registry}/vss-rt-vlm:${_inline_comment_tag}-sbsa" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY= -- -H DGX-SPARK
+
+# Compose-compatible parsing: variable references in overrides.env for both registry and tag
+# (fallback default, expanded caller var, and DGX-SPARK -sbsa suffix).
+cp "${_channel_base_overrides_backup}" "${_channel_base_overrides}"
+_varref_default_registry="varref-default-registry.example/vss"
+_varref_default_tag="3.4.0-varref-default"
+_varref_expanded_registry="varref-expanded-registry.example/vss"
+_varref_expanded_tag="3.4.0-varref-expanded"
+printf '\nVSS_CONTAINER_REGISTRY=${CUSTOM_REGISTRY:-%s} # default registry\nVSS_CONTAINER_TAG=${RELEASE_TAG:-%s} # default tag\n' \
+  "${_varref_default_registry}" "${_varref_default_tag}" >> "${_channel_base_overrides}"
+
+assert_base_channel_dry_run \
+  "overrides.env variable references resolve default registry and tag" \
+  "${_varref_default_registry}" \
+  "${_varref_default_tag}" \
+  "${_varref_default_registry}/vss-agent:${_varref_default_tag}" \
+  "${_varref_default_registry}/vss-rt-vlm:${_varref_default_tag}" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY=
+
+assert_base_channel_dry_run \
+  "overrides.env variable references expand caller variables for registry and tag" \
+  "${_varref_expanded_registry}" \
+  "${_varref_expanded_tag}" \
+  "${_varref_expanded_registry}/vss-agent:${_varref_expanded_tag}" \
+  "${_varref_expanded_registry}/vss-rt-vlm:${_varref_expanded_tag}" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY= \
+  CUSTOM_REGISTRY="${_varref_expanded_registry}" RELEASE_TAG="${_varref_expanded_tag}"
+
+assert_base_channel_dry_run \
+  "overrides.env variable reference tag resolves before DGX-SPARK -sbsa suffix" \
+  "${_varref_default_registry}" \
+  "${_varref_default_tag}" \
+  "${_varref_default_registry}/vss-agent:${_varref_default_tag}" \
+  "${_varref_default_registry}/vss-rt-vlm:${_varref_default_tag}-sbsa" \
+  "" \
+  -u VSS_CONTAINER_TAG VSS_CONTAINER_REGISTRY= -- -H DGX-SPARK
+
+mv "${_channel_base_dotenv_backup}" "${_channel_base_dotenv}"
+mv "${_channel_base_overrides_backup}" "${_channel_base_overrides}"
+if [[ -n "${_channel_base_gen_backup}" && -f "${_channel_base_gen_backup}" ]]; then
+  mv "${_channel_base_gen_backup}" "${_channel_base_gen_env}"
+else
+  rm -f "${_channel_base_gen_env}"
+fi
 
 # Search: RT-VLM (vss-rtvi-vlm) is always deployed because it serves both the critic and
 # video_understanding. It is activated via the explicit "rtvi-vlm" compose profile (no vlm_
