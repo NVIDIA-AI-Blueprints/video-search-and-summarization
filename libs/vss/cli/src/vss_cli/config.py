@@ -1053,6 +1053,17 @@ INGRESS_SERVICES.update(
             describe="/rtvi-vlm/v1/models",
             describes="models",
         ),
+        # The deployed text model service. OpenAI-shaped like RT-VLM and
+        # RT-Embed, so ``/v1/models`` is both the proof it is routed and the
+        # description of what it serves. Route availability depends on whether
+        # a local text model service is deployed, even when the agent is
+        # pointed at a remote model.
+        "llm": ServiceRoute(
+            mount="/llm",
+            probe="/llm/v1/models",
+            describe="/llm/v1/models",
+            describes="models",
+        ),
         # Long-video summarization, its own service rather than a route on the
         # agent: it serves POST /v1/summarize on its own port, and the agent
         # exposes no summarize endpoint to proxy it.
