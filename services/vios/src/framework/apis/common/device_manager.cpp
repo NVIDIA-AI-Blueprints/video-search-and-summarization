@@ -452,6 +452,7 @@ DeviceConfig::DeviceConfig():recorded_video_root("./vst_video/")
         LOG2(info) << "\tCloud Storage Bucket: " << cloud_storage_bucket << endl;
         LOG2(info) << "\tCloud Storage Region: " << cloud_storage_region << endl;
         LOG2(info) << "\tCloud Storage Use SSL: " << cloud_storage_use_ssl << endl;
+        LOG2(info) << "\tCloud Storage Object Metadata: " << cloud_storage_object_metadata << endl;
         LOG2(info) << "\tDownload Files Timeout Secs: " << download_files_timeout_secs << endl;
         LOG2(info) << "\tPicture API Timeout Secs: " << picture_api_timeout_secs << endl;
         LOG2(info) << "\tTelemetry Enabled: " << (enable_telemetry ? "true" : "false") << endl;
@@ -1362,6 +1363,18 @@ shared_ptr<SensorInfo> DeviceManager::getSensorInfo(const string& sensor_id, boo
     return nullptr;
 }
 
+string DeviceManager::getSensorName(const string& sensor_id)
+{
+    // getSensorInfo takes m_sensorsMutex itself: call it before locking, then copy the name under the lock.
+    const shared_ptr<SensorInfo> sensor = getSensorInfo(sensor_id);
+    if (!sensor)
+    {
+        return "";
+    }
+    std::lock_guard<std::mutex> sensorsLock(m_sensorsMutex);
+    return sensor->name;
+}
+
 shared_ptr<SensorInfo> DeviceManager::searchSensor(const string& id)
 {
     if (id.empty())
@@ -1711,6 +1724,12 @@ StreamInfo::StreamInfo (): live_url("")
     {
         std::lock_guard<std::mutex> guard(m_streamLock);
         return settings.encoderValues;
+    }
+
+    std::string StreamInfo::getVideoEncoding()
+    {
+        std::lock_guard<std::mutex> guard(m_streamLock);
+        return settings.encoderValues.encoding;
     }
 
     void StreamInfo::updateVideoEncoderOptions(const SensorEncoderSettingsOptions& options)

@@ -308,6 +308,25 @@ bool UnifiedCloudStorageWriter::cleanupSession(const std::string& session_id)
     return true;
 }
 
+void UnifiedCloudStorageWriter::setObjectMetadata(const ObjectMetadata& metadata)
+{
+    std::lock_guard<std::mutex> lock(m_cloud_writer_mutex);
+    m_object_metadata = metadata;
+}
+
+void UnifiedCloudStorageWriter::setObjectTags(const std::string& session_id, const ObjectMetadata& tags)
+{
+    std::shared_ptr<StorageWriter> cloud_writer;
+    {
+        std::lock_guard<std::mutex> lock(m_cloud_writer_mutex);
+        cloud_writer = m_cloud_writer;
+    }
+    if (cloud_writer)
+    {
+        cloud_writer->setSessionTags(session_id, tags);
+    }
+}
+
 // Override startWrite for optimized pipeline reuse
 std::string UnifiedCloudStorageWriter::startWrite(const std::string& remote_path, const std::string& stream_id,
                                                   size_t estimated_size)
@@ -365,6 +384,10 @@ std::string UnifiedCloudStorageWriter::startWrite(const std::string& remote_path
             LOG(info) << "Reusing existing cloud writer for stream: " << stream_id << endl;
         }
         cloud_writer = m_cloud_writer;
+        if (cloud_writer)
+        {
+            cloud_writer->setObjectMetadata(m_object_metadata);
+        }
     }
 
     // Generate session ID early so it's available for pipeline reuse

@@ -18,6 +18,7 @@
 #pragma once
 
 #include "../unified_storage_types.h"
+#include "object_metadata.h"
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -83,6 +84,12 @@ public:
     // Health and diagnostics
     virtual bool performHealthCheck() = 0;
     virtual std::string getLastError() const = 0;
+
+    // Object metadata (cloud storage). Writers without object metadata support ignore both calls.
+    // User metadata attached to the objects of sessions started after this call (keys without "x-amz-meta-").
+    virtual void setObjectMetadata(const ObjectMetadata& /*metadata*/) {}
+    // Tags applied to the session's object once the session completes (best effort).
+    virtual void setSessionTags(const std::string& /*session_id*/, const ObjectMetadata& /*tags*/) {}
 
 protected:
     // Helper for storage types to determine if they should use buffering

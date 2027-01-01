@@ -164,6 +164,8 @@ class GstMux : public IMediaDataConsumer
     std::string m_activeLocalRecordingCodec;
     void clearActiveLocalRecordingCache();
     int64_t m_prevTS{0};
+    // Timestamp of the last video frame written to the current recording (end tags of the object).
+    int64_t m_lastWrittenVideoTS{0};
     std::string m_uri;
     std::mutex m_recordStateMutex;
     std::condition_variable m_recordStateCv;
@@ -208,6 +210,8 @@ class GstMux : public IMediaDataConsumer
     void updateInconsistencyIfAny(FrameInfo& frameinfo);
     void sendEOSAndUpdateDuration();
     bool createNewFileAndSetPlayState(FrameInfo& frameinfo);
+    void setRecordingObjectMetadata(int64_t start_time_ms);
+    void setRecordingObjectEndTime();
     bool updateRecordingState();
     void logStats(FrameInfo& frameinfo);
     void setError();

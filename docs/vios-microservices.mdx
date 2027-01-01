@@ -607,6 +607,7 @@ Following table describes the parameters in VIOS config file, which should be pr
 | storage_config_file | Path to storage configuration JSON file | ./configs/vst_storage.json |
 | storage_threshold_percentage | % value of storage occupancy when aging policy triggers | 95 |
 | storage_monitoring_frequency_secs | Monitor storage usage with frequency in seconds | 2 |
+| cloud_storage_object_metadata | Cloud recording (`enable_cloud_storage`, type `minio`): attach S3 user metadata to each recorded object (`x-amz-meta-sensor-name`, `-sensor-id`, `-stream-id`, `-start-time`, `-start-epoch-ms`, `-resolution`, `-codec`, `-vios-version`) and, once the upload completes, the object tags `end-time` and `end-epoch-ms`. Values outside printable ASCII are percent-encoded; tagging needs `s3:PutObjectTagging` and is skipped when the store refuses it | FALSE |
 | supported_video_codecs | Video codec supported for video recording | ["h264","h265"] |
 | supported_audio_codecs | Audio codec supported for audio recording and decode | ["pcmu","pcma","mpeg4-generic"] |
 | nv_streamer_max_upload_file_size_MB | Maximum file upload size in MB. Applicable for file upload in both VIOS and NVStreamer. | 1000 |

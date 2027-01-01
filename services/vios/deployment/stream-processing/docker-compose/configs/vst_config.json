@@ -112,6 +112,7 @@
 		"cloud_storage_bucket": "videos",
 		"cloud_storage_region": "us-east-1",
 		"cloud_storage_use_ssl": false,
+		"cloud_storage_object_metadata": false,
 		"nv_streamer_directory_path": "/home/vst/vst_release/streamer_videos/",
 		"nv_streamer_loop_playback":true,
 		"nv_streamer_seekable":false,

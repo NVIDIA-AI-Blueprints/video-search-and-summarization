@@ -80,8 +80,17 @@ std::string MinioStorageWriter::startSession(const std::string& remote_path, con
     // Set configurable minimum part size (convert MB to bytes)
     session->m_min_part_size = m_config.buffering.min_part_size_mb * 1024 * 1024;
 
-    if (!startMultipartUpload(*session))
+    bool started = startMultipartUpload(*session, m_object_metadata);
+    if (!started && !m_object_metadata.empty())
     {
+        // Metadata must never cost a recording: retry once without it
+        LOG(warning) << "Retrying multipart upload of " << object_key << " without user metadata: " << getLastError()
+                     << endl;
+        started = startMultipartUpload(*session, ObjectMetadata{});
+    }
+    if (!started)
+    {
+        LOG(error) << "Failed to start multipart upload for " << object_key << ": " << getLastError() << endl;
         setLastError("Failed to start multipart upload for " + object_key);
         return "";
     }
@@ -212,14 +221,17 @@ StorageResult MinioStorageWriter::doCompleteSession(const std::string& session_i
         return result;
     }
 
-    session.m_is_active = false;
-    m_active_sessions.erase(it);
+    applyObjectTags(session);
 
     result.success = true;
     result.message = "Successfully completed MinIO recording session: " + session_id;
     result.object_id = session.m_object_key;  // Set the object ID for database update
     result.bytes_written = session.m_bytes_written;
     LOG(info) << result.message << " (total bytes: " << session.m_bytes_written << ", object_id: " << session.m_object_key << ")" << std::endl;
+
+    // Erase last: `session` refers to the map entry
+    session.m_is_active = false;
+    m_active_sessions.erase(it);
     return result;
 }
 
@@ -400,6 +412,31 @@ bool MinioStorageWriter::performHealthCheck()
     return testConnection();
 }
 
+void MinioStorageWriter::setObjectMetadata(const ObjectMetadata& metadata)
+{
+    ObjectMetadata sanitized = object_metadata::buildUserMetadata(metadata);
+    if (sanitized.size() < metadata.size())
+    {
+        LOG(warning) << "Dropped " << (metadata.size() - sanitized.size())
+                     << " object metadata entries (empty after sanitising or over the "
+                     << object_metadata::MAX_USER_METADATA_BYTES << " byte limit)" << endl;
+    }
+    std::lock_guard<std::mutex> lock(m_session_mutex);
+    m_object_metadata = std::move(sanitized);
+}
+
+void MinioStorageWriter::setSessionTags(const std::string& session_id, const ObjectMetadata& tags)
+{
+    std::lock_guard<std::mutex> lock(m_session_mutex);
+    auto it = m_active_sessions.find(session_id);
+    if (it == m_active_sessions.end())
+    {
+        LOG(warning) << "Cannot set object tags, session not found: " << session_id << endl;
+        return;
+    }
+    it->second->m_tags = object_metadata::buildTags(tags);
+}
+
 std::string MinioStorageWriter::getLastError() const
 {
     std::lock_guard<std::mutex> lock(m_error_mutex);
@@ -530,7 +567,7 @@ bool MinioStorageWriter::ensureClientInitialized()
     return initializeMinioClient();
 }
 
-bool MinioStorageWriter::startMultipartUpload(MultipartSession& session)
+bool MinioStorageWriter::startMultipartUpload(MultipartSession& session, const ObjectMetadata& user_metadata)
 {
     // Validate client is initialized
     if (!m_minio_client)
@@ -553,6 +590,10 @@ bool MinioStorageWriter::startMultipartUpload(MultipartSession& session)
         minio::s3::CreateMultipartUploadArgs args;
         args.bucket = session.m_bucket_name;
         args.object = session.m_object_key;
+        for (const auto& [key, value] : user_metadata)
+        {
+            args.headers.Add(std::string(object_metadata::USER_METADATA_PREFIX) + key, value);
+        }
 
         minio::s3::CreateMultipartUploadResponse resp = m_minio_client->CreateMultipartUpload(args);
         if (!resp)
@@ -565,7 +606,8 @@ bool MinioStorageWriter::startMultipartUpload(MultipartSession& session)
         session.m_etags.clear();
         session.m_part_number = 1;
 
-        LOG(info) << "Started multipart upload: " << session.m_upload_id << endl;
+        LOG(info) << "Started multipart upload: " << session.m_upload_id << " (" << user_metadata.size()
+                  << " user metadata entries)" << endl;
         return true;
     }
     catch (const std::exception& e)
@@ -694,6 +736,51 @@ bool MinioStorageWriter::completeMultipartUpload(MultipartSession& session)
     {
         setLastError("Exception during multipart upload completion: " + std::string(e.what()));
         return false;
+    }
+}
+
+void MinioStorageWriter::applyObjectTags(const MultipartSession& session)
+{
+    // Best effort: the recording is already stored, so a refused or failed tagging call only loses the tags.
+    if (session.m_tags.empty() || !m_tagging_enabled.load() || !m_minio_client)
+    {
+        return;
+    }
+
+    try
+    {
+        std::lock_guard<std::mutex> lock(m_client_mutex);
+
+        minio::s3::SetObjectTagsArgs args;
+        args.bucket = session.m_bucket_name;
+        args.object = session.m_object_key;
+        args.tags = session.m_tags;
+
+        minio::s3::SetObjectTagsResponse response = m_minio_client->SetObjectTags(args);
+        if (!response)
+        {
+            const std::string code = response.code;
+            if (code == "AccessDenied" || code == "NotImplemented" || code == "MethodNotAllowed")
+            {
+                m_tagging_enabled.store(false);
+                LOG(warning) << "Object tagging refused by the store (" << code
+                             << "), recordings of this sensor are not tagged: " << response.Error().String()
+                             << endl;
+            }
+            else
+            {
+                LOG(warning) << "Failed to tag object " << session.m_bucket_name << "/" << session.m_object_key
+                             << ": " << response.Error().String() << endl;
+            }
+            return;
+        }
+
+        LOG(info) << "Tagged object " << session.m_bucket_name << "/" << session.m_object_key << " ("
+                  << session.m_tags.size() << " tags)" << endl;
+    }
+    catch (const std::exception& e)
+    {
+        LOG(warning) << "Exception while tagging object " << session.m_object_key << ": " << e.what() << endl;
     }
 }
 
