@@ -212,14 +212,15 @@ StorageResult MinioStorageWriter::doCompleteSession(const std::string& session_i
         return result;
     }
 
-    session.m_is_active = false;
-    m_active_sessions.erase(it);
-
     result.success = true;
     result.message = "Successfully completed MinIO recording session: " + session_id;
     result.object_id = session.m_object_key;  // Set the object ID for database update
     result.bytes_written = session.m_bytes_written;
     LOG(info) << result.message << " (total bytes: " << session.m_bytes_written << ", object_id: " << session.m_object_key << ")" << std::endl;
+
+    // Erase last: `session` refers to the map entry
+    session.m_is_active = false;
+    m_active_sessions.erase(it);
     return result;
 }
 
