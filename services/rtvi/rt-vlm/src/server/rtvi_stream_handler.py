@@ -896,11 +896,15 @@ class RTVIStreamHandler:
                 requested_message_bus,
             )
             requested_message_bus = ""
+        kafka_enabled_env = _get_bool_env("KAFKA_ENABLED", True)
         kafka_bootstrap_configured = bool(
             kafka_bootstrap_servers
             and [server.strip() for server in kafka_bootstrap_servers.split(",") if server.strip()]
         )
-        if requested_message_bus == "kafka" and not kafka_bootstrap_configured:
+        if requested_message_bus == "kafka" and not kafka_enabled_env:
+            logger.info("KAFKA_ENABLED is disabled; Kafka generated-message output disabled.")
+            requested_message_bus = ""
+        elif requested_message_bus == "kafka" and not kafka_bootstrap_configured:
             logger.warning(
                 "MESSAGE_BUS=kafka requested but KAFKA_BOOTSTRAP_SERVERS is not configured. "
                 "Kafka output disabled."
@@ -937,7 +941,10 @@ class RTVIStreamHandler:
                 requested_error_bus,
             )
             requested_error_bus = ""
-        if requested_error_bus == "kafka" and not kafka_bootstrap_configured:
+        if requested_error_bus == "kafka" and not kafka_enabled_env:
+            logger.info("KAFKA_ENABLED is disabled; Kafka error-message output disabled.")
+            requested_error_bus = ""
+        elif requested_error_bus == "kafka" and not kafka_bootstrap_configured:
             logger.warning(
                 "ERROR_BUS=kafka requested but KAFKA_BOOTSTRAP_SERVERS is not configured. "
                 "Kafka error output disabled."

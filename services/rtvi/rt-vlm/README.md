@@ -201,7 +201,7 @@ helm upgrade --install vss-rtvi-vlm . \
 
 When using the `hf-token-secret` secret, set `hfTokenSecret.name=hf-token-secret` and `hfTokenSecret.key=HF_TOKEN` in your values file or with `--set`.
 
-The standalone override sets `enabled=true`, `useSharedNim=false`, and `modelPath=ngc:nim/nvidia/cosmos3-nano-reasoner:bf16-final`; it uses loopback Kafka and Redis placeholders. `KAFKA_ENABLED` is a legacy runtime no-op; use `MESSAGE_BUS` to control generated-message output.
+The standalone override sets `enabled=true`, `useSharedNim=false`, and `modelPath=ngc:nim/nvidia/cosmos3-nano-reasoner:bf16-final`; it uses loopback Kafka and Redis placeholders. Set `KAFKA_ENABLED=false` (or unset `MESSAGE_BUS` and `ERROR_BUS`) to disable Kafka output.
 
 #### 4. Expose the API for local testing
 
