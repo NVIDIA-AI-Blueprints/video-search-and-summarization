@@ -1052,9 +1052,11 @@ Under the streaming and message bus profile, the publishing flow depends on the 
 2. **Live-stream path** (`POST /v1/generate_captions` + `POST /v1/stream_summarize`): The client first calls `/v1/generate_captions` to start VLM captioning (fire-and-forget). RTVI-VLM publishes raw events to the Kafka topic, and Logstash indexes them into Elasticsearch. The client then calls `/v1/stream_summarize` with an optional `[start_time, end_time]` window. The Video Summarization microservice reads captions from Elasticsearch, aggregates them via CA-RAG, and publishes the structured events and summary to `KAFKA_STRUCTURED_SUMMARY_TOPIC` with a per-call upsert ID so repeated calls overwrite the latest result for that stream.
 3. **Message keys**: All messages are published with the key `{request_id}:{chunk_idx|batch_i|doc_i}` (UTF-8 encoded) for partitioning and ordering.
 4. **Requirement**: Set `KAFKA_ENABLED=true` on the Video Summarization MS.
-   On RTVI-VLM, set `MESSAGE_BUS=kafka`; for the packaged VSS Compose
-   deployment, the corresponding variable is `RTVI_VLM_MESSAGE_BUS=kafka`
-   alongside the legacy `RTVI_VLM_KAFKA_ENABLED=true` compatibility field.
+   On RTVI-VLM, set `MESSAGE_BUS=kafka` and ensure `KAFKA_ENABLED` is not
+   `false` (setting `KAFKA_ENABLED=false` overrides both `MESSAGE_BUS=kafka`
+   and `ERROR_BUS=kafka` at startup); for the packaged VSS Compose
+   deployment, the corresponding variables are `RTVI_VLM_MESSAGE_BUS=kafka`
+   and `RTVI_VLM_KAFKA_ENABLED=true`.
    Configure `KAFKA_BOOTSTRAP_SERVERS` for both services. Without the Video
    Summarization setting or RT-VLM message-bus publishing,
    `/v1/summarize` silently falls back to the legacy in-process aggregation

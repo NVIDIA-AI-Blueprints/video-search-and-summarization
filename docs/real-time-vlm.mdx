@@ -1121,9 +1121,11 @@ repository's developer-profile Compose deployment, set their prefixed aliases:
 
 ### Generated-Message Bus Startup Selection
 
-In 26.08.2, `MESSAGE_BUS` is the startup source of truth for generated-message
-output. `KAFKA_ENABLED` is removed from the active RTVI-VLM startup path, and
-`KAFKA_TOPIC` is replaced by `MESSAGE_BUS_TOPIC`.
+In 26.08.2, `MESSAGE_BUS` selects the generated-message output bus at startup,
+and `KAFKA_TOPIC` is replaced by `MESSAGE_BUS_TOPIC`. Setting
+`KAFKA_ENABLED=false` (defaults to `true` when unset) explicitly overrides both
+`MESSAGE_BUS=kafka` and `ERROR_BUS=kafka` at startup to disable Kafka output,
+while leaving `MESSAGE_BUS=redis` and `ERROR_BUS=redis` unaffected.
 
 To enable Kafka generated-message output:
 
@@ -1143,10 +1145,12 @@ REDIS_PORT=6379
 ```
 
 To disable generated-message bus output in the service runtime, leave
-`MESSAGE_BUS` unset or set it to empty. In the packaged Docker Compose
-deployment, `MESSAGE_BUS` defaults to `kafka`; leaving it unset or empty in
-`.env` still expands to `kafka`. Use a Compose override or update the
-service environment to set `MESSAGE_BUS: ""` when generated-message output
+`MESSAGE_BUS` unset, set it to empty, or set `KAFKA_ENABLED=false` when
+`MESSAGE_BUS=kafka` (which also disables `ERROR_BUS=kafka` at startup). In the
+packaged Docker Compose deployment, `MESSAGE_BUS` defaults to `kafka`; leaving
+it unset or empty in `.env` still expands to `kafka`. Set `KAFKA_ENABLED=false`
+(or `RTVI_VLM_KAFKA_ENABLED=false` in the developer-profile Compose deployment),
+or use a Compose override to set `MESSAGE_BUS: ""` when generated-message output
 must be disabled. The performance Compose deployment sets `MESSAGE_BUS` empty
 by default.
 
@@ -1508,6 +1512,7 @@ throughput test does not establish leak freedom.
 | `REMOTE_VIDEO_INPUT` | For `openai-compat` remote endpoints, send multi-frame chunks as MP4 video payloads instead of per-frame JPEG payloads | `true` |
 | `MESSAGE_BUS` (developer-profile Compose: `RTVI_VLM_MESSAGE_BUS`) | Generated-message output bus (`kafka`, `redis`, or empty to disable in the service runtime) | Service runtime: Empty; Docker Compose: `kafka`; performance Compose: Empty |
 | `MESSAGE_BUS_TOPIC` (developer-profile Compose: `RTVI_VLM_MESSAGE_BUS_TOPIC`) | VisionLLM output topic or Redis stream; replaces legacy `KAFKA_TOPIC` | `mdx-vlm-captions` |
+| `KAFKA_ENABLED` (developer-profile Compose: `RTVI_VLM_KAFKA_ENABLED`) | When set to `false`, disables Kafka startup for both `MESSAGE_BUS=kafka` and `ERROR_BUS=kafka` (does not affect Redis buses) | `true` |
 | `KAFKA_PORT` | Docker Compose host port for Kafka | `9092` |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka bootstrap servers | Compose: `kafka:9092`; Helm: `127.0.0.1:9092` |
 | `KAFKA_INCIDENT_TOPIC` (developer-profile Compose: `RTVI_VLM_KAFKA_INCIDENT_TOPIC`) | Kafka-only topic for incident messages; independent of `MESSAGE_BUS_TOPIC` | `mdx-vlm-incidents` |

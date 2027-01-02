@@ -329,6 +329,69 @@ class TestStreamHandlerInitialization:
                 assert handler._kafka_producer is None
                 handler.stop(force=True)
 
+    def test_kafka_enabled_false_disables_kafka_message_and_error_buses(self, mock_args):
+        """KAFKA_ENABLED=false disables Kafka even when MESSAGE_BUS/ERROR_BUS default to kafka."""
+        with TempEnv(
+            {
+                "SKIP_PIPELINE_WARMUP": "1",
+                "KAFKA_ENABLED": "false",
+                "KAFKA_BOOTSTRAP_SERVERS": "localhost:9092",
+                "MESSAGE_BUS": "kafka",
+                "ERROR_BUS": "kafka",
+            }
+        ):
+            with patch("server.rtvi_stream_handler.KafkaProducer") as mock_kafka_class:
+                with patch("server.rtvi_stream_handler.VlmPipeline") as mock_vlm_pipeline_class:
+                    mock_pipeline = MagicMock()
+                    mock_model_info = MagicMock()
+                    mock_model_info.id = "test-model"
+                    mock_model_info.created = 1234567890
+                    mock_model_info.owned_by = "test"
+                    mock_model_info.api_type = "test"
+                    mock_pipeline.get_models_info.return_value = mock_model_info
+                    mock_pipeline.get_health_status.return_value = []
+                    mock_vlm_pipeline_class.return_value = mock_pipeline
+
+                    handler = RTVIStreamHandler(mock_args, service_name="rtvi-vlm-test")
+                    assert handler.get_message_bus_config()["messagingbus"] is None
+                    assert handler.get_error_bus_config()["errorbus"] is None
+                    assert handler._kafka_enabled is False
+                    assert handler._kafka_producer is None
+                    mock_kafka_class.assert_not_called()
+                    handler.stop(force=True)
+
+    def test_kafka_enabled_false_does_not_disable_redis_bus(self, mock_args):
+        """KAFKA_ENABLED=false only suppresses Kafka buses, leaving Redis unaffected."""
+        with TempEnv(
+            {
+                "SKIP_PIPELINE_WARMUP": "1",
+                "KAFKA_ENABLED": "false",
+                "KAFKA_BOOTSTRAP_SERVERS": "localhost:9092",
+                "MESSAGE_BUS": "redis",
+                "ERROR_BUS": "redis",
+                "REDIS_HOST": "localhost",
+                "REDIS_PORT": "6379",
+            }
+        ):
+            with patch("server.rtvi_stream_handler.redis.Redis") as mock_redis_class:
+                mock_redis_class.return_value = MagicMock()
+                with patch("server.rtvi_stream_handler.VlmPipeline") as mock_vlm_pipeline_class:
+                    mock_pipeline = MagicMock()
+                    mock_model_info = MagicMock()
+                    mock_model_info.id = "test-model"
+                    mock_model_info.created = 1234567890
+                    mock_model_info.owned_by = "test"
+                    mock_model_info.api_type = "test"
+                    mock_pipeline.get_models_info.return_value = mock_model_info
+                    mock_pipeline.get_health_status.return_value = []
+                    mock_vlm_pipeline_class.return_value = mock_pipeline
+
+                    handler = RTVIStreamHandler(mock_args, service_name="rtvi-vlm-test")
+                    assert handler.get_message_bus_config()["messagingbus"] == "redis"
+                    assert handler.get_error_bus_config()["errorbus"] == "redis"
+                    assert handler._kafka_enabled is False
+                    handler.stop(force=True)
+
 
 class TestRequestInfo:
     """Test RequestInfo dataclass"""
